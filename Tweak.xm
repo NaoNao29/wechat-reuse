@@ -33,10 +33,16 @@
 // v27：小丑部分有效果了，但有的不显示、有的气泡异常。两处：
 //      ① 认消息改按本地消息 ID（m_uiMesLocalID，每条唯一）——
 //      文本重复时按文本认会认错/认不到；② 气泡异常是样式/高度没按新文本
-//      重算干净——显式用 RichTextView 的类方法按新文本算一遍样式写回
-//      setContentTextStyles: / setContentTextSize:，并把缓存行高清掉
-//      （m_cachedHeight / _contentHeight 置 0，逼它重算）。
+//      重算干净——把缓存行高清掉（m_cachedHeight / _contentHeight 置 0，
+//      逼它重算），再调 calculateContentTextSize 按新文本重算。
 //      另加：加号长按进设置、左滑清空都加轻震反馈（UIImpactFeedbackGenerator）。
+// v28：v27 构建失败（run #36，链接错：_OBJC_CLASS_$_RichTextView 未找到）。
+//      根因是 v27 里直接写 [RichTextView sizeForContent:...] 调类方法——
+//      链接器要去找 RichTextView 的类符号，但 RichTextView 是微信里的类、
+//      只在运行时存在，编不过。删了那段显式算样式的代码，
+//      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
+//      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
+//      本地 ID 认消息、清行高、震动反馈都保留。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -96,11 +102,8 @@
 // 调 resetLayoutCache 清掉缓存的尺寸/样式，再调 calculateContentTextSize 按新文本重算。
 @interface TextMessageViewModel : NSObject
 - (NSString *)contentText;
-- (id)contentTextFont;
 - (void)resetLayoutCache;
 - (CGSize)calculateContentTextSize;
-- (void)setContentTextStyles:(id)styles;
-- (void)setContentTextSize:(CGSize)size;
 @end
 
 // 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
@@ -113,10 +116,6 @@
 - (NSString *)getContent;
 - (void)setContent:(id)content;
 - (void)forceDisplayInSync;
-- (id)oFont;
-- (double)fWidth;
-- (unsigned long long)parserType;
-+ (CGSize)sizeForContent:(id)content font:(id)font width:(double)width parserType:(unsigned long long)parserType delegate:(id)delegate outArrStyles:(id *)outArrStyles;
 @end
 
 // 菜单项（头文件 MMMenuItem.h）：继承 UIMenuItem，initWithTitle: / actionBlock 齐全。
@@ -799,35 +798,20 @@ static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText
 }
 
 // 把新文本写进一个 view model：m_contentText + 清布局缓存 + 按新文本重算。
-// v27：气泡异常是因为样式/高度没按新文本重算干净——
-// resetLayoutCache + calculateContentTextSize 之后，再显式用 RichTextView 的
-// 类方法按新文本算一遍样式（参数从 view model / RichTextView 取），
-// 直接写回 setContentTextStyles: / setContentTextSize:，
-// 并把缓存的行高清掉（m_cachedHeight / _contentHeight 置 0，逼它重算），
-// 免得 reload 时行高还是旧文本的，气泡被撑坏或压扁。
-static void ReuseApplyClownTextToViewModel(id node, NSString *newText, id richView) {
+// v28：v27 里显式调 RichTextView 类方法 sizeForContent: 算样式那段删了——
+// 直接写 [RichTextView ...] 会让链接器去找 RichTextView 的类符号，
+// 但 RichTextView 是微信里的类、只在运行时存在，编不过
+// （run #36 链接错：_OBJC_CLASS_$_RichTextView 未找到）。
+// 现在只靠 view model 自己的方法重算：resetLayoutCache 清缓存，
+// calculateContentTextSize 按新文本重算尺寸（算尺寸要先把文本解析成样式，
+// 所以样式也跟着重算了）；再把缓存的行高清掉（m_cachedHeight /
+// _contentHeight 置 0，逼它重算），免得 reload 时行高还是旧文本的，气泡异常。
+static void ReuseApplyClownTextToViewModel(id node, NSString *newText) {
     if (!node || !newText.length) return;
     @try { [node setValue:newText forKey:@"m_contentText"]; } @catch (__unused NSException *e) {}
     @try { if ([node respondsToSelector:@selector(resetLayoutCache)]) [node resetLayoutCache]; } @catch (__unused NSException *e) {}
     @try { [node setValue:@0 forKey:@"m_cachedHeight"]; } @catch (__unused NSException *e) {}
     @try { [node setValue:@0 forKey:@"_contentHeight"]; } @catch (__unused NSException *e) {}
-    @try {
-        id font = nil;
-        if ([node respondsToSelector:@selector(contentTextFont)]) font = [node contentTextFont];
-        if (!font && richView && [richView respondsToSelector:@selector(oFont)]) font = [richView oFont];
-        double width = 0;
-        @try { width = [[node valueForKey:@"m_labelWidth"] doubleValue]; } @catch (__unused NSException *e) {}
-        if (width <= 0 && richView && [richView respondsToSelector:@selector(fWidth)]) width = [richView fWidth];
-        unsigned long long parserType = 0;
-        @try { parserType = [[node valueForKey:@"m_parserType"] unsignedLongLongValue]; } @catch (__unused NSException *e) {}
-        if (!parserType && richView && [richView respondsToSelector:@selector(parserType)]) parserType = [richView parserType];
-        if (font && width > 0) {
-            id styles = nil;
-            CGSize size = [RichTextView sizeForContent:newText font:font width:width parserType:parserType delegate:node outArrStyles:&styles];
-            if (styles && [node respondsToSelector:@selector(setContentTextStyles:)]) [node setContentTextStyles:styles];
-            if ([node respondsToSelector:@selector(setContentTextSize:)]) [node setContentTextSize:size];
-        }
-    } @catch (__unused NSException *e) {}
     @try { if ([node respondsToSelector:@selector(calculateContentTextSize)]) [node calculateContentTextSize]; } @catch (__unused NSException *e) {}
 }
 
@@ -839,7 +823,7 @@ static void ReuseApplyClownTextToViewModel(id node, NSString *newText, id richVi
 // 按新文本重算尺寸和样式；之后 reload，cell 就按新文本重配。
 // 找法：先按 wrap 指针认，再按本地消息 ID 认（每条消息唯一，文本重复也不怕），
 // 最后按旧文本认（恰好一条才写）。
-static void ReuseUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText, id richView) {
+static void ReuseUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
     if (!wrap || !oldText.length || !newText.length) return;
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
@@ -857,15 +841,15 @@ static void ReuseUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSS
     for (id node in nodes) {
         CMessageWrap *w = ReuseWrapFromObject(node);
         if (!w) continue;
-        if (w == wrap) { ReuseApplyClownTextToViewModel(node, newText, richView); return; }
-        if (targetLocalID && ReuseWrapLocalID(w) == targetLocalID) { ReuseApplyClownTextToViewModel(node, newText, richView); return; }
+        if (w == wrap) { ReuseApplyClownTextToViewModel(node, newText); return; }
+        if (targetLocalID && ReuseWrapLocalID(w) == targetLocalID) { ReuseApplyClownTextToViewModel(node, newText); return; }
         NSString *t = nil;
         @try { if ([node respondsToSelector:@selector(contentText)]) t = [node contentText]; } @catch (__unused NSException *e) {}
         if (!t.length) { @try { t = [node valueForKey:@"m_contentText"]; } @catch (__unused NSException *e) {} }
         if ([t isEqualToString:oldText]) [contentMatches addObject:node];
     }
     if (contentMatches.count == 1) {
-        ReuseApplyClownTextToViewModel(contentMatches[0], newText, richView);
+        ReuseApplyClownTextToViewModel(contentMatches[0], newText);
     }
 }
 
@@ -894,7 +878,7 @@ static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id ric
         // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
         ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
         // 2b. 改 view model 缓存的显示文本和样式（v26 的根因——cell 的显示读这里）。
-        ReuseUpdateClownViewModel(wrap, currentText, newText, richView);
+        ReuseUpdateClownViewModel(wrap, currentText, newText);
         // 3. 直接改点按时抓住的 RichTextView（立即生效，不依赖 reload 和高亮）。
         ReuseSetClownTextOnRichView(richView, newText);
         // 4. 按更新过的 view model 把 cell 内容重配一遍（新文本），
