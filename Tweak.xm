@@ -49,6 +49,7 @@
 @interface MMMenuItem : UIMenuItem
 - (id)initWithTitle:(NSString *)title;
 - (void)setActionBlock:(id)block;
+- (void)setTarget:(id)target;
 @end
 
 // 菜单数据（头文件 MMMenuItemData.h）
