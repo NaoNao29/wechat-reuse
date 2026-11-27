@@ -43,7 +43,12 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v42：用户发截图圈出来——变暗的是弹窗外的背景（聊天页），不是弹窗本身。
+// v43：用户反馈——键盘开着时长按右下角「+」进设置页、返回后，
+//      输入框上方会多出一节空白（表格底部多出一节输入栏高度）。
+//      原因是键盘开着时推设置页，返回时键盘/输入栏的布局没算对。
+//      修法：推设置页前先收起键盘（输入栏回到键盘收起的状态再推），
+//      返回聊天页时再把键盘弹回来——布局是干净的，键盘状态也保住了。
+//      （viewDidAppear 只在长按+进过设置页时才动，其他时候原样放行。）
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -1891,6 +1896,7 @@ static UIViewController *ReuseFindSettingsVC(void) {
 }
 
 // 推二级设置页（带去重：一次点按可能同时走 sel 和 didSelectRow 两条路）。
+static BOOL gReuseRestoreKeyboard = NO;  // v43：长按+推设置页前键盘是不是开着，返回时要不要弹回来。
 static void ReusePushSettingsPage(UIViewController *fromVC) {
     if (!fromVC || !fromVC.navigationController) return;
     if ([fromVC.navigationController.topViewController isKindOfClass:[ReuseSettingsViewController class]]) return;
@@ -2079,12 +2085,40 @@ static char kReusePlusSwipeKey;
                     while (r && ![r isKindOfClass:[UIViewController class]]) r = [r nextResponder];
                     chatVC = (UIViewController *)r;
                 }
+                // v43：键盘开着时长按+进设置、返回后输入框上方会多出一节。
+                // 原因是键盘开着时推设置页，返回时键盘/输入栏的布局没算对，
+                // 表格底部多出一节输入栏高度的空白。修法：推设置页前先收起键盘
+                // （让输入栏回到键盘收起的状态再推），返回时再把键盘弹回来，
+                // 布局就是干净的，键盘状态也保住了。
+                UITextView *inputTV = ReuseFindInputTextView(chatVC);
+                gReuseRestoreKeyboard = (inputTV && [inputTV isFirstResponder]);
+                if (gReuseRestoreKeyboard) [inputTV resignFirstResponder];
                 if (chatVC) ReusePushSettingsPage(chatVC);
             }
             return;
         }
     } @catch (__unused NSException *e) {}
     %orig;
+}
+%end
+
+// v43：从设置页返回聊天页时，把推设置页前收起的键盘弹回来。
+// 只在长按+进过设置页的情况下才动（gReuseRestoreKeyboard 标记），
+// 其他时候进聊天页一律原样放行；放主队列下一轮再弹，等 pop 动画彻底完了。
+%hook BaseMsgContentViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (!gReuseRestoreKeyboard) return;
+    gReuseRestoreKeyboard = NO;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        @try {
+            UITextView *tv = ReuseFindInputTextView(strongSelf);
+            if (tv) [tv becomeFirstResponder];
+        } @catch (__unused NSException *e) {}
+    });
 }
 %end
 
