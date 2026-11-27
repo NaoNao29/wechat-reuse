@@ -167,6 +167,76 @@ static void ReuseDiagDumpView(UIView *view, int depth, NSMutableString *out) {
     for (UIView *sub in view.subviews) ReuseDiagDumpView(sub, depth + 1, out);
 }
 
+// ---------- 诊断 v3：菜单类的方法表 + live 实例的 ivar ----------
+// menu-detected 已经抓到菜单真身：MMMenuWindow -> MMMenuContentView -> 14 个 MMMenuItemView。
+// 但还不知道往哪个方法里加一项、以及长按的那条消息存在哪。
+// v3 在菜单出现时额外 dump：菜单相关类的方法名、正在显示的菜单实例的成员变量、
+// 聊天页顶层 VC 的成员变量（看被按的消息存在哪个 ivar 里）。
+
+static void ReuseDiagDumpMethods(Class cls, NSMutableString *out) {
+    if (!cls) return;
+    [out appendFormat:@"methods of %@:\n", NSStringFromClass(cls)];
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    unsigned int shown = 0;
+    for (unsigned int i = 0; i < count && shown < 120; i++) {
+        [out appendFormat:@"  - %@\n", NSStringFromSelector(method_getName(methods[i]))];
+        shown++;
+    }
+    free(methods);
+}
+
+static void ReuseDiagDumpIvars(id obj, NSMutableString *out) {
+    if (!obj) { [out appendString:@"(nil object)\n"]; return; }
+    Class cls = object_getClass(obj);
+    [out appendFormat:@"ivars of %@:\n", NSStringFromClass(cls)];
+    unsigned int count = 0;
+    Ivar *ivars = class_copyIvarList(cls, &count);
+    for (unsigned int i = 0; i < count; i++) {
+        const char *name = ivar_getName(ivars[i]);
+        const char *type = ivar_getTypeEncoding(ivars[i]);
+        if (!name) continue;
+        // 只读对象类型 ivar（@ 开头），非对象 ivar 只打印类型，避免读野指针
+        if (type && type[0] == '@') {
+            id val = nil;
+            @try { val = object_getIvar(obj, ivars[i]); } @catch (__unused NSException *e) {}
+            NSString *desc = @"(nil)";
+            if (val) {
+                @try {
+                    if ([val isKindOfClass:[NSString class]]) {
+                        NSString *s = (NSString *)val;
+                        desc = s.length > 120 ? [[s substringToIndex:120] stringByAppendingString:@"..."] : s;
+                    } else if ([val isKindOfClass:[NSArray class]]) {
+                        NSArray *arr = (NSArray *)val;
+                        NSMutableString *elems = [NSMutableString stringWithFormat:@"NSArray count=%lu [", (unsigned long)arr.count];
+                        for (NSUInteger j = 0; j < arr.count && j < 16; j++) {
+                            [elems appendFormat:@"%@, ", NSStringFromClass([arr[j] class])];
+                        }
+                        [elems appendString:@"]"];
+                        desc = elems;
+                    } else {
+                        desc = [NSString stringWithFormat:@"<%@>", NSStringFromClass([val class])];
+                    }
+                } @catch (__unused NSException *e) { desc = @"(unreadable)"; }
+            }
+            [out appendFormat:@"  %s = %@\n", name, desc];
+        } else {
+            [out appendFormat:@"  %s (%s)\n", name, type ? type : "?"];
+        }
+    }
+    free(ivars);
+}
+
+static UIView *ReuseDiagFindView(UIView *view, NSString *clsName) {
+    if (!view) return nil;
+    if ([NSStringFromClass([view class]) isEqualToString:clsName]) return view;
+    for (UIView *sub in view.subviews) {
+        UIView *found = ReuseDiagFindView(sub, clsName);
+        if (found) return found;
+    }
+    return nil;
+}
+
 static void ReuseDiagCollect(NSString *trigger) {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"[WeChatReuse diag] %@\n", trigger];
@@ -207,6 +277,38 @@ static void ReuseDiagCollect(NSString *trigger) {
             }
         }
     } @catch (__unused NSException *e) {}
+    // 诊断 v3：菜单出现时，额外 dump 菜单类的方法表 + live 实例的 ivar，
+    // 才能知道往哪个方法里加「复用」，以及长按的那条消息存在哪。
+    if ([trigger isEqualToString:@"menu-detected"]) {
+        @try {
+            [out appendString:@"\n--- v3 menu methods ---\n"];
+            for (NSString *name in @[@"MMMenuWindow", @"MMMenuContentView", @"MMMenuItemView", @"MMMenuItemData", @"MMAnchoredMenu", @"MMAnchoredMenuItem", @"WCSelectableMenuItem", @"WCTBaseMenuModel"]) {
+                ReuseDiagDumpMethods(NSClassFromString(name), out);
+            }
+            UIView *menuView = nil;
+            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+                for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                    if (!menuView) menuView = ReuseDiagFindView(w, @"MMMenuContentView");
+                }
+            }
+            [out appendString:@"\n--- v3 live menu ivars ---\n"];
+            if (menuView) {
+                ReuseDiagDumpIvars(menuView, out);
+                // 第一个菜单项的 ivar（看标题/回调存在哪）
+                for (UIView *sub in menuView.subviews) {
+                    if ([NSStringFromClass([sub class]) isEqualToString:@"MMMenuItemView"]) {
+                        ReuseDiagDumpIvars(sub, out);
+                        break;
+                    }
+                }
+            } else {
+                [out appendString:@"MMMenuContentView not found\n"];
+            }
+            [out appendString:@"\n--- v3 top VC ivars ---\n"];
+            ReuseDiagDumpIvars(ReuseTopViewController(), out);
+        } @catch (__unused NSException *e) {}
+    }
     NSString *text = [out copy];
     NSLog(@"%@", text);
     dispatch_async(dispatch_get_main_queue(), ^{
