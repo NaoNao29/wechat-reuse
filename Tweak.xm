@@ -906,7 +906,7 @@ static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
 // 正常点按是打开功能面板；长按 0.5 秒就直接推插件的二级设置页。
 // 装在 BaseMsgContentViewController 的 viewDidAppear / viewDidLayoutSubviews 里
 // （输入栏可能重建，用关联对象去重，保证每个按钮只装一次）。
-static void ReuseInstallPlusLongPress(UIViewController *chatVC) {
+static void ReuseInstallPlusLongPress(BaseMsgContentViewController *chatVC) {
     @try {
         id toolView = nil;
         if ([chatVC respondsToSelector:@selector(getInputToolView)]) toolView = [chatVC getInputToolView];
