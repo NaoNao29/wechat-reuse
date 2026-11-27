@@ -6,6 +6,9 @@
 //       隐藏后菜单自动重排、行数少了面板自动缩小；聊天页长按右下角「+」直达二级设置页
 // v21：二级设置页加三个开关——「长按加号进设置」「左滑加号清空输入框」「小丑改消息」；
 //      左滑「+」清空输入框；长按菜单新增「小丑」，点后弹编辑框改消息本地显示（不发给对方）。
+// v22：修左滑清空（MMGrowTextView 不是 UITextView，得钻到里面那个 MMTextView 再置空）；
+//      修小丑保存不显示（光改 wrap + reload 不够：再改节点数据里的 wrap，
+//      直接用 RichTextView.setContent: 改可见 cell 的显示，刷新完再补一次）。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -59,10 +62,12 @@
 @end
 
 // 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
+// setContent: 是设显示文本的正路（小丑改消息直接改显示用它）。
 @interface RichTextView : UIView
 - (NSString *)textToCopy;
 - (NSString *)getTextString;
 - (NSString *)getContent;
+- (void)setContent:(id)content;
 @end
 
 // 菜单项（头文件 MMMenuItem.h）：继承 UIMenuItem，initWithTitle: / actionBlock 齐全。
@@ -361,15 +366,27 @@ static void ReuseFillInputBox(NSString *text) {
 // 左滑「+」清空输入框：把输入栏文本置空，走 fill 那套联动
 // （发 UITextViewTextDidChangeNotification + 调 delegate 的 textViewDidChange:，
 // 这样发送按钮变灰、占位文字回来）；只清文本，不动回复/草稿，不弹键盘。
+// v22 教训：MMGrowTextView 不是 UITextView（它是 MMUIView，里面包着一个
+// MMTextView）。v21 直接拿它当 UITextView 用，isKindOfClass 拦住了，什么都没做。
+// 正路是钻到里面那个真正的 MMTextView 再置空；同时调 growView 自己的 setText:
+// （头文件里有），让它内部状态也清掉。
 static void ReuseClearInputBoxFromToolView(id toolView) {
     if (!toolView) return;
-    id tvObj = nil;
-    @try { if ([toolView respondsToSelector:@selector(textView)]) tvObj = [toolView textView]; } @catch (__unused NSException *e) {}
-    if (!tvObj) { @try { if ([toolView respondsToSelector:@selector(getGrowTextView)]) tvObj = [toolView getGrowTextView]; } @catch (__unused NSException *e) {} }
-    if (!tvObj) { @try { tvObj = [toolView valueForKey:@"_textView"]; } @catch (__unused NSException *e) {} }
-    if (![tvObj isKindOfClass:[UITextView class]]) return;
-    UITextView *tv = (UITextView *)tvObj;
+    id growView = nil;
+    @try { if ([toolView respondsToSelector:@selector(textView)]) growView = [toolView textView]; } @catch (__unused NSException *e) {}
+    if (!growView) { @try { if ([toolView respondsToSelector:@selector(getGrowTextView)]) growView = [toolView getGrowTextView]; } @catch (__unused NSException *e) {} }
+    if (!growView) { @try { growView = [toolView valueForKey:@"_textView"]; } @catch (__unused NSException *e) {} }
+    if (!growView) return;
+    UITextView *tv = nil;
+    @try { id inner = [growView valueForKey:@"_textView"]; if ([inner isKindOfClass:[UITextView class]]) tv = inner; } @catch (__unused NSException *e) {}
+    if (!tv && [growView isKindOfClass:[UIView class]]) tv = ReuseFindTextViewInView((UIView *)growView);
+    if (!tv) {
+        // 实在找不到里面的 textView，就只调 growView 自己的 setText: 尽力清掉。
+        @try { if ([growView respondsToSelector:@selector(setText:)]) [growView setText:@""]; } @catch (__unused NSException *e) {}
+        return;
+    }
     if (!tv.text.length) return;
+    @try { if ([growView respondsToSelector:@selector(setText:)]) [growView setText:@""]; } @catch (__unused NSException *e) {}
     dispatch_async(dispatch_get_main_queue(), ^{
         tv.text = @"";
         tv.selectedRange = NSMakeRange(0, 0);
@@ -606,6 +623,76 @@ static void ReuseReloadChatTable(void) {
     });
 }
 
+// 找当前高亮（被长按）的那条消息的 cell。
+static UITableViewCell *ReuseHighlightedMessageCell(void) {
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return nil;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return nil;
+    for (UITableViewCell *cell in tv.visibleCells) {
+        if (cell.isHighlighted) return cell;
+    }
+    return nil;
+}
+
+// 直接改可见 cell 里 RichTextView 的显示文本。
+// v22 教训：光改 wrap + reload 不够——reload 不一定按改过的 wrap 重新渲染
+// （节点数据里的 wrap 可能不是同一个对象），显示就还是旧文本。
+// setContent: 是头文件里 RichTextView 设文本的正路，直接改才保证眼前的显示立刻变。
+static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
+    if (!newText) return;
+    UITableViewCell *cell = ReuseHighlightedMessageCell();
+    if (!cell) return;
+    id cellView = nil;
+    @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
+    id rich = nil;
+    if (cellView && [cellView respondsToSelector:@selector(getRichTextView)]) {
+        @try { rich = [cellView getRichTextView]; } @catch (__unused NSException *e) {}
+    }
+    if (!rich) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
+    if (rich && [rich respondsToSelector:@selector(setContent:)]) {
+        @try { [rich setContent:newText]; } @catch (__unused NSException *e) {}
+    }
+}
+
+// v22：光改 cell 的 wrap 不够——聊天 VC 的 m_arrMessageNodeData 里那份 wrap
+// 可能不是同一个对象（reload 按节点数据重新渲染，就会把显示打回旧文本）。
+// 所以也在节点数据里找：先按指针认（是同一个对象就不用再写），
+// 找不到再按旧文本认——但只有恰好一条节点是旧文本时才写，避免改错重名消息。
+static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
+    if (!wrap || !oldText.length || !newText.length) return;
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return;
+    NSArray *nodes = nil;
+    @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
+    if (![nodes isKindOfClass:[NSArray class]]) return;
+    NSMutableArray *contentMatches = [NSMutableArray array];
+    for (id node in nodes) {
+        CMessageWrap *w = ReuseWrapFromObject(node);
+        if (!w) continue;
+        if (w == wrap) return;  // 节点数据就是同一个 wrap，reload 会按新文本渲染
+        NSString *t = nil;
+        @try { t = w.m_nsContent; } @catch (__unused NSException *e) {}
+        if (!t.length) { @try { t = [w valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {} }
+        if ([t isEqualToString:oldText]) [contentMatches addObject:w];
+    }
+    if (contentMatches.count == 1) {
+        @try { [contentMatches[0] setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+    }
+}
+
 // 小丑编辑框：预填当前文本，保存就把 wrap 的 m_nsContent 改成新文本再刷新。
 // 只改本机内存里的 wrap，不发给对方、不改对方看到的内容。
 // 注意：头文件里 CMessageWrap 只有 m_nsContent 的 getter，没有 setter，
@@ -623,8 +710,17 @@ static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText) {
     [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSString *newText = alert.textFields.firstObject.text ?: @"";
         if (!newText.length) return;
+        // 1. 改 cell 的 wrap（v21 的路）。
         @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) { return; }
+        // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
+        ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
+        // 3. 直接改可见 cell 的显示（立即生效，不依赖 reload）。
+        ReuseApplyClownTextToVisibleCell(newText);
+        // 4. 刷新（高度重算），刷完再补一次直接改（防 reload 把显示打回旧文本）。
         ReuseReloadChatTable();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ReuseApplyClownTextToVisibleCell(newText);
+        });
     }]];
     [vc presentViewController:alert animated:YES completion:nil];
 }
