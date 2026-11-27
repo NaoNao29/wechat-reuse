@@ -43,11 +43,13 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v40：用户发了 Figma 玻璃样式的参考图（毛玻璃：背景透出来但被磨砂糊住、
-// 边缘一圈淡淡的高光描边，Frost 100、Light 45）。按这个改：
-// 磨砂从 SystemMaterial 换成超薄材质 SystemUltraThinMaterial
-// （透得多，背景看得见、但糊着），卡片加一圈 1pt 白边（35% 透明）
-// 当边缘高光；透明度滑杆照旧管玻璃层，内容不受影响。
+// v41：用户反馈——浅色模式下小丑弹窗出来会变暗。
+//      原因：磨砂是超薄材质、非常透，后面那层黑色半透明遮罩（0.4）
+//      透过来，把卡片染暗了；深色下本来就是黑的，看不出来，
+//      浅色下白底被遮罩染成灰，就显暗了。
+//      修法：玻璃和内容之间加一层跟随系统的底色
+//      （浅色下是白、深色下是黑，35% 透明），把卡片托住——
+//      浅色下变白托亮，深色下还是黑玻璃；文字按钮不受影响。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -1098,6 +1100,17 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     // 只调玻璃这一层，内容是卡片的直接子视图，不受影响。
     glass.alpha = ReuseClownPopupOpacity();
     [card addSubview:glass];
+    // v41：浅色模式下弹窗会变暗——原因是磨砂是超薄材质、非常透，
+    // 后面那层黑色半透明遮罩（0.4）透过来，把卡片染暗了。
+    // 加一层跟随系统的底色（浅色下是白、深色下是黑）把卡片托住：
+    // 浅色下变白托亮，深色下还是黑玻璃，不影响深色效果。
+    UIView *tint = [[UIView alloc] initWithFrame:card.bounds];
+    tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tint.backgroundColor = [UIColor systemBackgroundColor];
+    tint.alpha = 0.35;
+    tint.layer.cornerRadius = 13;
+    tint.layer.masksToBounds = YES;
+    [card addSubview:tint];
     UIView *content = card;
     UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 20, cardW, 22)];
     titleLabel.text = @"小丑改消息";
