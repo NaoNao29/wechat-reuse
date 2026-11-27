@@ -85,8 +85,13 @@
 
 @interface WCTableViewManager : NSObject
 - (void)addSection:(id)section;
+- (void)insertSection:(id)section At:(unsigned int)index;
 - (id)getAllSections;
 - (void)reloadTableView;
+@end
+
+@interface WCTableViewNormalCellManager : WCTableViewCellManager
+- (void)switchDidChanged:(id)sender;
 @end
 
 @interface WCTableViewSectionManager : NSObject
@@ -941,6 +946,24 @@ static void ReuseDiagStartTimer(void) {
 
 // ---------- 真功能 v10：按头文件，在菜单项的源头加「复用」 ----------
 // 头文件结论：长按菜单的 14 项是 TextMessageCellView.operationMenuItems 造出来的
+// 「复用」的图标：SF Symbol 上下双箭头（arrow.up.arrow.down），
+// 模板渲染，跟菜单里其他图标走同一套 tint；
+// 拿不到（名字对不上）就回退到复用「复制」那一项的图标。
+static UIImage *ReuseReuseMenuIcon(id copyItem) {
+    @try {
+        if (@available(iOS 13.0, *)) {
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
+            UIImage *icon = [UIImage systemImageNamed:@"arrow.up.arrow.down" withConfiguration:cfg];
+            if (icon) return [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        }
+    } @catch (__unused NSException *e) {}
+    @try {
+        id icon = [copyItem valueForKey:@"iconImage"];
+        if ([icon isKindOfClass:[UIImage class]]) return icon;
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
 // MMMenuItem，菜单控制器再拿去显示。所以最正的插入点就是这个方法：
 // %orig 拿回原数组，开关开、且本条消息有文本（getCurrentMessageWrap.m_nsContent
 // 非空）时，追加一个 initWithTitle:@"复用" 的 MMMenuItem，点按走 actionBlock。
@@ -964,22 +987,18 @@ static void ReuseDiagStartTimer(void) {
         }
         MMMenuItem *reuseItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
         NSString *reuseText = [text copy];
-        // 图标：直接复用「复制」那一项的图标（MMMenuItem.iconImage），没有就留空。
-        @try {
-            for (id it in origItems) {
-                NSString *t = nil;
-                @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-                if ([t isEqualToString:@"复制"]) {
-                    id icon = nil;
-                    @try { icon = [it valueForKey:@"iconImage"]; } @catch (__unused NSException *e) {}
-                    if (icon) {
-                        [reuseItem setValue:icon forKey:@"iconImage"];
-                        ReuseHookLog(@"operationMenuItems: icon copied from 复制");
-                    }
-                    break;
-                }
-            }
-        } @catch (__unused NSException *e) {}
+        // 图标：SF Symbol 上下双箭头，拿不到再复用「复制」那一项的图标。
+        id copyItem = nil;
+        for (id it in origItems) {
+            NSString *t = nil;
+            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([t isEqualToString:@"复制"]) { copyItem = it; break; }
+        }
+        UIImage *reuseIcon = ReuseReuseMenuIcon(copyItem);
+        if (reuseIcon) {
+            [reuseItem setValue:reuseIcon forKey:@"iconImage"];
+            ReuseHookLog(@"operationMenuItems: reuse icon set");
+        }
         // 让点按拦截那条路也有文本可用（updateWithData 不一定先跑）。
         gReusePendingText = [text copy];
         [reuseItem setActionBlock:^(id item) {
@@ -1040,9 +1059,15 @@ static void ReuseDiagStartTimer(void) {
             id cellMgr = [%c(WCTableViewCellManager) switchCellForSel:@selector(reuseSwitchChanged:) target:self title:@"消息复用" on:ReuseSwitchEnabled()];
             id sec = [%c(WCTableViewSectionManager) sectionWithHeader:@"插件设置"];
             [sec addCell:cellMgr];
-            [mgr addSection:sec];
+            // v12：放顶部（insertSection:At:0），没有这个方法才回退到追加到底部。
+            if ([mgr respondsToSelector:@selector(insertSection:At:)]) {
+                [mgr insertSection:sec At:0];
+                ReuseHookLog(@"settings: reuse switch row added at top");
+            } else {
+                [mgr addSection:sec];
+                ReuseHookLog(@"settings: reuse switch row added");
+            }
             [mgr reloadTableView];
-            ReuseHookLog(@"settings: reuse switch row added");
         }
     } @catch (NSException *e) {
         ReuseHookLog([NSString stringWithFormat:@"settings EXCEPTION: %@", e]);
@@ -1050,12 +1075,55 @@ static void ReuseDiagStartTimer(void) {
 }
 
 - (void)reuseSwitchChanged:(id)sender {
-    BOOL on = ReuseSwitchEnabled();
-    if ([sender isKindOfClass:[UISwitch class]]) on = ((UISwitch *)sender).isOn;
-    else on = !on;
-    [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"WeChatReuseEnabled"];
-    [[NSUserDefaults standardUserDefaults] synchronize];
-    ReuseHookLog([NSString stringWithFormat:@"settings: switch -> %@", on ? @"ON" : @"OFF"]);
+    ReuseHookLog([NSString stringWithFormat:@"reuseSwitchChanged: sender=%@", sender ? NSStringFromClass([sender class]) : @"(nil)"]);
+    if ([sender isKindOfClass:[UISwitch class]]) {
+        BOOL on = ((UISwitch *)sender).isOn;
+        [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"WeChatReuseEnabled"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        ReuseHookLog([NSString stringWithFormat:@"settings: switch -> %@", on ? @"ON" : @"OFF"]);
+    }
+    // sender 不是 UISwitch 时不知道新状态，不盲目取反；
+    // 真正的写值由下面 WCTableViewNormalCellManager.switchDidChanged: 做。
+}
+%end
+
+// 在 view 树里找文字等于 text 的 UILabel（用来认出「消息复用」那一行）。
+static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
+    if (!view) return NO;
+    if ([view isKindOfClass:[UILabel class]] && [((UILabel *)view).text isEqualToString:text]) return YES;
+    for (UIView *sub in view.subviews) {
+        if (ReuseViewHasLabelText(sub, text)) return YES;
+    }
+    return NO;
+}
+
+// ---------- 开关真正生效：hook 开关行的 change 回调 ----------
+// v11 的开关拨了没反应：工厂 switchCellForSel 的 sel（reuseSwitchChanged:）
+// 疑似根本没被调到。开关值变化时，WCTableViewNormalCellManager.switchDidChanged:
+// 是 cell 内部的回调，这里直接 hook 它：认出「消息复用」那一行就把
+// UISwitch.isOn 写进 NSUserDefaults，不依赖工厂的 sel/target 接线。
+%hook WCTableViewNormalCellManager
+- (void)switchDidChanged:(id)sender {
+    %orig;
+    @try {
+        UISwitch *sw = nil;
+        if ([sender isKindOfClass:[UISwitch class]]) sw = (UISwitch *)sender;
+        UITableViewCell *cell = nil;
+        if ([sender isKindOfClass:[UIView class]]) {
+            UIView *v = (UIView *)sender;
+            while (v && ![v isKindOfClass:[UITableViewCell class]]) v = v.superview;
+            if ([v isKindOfClass:[UITableViewCell class]]) cell = (UITableViewCell *)v;
+        }
+        BOOL isMine = cell ? ReuseViewHasLabelText(cell, @"消息复用") : NO;
+        ReuseHookLog([NSString stringWithFormat:@"switchDidChanged: sender=%@ isOn=%d isMine=%d", sender ? NSStringFromClass([sender class]) : @"(nil)", sw ? (int)sw.isOn : -1, isMine]);
+        if (isMine && sw) {
+            [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:@"WeChatReuseEnabled"];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            ReuseHookLog([NSString stringWithFormat:@"settings: switch -> %@", sw.isOn ? @"ON" : @"OFF"]);
+        }
+    } @catch (NSException *e) {
+        ReuseHookLog([NSString stringWithFormat:@"switchDidChanged EXCEPTION: %@", e]);
+    }
 }
 %end
 
@@ -1110,11 +1178,9 @@ static BOOL ReuseSwitchEnabled(void) {
                         newItem = [[[firstItem class] alloc] init];
                         @try { [newItem setValue:@"复用" forKey:@"title"]; } @catch (__unused NSException *e) {}
                     }
-                    // 图标：复用第一项（复制）的图标。
-                    @try {
-                        id icon = [firstItem valueForKey:@"iconImage"];
-                        if (icon) [newItem setValue:icon forKey:@"iconImage"];
-                    } @catch (__unused NSException *e) {}
+                    // 图标：SF Symbol 上下双箭头，拿不到再复用第一项（复制）的图标。
+                    UIImage *reuseIcon = ReuseReuseMenuIcon(firstItem);
+                    if (reuseIcon) [newItem setValue:reuseIcon forKey:@"iconImage"];
                     NSString *reuseText = [text copy];
                     [newItem setActionBlock:^(id item) {
                         ReuseHideMenu();
