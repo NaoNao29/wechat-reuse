@@ -43,16 +43,27 @@
 
 static NSString * const kReuseCurrentTextKey = @"WeChatReuse_currentText";
 
-// 从任意对象上用多个 key 尝试取 CMessageWrap
+// 从任意对象上用多个 key 尝试取 CMessageWrap（最多往里找两层：
+// cell -> 数据对象 -> wrap，因为 8.0.79 的 cell 未必直接挂 wrap）
 static CMessageWrap *ReuseWrapFromObject(id obj) {
     if (!obj) return nil;
     if ([obj isKindOfClass:%c(CMessageWrap)]) return (CMessageWrap *)obj;
     NSArray *keys = @[@"m_messageWrap", @"m_msgWrap", @"messageWrap", @"msgWrap",
-                      @"m_oMessageWrap", @"m_message", @"message"];
+                      @"m_oMessageWrap", @"m_message", @"message",
+                      @"m_data", @"data", @"m_oMsg", @"m_msgData", @"m_cellData",
+                      @"m_messageData", @"m_oMessage", @"m_msg", @"m_oMsgWrap"];
     for (NSString *key in keys) {
         @try {
             id v = [obj valueForKey:key];
             if ([v isKindOfClass:%c(CMessageWrap)]) return v;
+            if (v) {
+                for (NSString *key2 in keys) {
+                    @try {
+                        id v2 = [v valueForKey:key2];
+                        if ([v2 isKindOfClass:%c(CMessageWrap)]) return v2;
+                    } @catch (__unused NSException *e) {}
+                }
+            }
         } @catch (__unused NSException *e) {}
     }
     return nil;
@@ -340,8 +351,14 @@ static void ReuseDiagCollect(NSString *trigger) {
             @try {
                 id menuDelegate = [menuView valueForKey:@"delegate"];
                 if (menuDelegate) {
-                    ReuseDiagDumpMethods(object_getClass(menuDelegate), out);
-                    ReuseDiagDumpIvars(menuDelegate, out);
+                    // MMMenuController 常被 KVO 包装，沿着父类往上 dump 3 层才能看到真方法
+                    Class mc = object_getClass(menuDelegate);
+                    for (int i = 0; i < 3 && mc; i++) {
+                        [out appendFormat:@"== MMMenuController level %d: %@ ==\n", i, NSStringFromClass(mc)];
+                        ReuseDiagDumpMethods(mc, out);
+                        ReuseDiagDumpIvarsOfClass(menuDelegate, mc, out);
+                        mc = class_getSuperclass(mc);
+                    }
                 }
             } @catch (__unused NSException *e) {}
             @try {
@@ -472,7 +489,17 @@ static NSString *ReuseCurrentLongPressedText(void) {
     NSString *bestText = nil;
     CGFloat bestScore = CGFLOAT_MAX;
     int cellsWithText = 0;
+    int selCount = 0, hlCount = 0, idx = 0;
     for (UITableViewCell *cell in tv.visibleCells) {
+        // v6：记下每个可见 cell 的类名和选中/高亮状态，并 dump 第一个 cell 的 ivar，
+        // 看消息 wrap 到底挂在哪个成员上（v5 是 withText=0，9 个 cell 全没取到文本）。
+        if (idx < 9) {
+            ReuseHookLog([NSString stringWithFormat:@"cell[%d]=%@ sel=%d hl=%d", idx, NSStringFromClass([cell class]), cell.isSelected ? 1 : 0, cell.isHighlighted ? 1 : 0]);
+            if (idx == 0) ReuseDiagDumpIvars(cell, gReuseHookLog);
+        }
+        idx++;
+        if (cell.isSelected) selCount++;
+        if (cell.isHighlighted) hlCount++;
         NSString *text = ReuseTextFromWrap(ReuseWrapFromObject(cell));
         if (!text.length) continue;
         cellsWithText++;
@@ -481,7 +508,7 @@ static NSString *ReuseCurrentLongPressedText(void) {
         if (cell.isSelected || cell.isHighlighted) score -= 10000;
         if (score < bestScore) { bestScore = score; bestText = text; }
     }
-    ReuseHookLog([NSString stringWithFormat:@"text: visibleCells=%lu withText=%d bestLen=%lu bestScore=%.0f menuFrame=%@", (unsigned long)tv.visibleCells.count, cellsWithText, (unsigned long)bestText.length, (double)bestScore, NSStringFromCGRect(menuFrame)]);
+    ReuseHookLog([NSString stringWithFormat:@"text: visibleCells=%lu withText=%d sel=%d hl=%d bestLen=%lu bestScore=%.0f menuFrame=%@", (unsigned long)tv.visibleCells.count, cellsWithText, selCount, hlCount, (unsigned long)bestText.length, (double)bestScore, NSStringFromCGRect(menuFrame)]);
     return bestText;
 }
 
