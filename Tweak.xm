@@ -18,6 +18,12 @@
 //      而重配发生在 layout 那一步，比补改晚，补改还是被打回去），
 //      改成只重算行高（beginUpdates/endUpdates 不动 cell 内容），
 //      再刷掉 layout、补一次直接改，保证改显示是最后一手。
+// v25：用户关键反馈——wrap 其实已经改通了（再开小丑编辑框、复用填入框
+//      都是改后的文本），只是那条消息的显示没变。根因在渲染：
+//      RichTextView 是异步渲染（头文件里 layerClass + newAsyncDisplayTask），
+//      光 setContent: + setNeedsDisplay 未必重绘。改成 setContent: 后调
+//      forceDisplayInSync 强制同步显示；另加一层兜底——
+//      getRichTextView / KVC 拿不到时，递归扫 cell 的 subview 找 RichTextView。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -72,11 +78,14 @@
 
 // 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
 // setContent: 是设显示文本的正路（小丑改消息直接改显示用它）。
+// 注意：RichTextView 是异步渲染（layerClass + newAsyncDisplayTask），
+// 改完内容要调 forceDisplayInSync 强制同步显示，否则光 setContent: 未必重绘。
 @interface RichTextView : UIView
 - (NSString *)textToCopy;
 - (NSString *)getTextString;
 - (NSString *)getContent;
 - (void)setContent:(id)content;
+- (void)forceDisplayInSync;
 @end
 
 // 菜单项（头文件 MMMenuItem.h）：继承 UIMenuItem，initWithTitle: / actionBlock 齐全。
@@ -632,6 +641,21 @@ static UITableViewCell *ReuseHighlightedMessageCell(void) {
     return nil;
 }
 
+// 在 view 层级里递归找 RichTextView（getRichTextView / KVC 都拿不到时兜底）。
+// 认两样：类名就是 RichTextView，或同时会 setContent: + forceDisplayInSync
+// （异步富文本 view 的特征组合，普通 label 不会同时有这两个）。
+static id ReuseFindRichTextViewInView(UIView *view) {
+    if (!view) return nil;
+    Class richClass = NSClassFromString(@"RichTextView");
+    if (richClass && [view isKindOfClass:richClass]) return view;
+    if ([view respondsToSelector:@selector(setContent:)] && [view respondsToSelector:@selector(forceDisplayInSync)]) return view;
+    for (UIView *sub in view.subviews) {
+        id found = ReuseFindRichTextViewInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
 // 点按那一刻（菜单还开着，cell 还高亮）取被长按消息的 RichTextView。
 // v23 教训：保存时再找就晚了——菜单一关、高亮一清，
 // v22 那套“保存时找高亮 cell 再改显示”根本找不到 cell，什么都没改。
@@ -645,6 +669,7 @@ static id ReuseRichTextViewOfLongPressedMessage(void) {
         @try { rich = [cellView getRichTextView]; } @catch (__unused NSException *e) {}
     }
     if (!rich) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
+    if (!rich && [cellView isKindOfClass:[UIView class]]) rich = ReuseFindRichTextViewInView((UIView *)cellView);
     return rich;
 }
 
@@ -656,6 +681,7 @@ static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
     if (rich && [rich respondsToSelector:@selector(setContent:)]) {
         @try {
             [rich setContent:newText];
+            if ([rich respondsToSelector:@selector(forceDisplayInSync)]) [rich forceDisplayInSync];
             if ([rich isKindOfClass:[UIView class]]) {
                 [(UIView *)rich setNeedsLayout];
                 [(UIView *)rich setNeedsDisplay];
@@ -665,13 +691,16 @@ static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
 }
 
 // 直接改 RichTextView 的显示文本。
-// setContent: 是头文件里 RichTextView 设文本的正路；改完再要一次 layout/display，
-// 保证立刻重绘。richView 为空时退回保存时找高亮 cell 那条路（聊胜于无）。
+// setContent: 是头文件里 RichTextView 设文本的正路；改完调 forceDisplayInSync
+// 强制同步显示（RichTextView 是异步渲染，光 setContent: + setNeedsDisplay
+// 未必重绘——v22~v24 的显示就是这么没改过来的），再要一次 layout/display。
+// richView 为空时退回保存时找高亮 cell 那条路（聊胜于无）。
 static void ReuseSetClownTextOnRichView(id richView, NSString *newText) {
     if (!newText) return;
     if (richView && [richView respondsToSelector:@selector(setContent:)]) {
         @try {
             [richView setContent:newText];
+            if ([richView respondsToSelector:@selector(forceDisplayInSync)]) [richView forceDisplayInSync];
             if ([richView isKindOfClass:[UIView class]]) {
                 [(UIView *)richView setNeedsLayout];
                 [(UIView *)richView setNeedsDisplay];
@@ -989,6 +1018,7 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
                     id clownRich = nil;
                     @try { if ([self respondsToSelector:@selector(getRichTextView)]) clownRich = [self getRichTextView]; } @catch (__unused NSException *e) {}
                     if (!clownRich) { @try { clownRich = [self valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
+                    if (!clownRich) clownRich = ReuseFindRichTextViewInView(self);
                     MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
                     // 图标：SF Symbol 戏剧面具，颜色跟「复制」取齐。
                     UIImage *clownIcon = ReuseClownMenuIcon(copyItem);
@@ -1040,6 +1070,7 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
     id richView = nil;
     @try { if ([self respondsToSelector:@selector(getRichTextView)]) richView = [self getRichTextView]; } @catch (__unused NSException *e) {}
     if (!richView) { @try { richView = [self valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
+    if (!richView) richView = ReuseFindRichTextViewInView(self);
     ReuseHideMenu();
     ReuseShowClownEdit(wrap, text, richView);
 }
