@@ -3,6 +3,7 @@
 // 功能：长按一条消息 -> 菜单出现「复用」-> 把该消息文本填入底部输入框（不发送）
 //       设置页顶部「插件设置」分组只有一行「消息复用」，点进去是二级页：
 //       里面有复用开关 + 「隐藏菜单按钮」（点一下弹输入框，输名字隐藏，中文逗号，分隔）
+//       隐藏后菜单自动重排、行数少了面板自动缩小；聊天页长按右下角「+」直达二级设置页
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -23,8 +24,18 @@
 // 聊天页 VC，8.x 常见名：BaseMsgContentViewController / CMessageContentViewController
 // v14 起不再 hook 长按入口（8.0.79 的长按根本不走 onLongPress:），
 // 只用 ReuseFindVC 按名在 VC 树里找聊天页。
+// v17：hook viewDidAppear / viewDidLayoutSubviews，给右下角「+」装长按手势。
 @interface BaseMsgContentViewController : UIViewController
 - (void)onLongPress:(UILongPressGestureRecognizer *)gesture;
+- (void)viewDidAppear:(BOOL)animated;
+- (void)viewDidLayoutSubviews;
+- (id)getInputToolView;
+- (void)onReusePlusLongPress:(UILongPressGestureRecognizer *)gr;
+@end
+
+// 输入栏（头文件 MMInputToolView.h）：_attachmentButton 就是右下角的「+」。
+@interface MMInputToolView : UIView
+- (id)attachmentButton;
 @end
 
 @interface CMessageContentViewController : UIViewController
@@ -890,6 +901,46 @@ static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
     return NO;
 }
 
+// ---------- 聊天页右下角「+」长按：直达插件设置 ----------
+// 「+」是输入栏最右边的附件按钮（MMInputToolView.attachmentButton），
+// 正常点按是打开功能面板；长按 0.5 秒就直接推插件的二级设置页。
+// 装在 BaseMsgContentViewController 的 viewDidAppear / viewDidLayoutSubviews 里
+// （输入栏可能重建，用关联对象去重，保证每个按钮只装一次）。
+static void ReuseInstallPlusLongPress(UIViewController *chatVC) {
+    @try {
+        id toolView = nil;
+        if ([chatVC respondsToSelector:@selector(getInputToolView)]) toolView = [chatVC getInputToolView];
+        if (!toolView) { @try { toolView = [chatVC valueForKey:@"_inputToolView"]; } @catch (__unused NSException *e) {} }
+        if (!toolView) return;
+        id plusBtn = nil;
+        if ([toolView respondsToSelector:@selector(attachmentButton)]) plusBtn = [toolView attachmentButton];
+        if (!plusBtn) { @try { plusBtn = [toolView valueForKey:@"_attachmentButton"]; } @catch (__unused NSException *e) {} }
+        if (![plusBtn isKindOfClass:[UIButton class]]) return;
+        static char kReusePlusLongPressKey;
+        if (objc_getAssociatedObject(plusBtn, &kReusePlusLongPressKey)) return;
+        UILongPressGestureRecognizer *gr = [[UILongPressGestureRecognizer alloc] initWithTarget:chatVC action:@selector(onReusePlusLongPress:)];
+        gr.minimumPressDuration = 0.5;
+        [plusBtn addGestureRecognizer:gr];
+        objc_setAssociatedObject(plusBtn, &kReusePlusLongPressKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (__unused NSException *e) {}
+}
+
+%hook BaseMsgContentViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    ReuseInstallPlusLongPress(self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    ReuseInstallPlusLongPress(self);
+}
+- (void)onReusePlusLongPress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        ReusePushSettingsPage(self);
+    }
+}
+%end
+
 // ---------- 真功能：往 MMMenuContentView 里加「复用」（兜底） ----------
 // v3 诊断结论：长按菜单是 MMMenuWindow -> MMMenuContentView -> MMMenuItemView，
 // 内容由 MMMenuItemData.itemRows（行数组）驱动，updateWithData:animated: 是渲染入口。
@@ -901,6 +952,103 @@ static BOOL ReuseSwitchEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseEnabled"];
     if (!v) return YES;
     return [v boolValue];
+}
+
+// ---------- 长按菜单：隐藏后自动重排 + 面板缩小 ----------
+// 截图结论：只改 itemRows 能去掉被隐藏的项，但剩下的项还占着原来的格子
+// （面板仍是 3 行高，行里留着空白），因为布局是按原数据算好的缓存位置。
+// 所以这里在渲染完之后直接动手：把可见的按钮按顺序重新排进紧凑的格子，
+// 行数少了就把面板高度缩掉，箭头那一边不动（箭头继续指着被长按的消息）。
+// 只在确实隐藏了东西时才跑；已经是紧凑布局时什么都不做（幂等）。
+static void ReuseCompactMenuLayout(UIView *contentView) {
+    if (!contentView) return;
+    @try {
+        NSSet *hidden = ReuseHiddenMenuTitles();
+        if (!hidden.count) return;
+        NSArray *views = nil;
+        @try { views = [contentView valueForKey:@"menuItemViews"]; } @catch (__unused NSException *e) {}
+        if (!views.count) return;
+        // 1. 先按当前 frame 量出格子：列 = 不同的 centerX，行 = 不同的 centerY。
+        NSMutableArray *xs = [NSMutableArray array];
+        NSMutableArray *ys = [NSMutableArray array];
+        CGFloat itemH = 0;
+        for (UIView *v in views) {
+            if (itemH == 0 && v.bounds.size.height > 0) itemH = v.bounds.size.height;
+            NSNumber *cx = @(llround(v.center.x));
+            NSNumber *cy = @(llround(v.center.y));
+            if (![xs containsObject:cx]) [xs addObject:cx];
+            if (![ys containsObject:cy]) [ys addObject:cy];
+        }
+        [xs sortUsingSelector:@selector(compare:)];
+        [ys sortUsingSelector:@selector(compare:)];
+        NSUInteger cols = xs.count;
+        NSUInteger oldRows = ys.count;
+        // 格子量不出来（还没排好）就先不动，等下一次布局再说。
+        if (cols < 2 || oldRows < 1 || itemH <= 0) return;
+        if ([xs.lastObject doubleValue] - [xs.firstObject doubleValue] < itemH) return;
+        // 2. 先数可见的按钮（不动界面），行数反而变多说明不是规则网格，不碰。
+        NSUInteger visibleCount = 0;
+        for (UIView *v in views) {
+            NSString *t = nil;
+            @try { t = [[v valueForKey:@"menuItem"] valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if (![hidden containsObject:t]) visibleCount++;
+        }
+        if (!visibleCount) return;
+        NSUInteger newRows = (visibleCount + cols - 1) / cols;
+        if (newRows > oldRows) return;
+        // 3. 可见的按钮（按原来的顺序），被隐藏的从界面上拿掉。
+        NSMutableArray *visible = [NSMutableArray array];
+        for (UIView *v in views) {
+            NSString *t = nil;
+            @try { t = [[v valueForKey:@"menuItem"] valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([hidden containsObject:t]) [v removeFromSuperview];
+            else [visible addObject:v];
+        }
+        // 4. 按顺序填进紧凑的格子（用最上面那几行的 Y）。
+        for (NSUInteger i = 0; i < visible.count; i++) {
+            UIView *v = visible[i];
+            CGFloat cx = [xs[i % cols] doubleValue];
+            CGFloat cy = [ys[i / cols] doubleValue];
+            v.center = CGPointMake(cx, cy);
+        }
+        // 5. 更新 menuItemViews（去掉已隐藏的）；分隔线只留新行数需要的。
+        @try { [contentView setValue:[visible copy] forKey:@"menuItemViews"]; } @catch (__unused NSException *e) {}
+        NSArray *seps = nil;
+        @try { seps = [contentView valueForKey:@"separatorViews"]; } @catch (__unused NSException *e) {}
+        if (seps.count && newRows < oldRows) {
+            NSMutableArray *keptSeps = [NSMutableArray array];
+            for (NSUInteger i = 0; i < seps.count; i++) {
+                UIView *s = seps[i];
+                if (i + 1 < newRows) [keptSeps addObject:s];
+                else [s removeFromSuperview];
+            }
+            @try { [contentView setValue:[keptSeps copy] forKey:@"separatorViews"]; } @catch (__unused NSException *e) {}
+        }
+        // 6. 行数少了就缩面板：箭头在下边就底边不动（顶边往下收），箭头在上边就顶边不动。
+        if (newRows < oldRows) {
+            CGFloat H = contentView.bounds.size.height;
+            if (H > 0) {
+                CGFloat bottomPad = H - ([ys[oldRows-1] doubleValue] + itemH / 2.0);
+                CGFloat newH = [ys[newRows-1] doubleValue] + itemH / 2.0 + bottomPad;
+                if (newH > 0 && newH < H - 0.5) {
+                    UIView *arrow = nil;
+                    @try { arrow = [contentView valueForKey:@"arrowImageView"]; } @catch (__unused NSException *e) {}
+                    BOOL arrowAtBottom = arrow && arrow.center.y > H / 2.0;
+                    if (arrowAtBottom && arrow) {
+                        CGRect af = arrow.frame;
+                        af.origin.y -= (H - newH);
+                        arrow.frame = af;
+                    }
+                    CGRect b = contentView.bounds;
+                    b.size.height = newH;
+                    contentView.bounds = b;
+                    CGPoint c = contentView.center;
+                    if (arrowAtBottom) c.y += (H - newH) / 2.0;
+                    contentView.center = c;
+                }
+            }
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 %hook MMMenuContentView
@@ -918,26 +1066,41 @@ static BOOL ReuseSwitchEnabled(void) {
 }
 - (void)updateWithData:(id)data animated:(BOOL)animated {
     @try {
-        // 隐藏按钮：不管开关开不开，按名字把对应项从行里拿掉。
+        // 隐藏按钮：不管开关开不开，按名字把对应项从行里拿掉，
+        // 再把剩下的按每行 maxCountPerLine 重新排成紧凑的行（不留空行）。
+        // （只改数据还不够：截图里剩下的项仍占着原来的格子，
+        //  所以渲染完还要再走一遍下面的 ReuseCompactMenuLayout 直接重排。）
         NSSet *hidden = ReuseHiddenMenuTitles();
         if (hidden.count) {
             NSArray *rows = nil;
             @try { rows = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
             if (rows.count) {
-                NSMutableArray *newRows = [NSMutableArray array];
-                BOOL changed = NO;
+                NSMutableArray *flat = [NSMutableArray array];
+                NSUInteger total = 0;
                 for (NSArray *row in rows) {
-                    NSMutableArray *kept = [NSMutableArray array];
+                    total += row.count;
                     for (id it in row) {
                         NSString *t = nil;
                         @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-                        if ([hidden containsObject:t]) changed = YES;
-                        else [kept addObject:it];
+                        if (![hidden containsObject:t]) [flat addObject:it];
                     }
-                    [newRows addObject:kept];
                 }
-                if (changed && [data respondsToSelector:@selector(setItemRows:)]) {
-                    [data performSelector:@selector(setItemRows:) withObject:newRows];
+                if (flat.count < total) {
+                    long long perLine = 5;
+                    @try { NSNumber *n = [data valueForKey:@"maxCountPerLine"]; if (n) perLine = [n longLongValue]; } @catch (__unused NSException *e) {}
+                    if (perLine <= 0) perLine = 5;
+                    NSMutableArray *newRows = [NSMutableArray array];
+                    for (NSUInteger i = 0; i < flat.count; i += (NSUInteger)perLine) {
+                        NSRange range = NSMakeRange(i, MIN((NSUInteger)perLine, flat.count - i));
+                        [newRows addObject:[flat subarrayWithRange:range]];
+                    }
+                    if ([data respondsToSelector:@selector(setItemRows:)]) {
+                        [data performSelector:@selector(setItemRows:) withObject:newRows];
+                    }
+                    // 让布局按新的行数重新算一次面板尺寸。
+                    if ([data respondsToSelector:@selector(calculateMenuLayout)]) {
+                        [data performSelector:@selector(calculateMenuLayout)];
+                    }
                 }
             }
         }
@@ -1006,6 +1169,13 @@ static BOOL ReuseSwitchEnabled(void) {
         ReuseHookLog([NSString stringWithFormat:@"updateWithData EXCEPTION: %@", e]);
     }
     %orig;
+    // 隐藏后重排 + 缩面板（只在确实隐藏了东西时才动，见函数内判断）。
+    ReuseCompactMenuLayout(self);
+}
+- (void)updateSubviewsFrame {
+    %orig;
+    // 布局可能在动画里再跑一次，把重排再应用一遍（幂等）。
+    ReuseCompactMenuLayout(self);
 }
 %end
 
