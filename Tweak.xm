@@ -230,6 +230,26 @@ static void ReuseDiagCollect(NSString *trigger) {
 
 static BOOL gReuseDiagMenuReported = NO;
 
+static void ReuseDiagScanForMenuTitles(UIView *view, NSSet *menuTitles, NSMutableString *foundTitles, int *hits) {
+    if (!view) return;
+    @try {
+        if ([view isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)view).text;
+            if (t.length && [menuTitles containsObject:t]) {
+                (*hits)++;
+                if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
+            }
+        } else if ([view isKindOfClass:[UIButton class]]) {
+            NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal];
+            if (t.length && [menuTitles containsObject:t]) {
+                (*hits)++;
+                if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    for (UIView *sub in view.subviews) ReuseDiagScanForMenuTitles(sub, menuTitles, foundTitles, hits);
+}
+
 static BOOL ReuseDiagMenuVisible(NSMutableString *foundTitles) {
     static NSSet *menuTitles = nil;
     static dispatch_once_t once = 0;
@@ -237,31 +257,12 @@ static BOOL ReuseDiagMenuVisible(NSMutableString *foundTitles) {
         menuTitles = [NSSet setWithObjects:@"复制", @"转发", @"收藏", @"删除", @"多选",
                       @"引用", @"提醒", @"翻译", @"搜一搜", @"置顶", @"连续朗读", nil];
     });
-    __block int hits = 0;
-    __block void (^scan)(UIView *);
-    scan = ^(UIView *view) {
-        if (!view) return;
-        @try {
-            if ([view isKindOfClass:[UILabel class]]) {
-                NSString *t = ((UILabel *)view).text;
-                if (t.length && [menuTitles containsObject:t]) {
-                    hits++;
-                    if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
-                }
-            } else if ([view isKindOfClass:[UIButton class]]) {
-                NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal];
-                if (t.length && [menuTitles containsObject:t]) {
-                    hits++;
-                    if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
-                }
-            }
-        } @catch (__unused NSException *e) {}
-        for (UIView *sub in view.subviews) scan(sub);
-    };
+    int hits = 0;
     @try {
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) scan(w);
+            for (UIWindow *w in ((UIWindowScene *)scene).windows)
+                ReuseDiagScanForMenuTitles(w, menuTitles, foundTitles, &hits);
         }
     } @catch (__unused NSException *e) {}
     return hits >= 2;
