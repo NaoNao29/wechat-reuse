@@ -193,20 +193,41 @@ static NSString *ReuseTextFromCellView(id cellView) {
     return nil;
 }
 
+// 前向声明：下面的 helper 用到后面才定义的诊断日志、VC 查找和待填文本。
+static void ReuseHookLog(NSString *msg);
+static UIViewController *ReuseFindVC(UIViewController *vc, NSString *clsName);
+static NSString *gReusePendingText = nil;
+
 // 关菜单：头文件正路是 MMMenuController 单例 setMenuVisible:NO，
 // 再兜底把 MMMenuWindow 藏起来。
+// v11：v10 只调 setMenuVisible:animated: 就 return，菜单没关掉；
+// 现在三路都走一遍（animated 版 + 属性版 + 直接藏窗口），每步都记日志。
 static void ReuseHideMenu(void) {
     @try {
         id mc = [%c(MMMenuController) sharedMenuController];
-        if ([mc respondsToSelector:@selector(setMenuVisible:animated:)]) {
-            [mc setMenuVisible:NO animated:YES];
-            return;
+        BOOL visible = NO;
+        @try { if ([mc respondsToSelector:@selector(isMenuVisible)]) visible = [mc isMenuVisible]; } @catch (__unused NSException *e) {}
+        ReuseHookLog([NSString stringWithFormat:@"hideMenu: mc=%@ visible=%d", mc ? NSStringFromClass([mc class]) : @"(nil)", visible]);
+        if (mc) {
+            if ([mc respondsToSelector:@selector(setMenuVisible:animated:)]) {
+                [mc setMenuVisible:NO animated:YES];
+                ReuseHookLog(@"hideMenu: setMenuVisible:animated: called");
+            }
+            if ([mc respondsToSelector:@selector(setMenuVisible:)]) {
+                [mc setMenuVisible:NO];
+                ReuseHookLog(@"hideMenu: setMenuVisible: called");
+            }
         }
-    } @catch (__unused NSException *e) {}
+    } @catch (__unused NSException *e) {
+        ReuseHookLog([NSString stringWithFormat:@"hideMenu EXCEPTION: %@", e]);
+    }
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) w.hidden = YES;
+            if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) {
+                w.hidden = YES;
+                ReuseHookLog(@"hideMenu: MMMenuWindow hidden");
+            }
         }
     }
 }
@@ -271,14 +292,46 @@ static UIViewController *ReuseTopViewController(void) {
     return vc;
 }
 
+// 全窗口找最靠下的可编辑 UITextView（聊天输入框一般在屏幕最底部）
+static void ReuseFindLowestEditableTextViewInView(UIView *view, UITextView **best, CGFloat *bestY) {
+    if (!view) return;
+    if ([view isKindOfClass:[UITextView class]] && ((UITextView *)view).editable) {
+        CGFloat y = CGRectGetMaxY([view convertRect:view.bounds toView:nil]);
+        if (y > *bestY) { *bestY = y; *best = (UITextView *)view; }
+    }
+    for (UIView *sub in view.subviews) ReuseFindLowestEditableTextViewInView(sub, best, bestY);
+}
+
 // 把文本填入输入框，光标移到末尾，弹出键盘，不发送
+// v11：v10 用 ReuseTopViewController 拿到的 VC 是 StatusBarMonitorNavigationController，
+// 里面找不到输入框，文本被悄悄送进了剪贴板。现在先用 ReuseFindVC 直找聊天 VC，
+// 找不到再全窗口找最靠下的可编辑 UITextView，每步都记日志。
 static void ReuseFillInputBox(NSString *text) {
     if (!text.length) return;
-    UIViewController *vc = ReuseTopViewController();
-    UITextView *tv = ReuseFindInputTextView(vc);
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    UITextView *tv = nil;
+    if (chatVC) tv = ReuseFindInputTextView(chatVC);
+    if (!tv) {
+        CGFloat bestY = -1;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) continue;
+                ReuseFindLowestEditableTextViewInView(w, &tv, &bestY);
+            }
+        }
+    }
+    ReuseHookLog([NSString stringWithFormat:@"fill: chatVC=%@ tv=%@", chatVC ? NSStringFromClass([chatVC class]) : @"(nil)", tv ? NSStringFromClass([tv class]) : @"(nil)"]);
     if (!tv) {
         // 实在找不到输入框时，退而求其次：复制到剪贴板并提示
         [UIPasteboard generalPasteboard].string = text;
+        ReuseHookLog(@"fill: NO textView, copied to pasteboard");
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -292,6 +345,7 @@ static void ReuseFillInputBox(NSString *text) {
             [tv.delegate textViewDidChange:tv];
         }
         [tv setNeedsLayout];
+        ReuseHookLog([NSString stringWithFormat:@"fill: done len=%lu", (unsigned long)text.length]);
     });
 }
 
@@ -910,7 +964,26 @@ static void ReuseDiagStartTimer(void) {
         }
         MMMenuItem *reuseItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
         NSString *reuseText = [text copy];
+        // 图标：直接复用「复制」那一项的图标（MMMenuItem.iconImage），没有就留空。
+        @try {
+            for (id it in origItems) {
+                NSString *t = nil;
+                @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                if ([t isEqualToString:@"复制"]) {
+                    id icon = nil;
+                    @try { icon = [it valueForKey:@"iconImage"]; } @catch (__unused NSException *e) {}
+                    if (icon) {
+                        [reuseItem setValue:icon forKey:@"iconImage"];
+                        ReuseHookLog(@"operationMenuItems: icon copied from 复制");
+                    }
+                    break;
+                }
+            }
+        } @catch (__unused NSException *e) {}
+        // 让点按拦截那条路也有文本可用（updateWithData 不一定先跑）。
+        gReusePendingText = [text copy];
         [reuseItem setActionBlock:^(id item) {
+            ReuseHookLog(@"actionBlock 复用: fired");
             ReuseHideMenu();
             ReuseFillInputBox(reuseText);
         }];
@@ -933,6 +1006,7 @@ static void ReuseDiagStartTimer(void) {
 
 // 兜底回调：菜单点按走 target/action 分发时调用。
 - (void)onReuseMenuItem:(id)sender {
+    ReuseHookLog(@"onReuseMenuItem: fired");
     NSString *text = ReuseTextFromCellView(self);
     if (!text.length) return;
     ReuseHideMenu();
@@ -992,8 +1066,6 @@ static void ReuseDiagStartTimer(void) {
 // operationMenuItems 来的，渲染前仍能追加一个「复用」（已做去重检查）。
 // 开关：NSUserDefaults 的 WeChatReuseEnabled，默认开；设置页入口见上面 v10。
 
-static NSString *gReusePendingText = nil;
-
 static BOOL ReuseSwitchEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseEnabled"];
     if (!v) return YES;
@@ -1038,6 +1110,11 @@ static BOOL ReuseSwitchEnabled(void) {
                         newItem = [[[firstItem class] alloc] init];
                         @try { [newItem setValue:@"复用" forKey:@"title"]; } @catch (__unused NSException *e) {}
                     }
+                    // 图标：复用第一项（复制）的图标。
+                    @try {
+                        id icon = [firstItem valueForKey:@"iconImage"];
+                        if (icon) [newItem setValue:icon forKey:@"iconImage"];
+                    } @catch (__unused NSException *e) {}
                     NSString *reuseText = [text copy];
                     [newItem setActionBlock:^(id item) {
                         ReuseHideMenu();
@@ -1085,12 +1162,21 @@ static BOOL ReuseSwitchEnabled(void) {
     NSString *title = nil;
     @try { title = [[self valueForKey:@"menuItem"] valueForKey:@"title"]; } @catch (__unused NSException *e) {}
     ReuseHookLog([NSString stringWithFormat:@"onItemButtonClick: title=%@", title ?: @"(nil)"]);
-    if ([title isEqualToString:@"复用"] && gReusePendingText.length) {
+    if ([title isEqualToString:@"复用"]) {
+        // v11：不要只依赖 gReusePendingText——v10 点按到了这里却没反应，
+        // 很可能就是它在点按时是空的（或关菜单/填框悄悄失败）。
+        // 没有就现算，再没有才交给 %orig（让 actionBlock 再试一次）。
         NSString *text = gReusePendingText;
         gReusePendingText = nil;
-        // 关掉菜单（头文件正路：MMMenuController 单例）
-        ReuseHideMenu();
-        ReuseFillInputBox(text);
+        if (!text.length) text = ReuseCurrentLongPressedText();
+        if (text.length) {
+            ReuseHookLog([NSString stringWithFormat:@"onItemButtonClick 复用: fill len=%lu", (unsigned long)text.length]);
+            ReuseHideMenu();
+            ReuseFillInputBox(text);
+        } else {
+            ReuseHookLog(@"onItemButtonClick 复用: NO TEXT, fall back to %orig");
+            %orig;
+        }
         return;
     }
     %orig;
