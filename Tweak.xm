@@ -1,8 +1,8 @@
 // WeChatReuse - 微信聊天页长按菜单增加「复用」
 // 目标版本：微信 iOS 8.0.79
 // 功能：长按一条消息 -> 菜单出现「复用」-> 把该消息文本填入底部输入框（不发送）
-//       设置页顶部「插件设置」分组：消息复用开关 + 二级菜单「隐藏菜单按钮」
-//       （输入按钮名字，中文逗号，分隔，可写多个，对应菜单按钮隐藏）
+//       设置页顶部「插件设置」分组只有一行「消息复用」，点进去是二级页：
+//       里面有复用开关 + 「隐藏菜单按钮」（点一下弹输入框，输名字隐藏，中文逗号，分隔）
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -79,11 +79,12 @@
 @end
 
 // 设置页（头文件 NewSettingViewController.h / WCTableView*.h）：
-// 开关行用 WCTableViewCellManager 的 switchCellForSel:target:title:on: 造，
-// 挂到 WCTableViewSectionManager 的新分组里。
+// 只放一行「消息复用」（WCTableViewNormalCellManager 的 normalCellForSel 造，
+// 带箭头），点按由 WCTableViewManager 的 didSelectRow hook 接住，
+// 推二级页；复用开关和隐藏菜单按钮都收在二级页里。
 @interface NewSettingViewController : UIViewController
 - (void)reloadTableData;
-- (void)reuseSwitchChanged:(id)sender;
+- (void)onReuseSettingsEdit:(id)sender;
 @end
 
 @interface WCTableViewManager : NSObject
@@ -92,6 +93,7 @@
 - (void)removeSectionAt:(unsigned long long)index;
 - (id)getAllSections;
 - (void)reloadTableView;
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath;
 @end
 
 @interface WCTableViewSectionManager : NSObject
@@ -101,12 +103,10 @@
 @end
 
 @interface WCTableViewCellManager : NSObject
-+ (id)switchCellForSel:(SEL)sel target:(id)target title:(id)title on:(BOOL)on;
 @end
 
 // 声明必须放在父类 WCTableViewCellManager 之后，否则编译器找不到父类。
 @interface WCTableViewNormalCellManager : WCTableViewCellManager
-- (void)switchDidChanged:(id)sender;
 + (id)normalCellForSel:(SEL)sel target:(id)target title:(id)title rightValue:(id)rightValue accessoryType:(long long)accessoryType;
 @end
 
@@ -674,7 +674,7 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
 %end
 
 // ---------- 隐藏菜单按钮：按名字隐藏长按菜单里的项 ----------
-// 设置页「插件设置」分组第二行「隐藏菜单按钮」，点进去是二级菜单编辑页。
+// 二级设置页里的「隐藏菜单按钮」那一行，点一下弹输入框。
 // 输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡。
 // 存在 NSUserDefaults 的 WeChatReuseHiddenMenuTitles（原始输入串）。
 static NSSet *ReuseHiddenMenuTitles(void) {
@@ -698,63 +698,106 @@ static NSString *ReuseHiddenMenuSummary(void) {
     return t;
 }
 
-// 二级菜单编辑页：一个多行输入框 + 右上角「保存」。
-@interface ReuseHideMenuEditViewController : UIViewController
-@property (nonatomic, strong) UITextView *inputView;
+// 二级设置页：复用开关 + 隐藏菜单按钮都收在这里。
+// 第 1 行：消息复用开关（标准 UISwitch，直接写 NSUserDefaults）。
+// 第 2 行：隐藏菜单按钮，点一下弹输入框（UIAlertController + UITextField），
+// 输入要隐藏的按钮名字，多个用中文逗号，分隔，点保存写入。
+@interface ReuseSettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UISwitch *reuseSwitch;
 @end
 
-@implementation ReuseHideMenuEditViewController
+@implementation ReuseSettingsViewController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"隐藏菜单按钮";
+    self.title = @"消息复用";
     self.view.backgroundColor = [UIColor systemBackgroundColor];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(onReuseHideSave:)];
-    UILabel *hint = [[UILabel alloc] init];
-    hint.text = @"输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡";
-    hint.font = [UIFont systemFontOfSize:13];
-    hint.textColor = [UIColor secondaryLabelColor];
-    hint.numberOfLines = 0;
-    hint.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:hint];
-    UITextView *tv = [[UITextView alloc] init];
-    tv.font = [UIFont systemFontOfSize:17];
-    tv.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseHiddenMenuTitles"] ?: @"";
-    tv.layer.borderColor = [UIColor separatorColor].CGColor;
-    tv.layer.borderWidth = 1.0 / [UIScreen mainScreen].scale;
-    tv.layer.cornerRadius = 8;
-    tv.translatesAutoresizingMaskIntoConstraints = NO;
+    UITableView *tv = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tv.dataSource = self;
+    tv.delegate = self;
     [self.view addSubview:tv];
-    self.inputView = tv;
-    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [hint.topAnchor constraintEqualToAnchor:g.topAnchor constant:16],
-        [hint.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
-        [hint.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16],
-        [tv.topAnchor constraintEqualToAnchor:hint.bottomAnchor constant:12],
-        [tv.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
-        [tv.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16],
-        [tv.heightAnchor constraintEqualToConstant:120],
-    ]];
+    self.tableView = tv;
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.on = ReuseSwitchEnabled();
+    [sw addTarget:self action:@selector(onReuseSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
+    self.reuseSwitch = sw;
 }
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    [self.inputView becomeFirstResponder];
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 2; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.row == 0) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"reuseSwitch"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"reuseSwitch"];
+        c.textLabel.text = @"消息复用";
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        c.accessoryView = self.reuseSwitch;
+        return c;
+    }
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"hideRow"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"hideRow"];
+    c.textLabel.text = @"隐藏菜单按钮";
+    c.detailTextLabel.text = ReuseHiddenMenuSummary();
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
 }
-- (void)onReuseHideSave:(id)sender {
-    NSString *text = self.inputView.text ?: @"";
-    [[NSUserDefaults standardUserDefaults] setObject:text forKey:@"WeChatReuseHiddenMenuTitles"];
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.row != 1) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"隐藏菜单按钮" message:@"输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseHiddenMenuTitles"] ?: @"";
+        tf.placeholder = @"例如：转语，复读鸡";
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *text = alert.textFields.firstObject.text ?: @"";
+        [[NSUserDefaults standardUserDefaults] setObject:text forKey:@"WeChatReuseHiddenMenuTitles"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        [weakSelf.tableView reloadData];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)onReuseSwitchFlipped:(UISwitch *)sw {
+    [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:@"WeChatReuseEnabled"];
     [[NSUserDefaults standardUserDefaults] synchronize];
-    [self.inputView resignFirstResponder];
-    [self.navigationController popViewControllerAnimated:YES];
 }
 @end
 
-// ---------- 设置页开关 v10：按头文件，在设置里加一行「消息复用」 ----------
-// 头文件结论：设置页是 NewSettingViewController + WCTableViewManager，
-// 开关行有现成工厂 WCTableViewCellManager.switchCellForSel:target:title:on:。
+// 在窗口 VC 树里找设置页（NewSettingViewController）。
+static UIViewController *ReuseFindSettingsVC(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            UIViewController *vc = ReuseFindVC(w.rootViewController, @"NewSettingViewController");
+            if (vc) return vc;
+        }
+    }
+    return nil;
+}
+
+// 推二级设置页（带去重：一次点按可能同时走 sel 和 didSelectRow 两条路）。
+static void ReusePushSettingsPage(UIViewController *fromVC) {
+    if (!fromVC || !fromVC.navigationController) return;
+    if ([fromVC.navigationController.topViewController isKindOfClass:[ReuseSettingsViewController class]]) return;
+    static NSTimeInterval lastPush = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastPush < 1.0) return;
+    lastPush = now;
+    ReuseSettingsViewController *vc = [[ReuseSettingsViewController alloc] init];
+    [fromVC.navigationController pushViewController:vc animated:YES];
+}
+
+// ---------- 设置页 v16：只有一行「消息复用」，点进去是二级页 ----------
+// v15 的教训：工厂 normalCellForSel 传的 sel 点了没反应，接线不可靠。
+// v16 改成：设置页只放一行「消息复用」（带箭头），点按由
+// WCTableViewManager 的 tableView:didSelectRowAtIndexPath: hook 接住，
+// 推二级页 ReuseSettingsViewController；复用开关和隐藏菜单按钮都收在二级页里，
+// 隐藏用 UIAlertController 输入框（点二级页里「隐藏菜单按钮」那一行弹出来）。
 // 做法：hook reloadTableData，%orig 建好表之后，追加一个「插件设置」分组，
-// 里面放一行开关，状态读写 NSUserDefaults 的 WeChatReuseEnabled（默认开）。
-// 用分组标题去重，reloadTableData 多次调用也不会重复加。
+// 每次先删掉已有的再重新加，保证状态每次都是最新的，不会重复加。
 
 %hook NewSettingViewController
 - (void)reloadTableData {
@@ -784,12 +827,11 @@ static NSString *ReuseHiddenMenuSummary(void) {
         }
         ReuseHookLog([NSString stringWithFormat:@"settings: sections=%lu found=%d removed=%d", (unsigned long)sections.count, found, removed]);
         if (!found || removed) {
-            id cellMgr = [%c(WCTableViewCellManager) switchCellForSel:@selector(reuseSwitchChanged:) target:self title:@"消息复用" on:ReuseSwitchEnabled()];
+            // 只有一行「消息复用」，点进去是二级页（开关 + 隐藏菜单按钮都在里面）。
+            NSString *state = ReuseSwitchEnabled() ? @"已开启" : @"已关闭";
+            id cellMgr = [%c(WCTableViewNormalCellManager) normalCellForSel:@selector(onReuseSettingsEdit:) target:self title:@"消息复用" rightValue:state accessoryType:1];
             id sec = [%c(WCTableViewSectionManager) sectionWithHeader:@"插件设置"];
             [sec addCell:cellMgr];
-            // 二级菜单：隐藏菜单按钮，点进去输入要隐藏的按钮名字。
-            id hideCell = [%c(WCTableViewNormalCellManager) normalCellForSel:@selector(onReuseHideMenuEdit:) target:self title:@"隐藏菜单按钮" rightValue:ReuseHiddenMenuSummary() accessoryType:1];
-            [sec addCell:hideCell];
             // v12：放顶部（insertSection:At:0），没有这个方法才回退到追加到底部。
             if ([mgr respondsToSelector:@selector(insertSection:At:)]) {
                 [mgr insertSection:sec At:0];
@@ -805,28 +847,39 @@ static NSString *ReuseHiddenMenuSummary(void) {
     }
 }
 
-- (void)reuseSwitchChanged:(id)sender {
-    ReuseHookLog([NSString stringWithFormat:@"reuseSwitchChanged: sender=%@", sender ? NSStringFromClass([sender class]) : @"(nil)"]);
-    if ([sender isKindOfClass:[UISwitch class]]) {
-        BOOL on = ((UISwitch *)sender).isOn;
-        [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"WeChatReuseEnabled"];
-        [[NSUserDefaults standardUserDefaults] synchronize];
-        ReuseHookLog([NSString stringWithFormat:@"settings: switch -> %@", on ? @"ON" : @"OFF"]);
-    }
-    // sender 不是 UISwitch 时不知道新状态，不盲目取反；
-    // 真正的写值由下面 WCTableViewNormalCellManager.switchDidChanged: 做。
-}
-
-// 二级菜单入口：点「隐藏菜单按钮」那一行，推编辑页。
-- (void)onReuseHideMenuEdit:(id)sender {
-    ReuseHookLog(@"onReuseHideMenuEdit: fired");
-    ReuseHideMenuEditViewController *vc = [[ReuseHideMenuEditViewController alloc] init];
-    UINavigationController *nav = self.navigationController;
-    if (nav) [nav pushViewController:vc animated:YES];
+// 二级页入口：点「消息复用」那一行，推二级设置页。
+// 注意：工厂的 sel 不一定会被调到（v15 的隐藏行点了没反应），
+// 真正的点按由下面 WCTableViewManager 的 didSelectRow hook 接住，
+// 这里留着是防重复触发的另一条路，去重在 ReusePushSettingsPage 里做。
+- (void)onReuseSettingsEdit:(id)sender {
+    ReusePushSettingsPage(self);
 }
 %end
 
 // 在 view 树里找文字等于 text 的 UILabel（用来认出「消息复用」那一行）。
+
+// ---------- 设置页点按：v15 的教训 ----------
+// 工厂 normalCellForSel 传的 sel（onReuseSettingsEdit:）点了没反应，
+// 说明这条路的接线不可靠。点按的真正入口是 WCTableViewManager 的
+// tableView:didSelectRowAtIndexPath:，这里直接 hook 它：
+// 认出标题是「消息复用」的那一行就推二级设置页，其他行原样放行。
+// （sel 那条路如果也触发了，去重在 ReusePushSettingsPage 里做。）
+%hook WCTableViewManager
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    BOOL isMine = NO;
+    @try {
+        UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+        isMine = cell && ReuseViewHasLabelText(cell, @"消息复用");
+    } @catch (__unused NSException *e) {}
+    %orig;
+    if (isMine) {
+        @try {
+            UIViewController *settingsVC = ReuseFindSettingsVC();
+            ReusePushSettingsPage(settingsVC);
+        } @catch (__unused NSException *e) {}
+    }
+}
+%end
 static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
     if (!view) return NO;
     if ([view isKindOfClass:[UILabel class]] && [((UILabel *)view).text isEqualToString:text]) return YES;
@@ -835,36 +888,6 @@ static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
     }
     return NO;
 }
-
-// ---------- 开关真正生效：hook 开关行的 change 回调 ----------
-// v11 的开关拨了没反应：工厂 switchCellForSel 的 sel（reuseSwitchChanged:）
-// 疑似根本没被调到。开关值变化时，WCTableViewNormalCellManager.switchDidChanged:
-// 是 cell 内部的回调，这里直接 hook 它：认出「消息复用」那一行就把
-// UISwitch.isOn 写进 NSUserDefaults，不依赖工厂的 sel/target 接线。
-%hook WCTableViewNormalCellManager
-- (void)switchDidChanged:(id)sender {
-    %orig;
-    @try {
-        UISwitch *sw = nil;
-        if ([sender isKindOfClass:[UISwitch class]]) sw = (UISwitch *)sender;
-        UITableViewCell *cell = nil;
-        if ([sender isKindOfClass:[UIView class]]) {
-            UIView *v = (UIView *)sender;
-            while (v && ![v isKindOfClass:[UITableViewCell class]]) v = v.superview;
-            if ([v isKindOfClass:[UITableViewCell class]]) cell = (UITableViewCell *)v;
-        }
-        BOOL isMine = cell ? ReuseViewHasLabelText(cell, @"消息复用") : NO;
-        ReuseHookLog([NSString stringWithFormat:@"switchDidChanged: sender=%@ isOn=%d isMine=%d", sender ? NSStringFromClass([sender class]) : @"(nil)", sw ? (int)sw.isOn : -1, isMine]);
-        if (isMine && sw) {
-            [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:@"WeChatReuseEnabled"];
-            [[NSUserDefaults standardUserDefaults] synchronize];
-            ReuseHookLog([NSString stringWithFormat:@"settings: switch -> %@", sw.isOn ? @"ON" : @"OFF"]);
-        }
-    } @catch (NSException *e) {
-        ReuseHookLog([NSString stringWithFormat:@"switchDidChanged EXCEPTION: %@", e]);
-    }
-}
-%end
 
 // ---------- 真功能：往 MMMenuContentView 里加「复用」（兜底） ----------
 // v3 诊断结论：长按菜单是 MMMenuWindow -> MMMenuContentView -> MMMenuItemView，
