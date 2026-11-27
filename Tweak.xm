@@ -43,15 +43,11 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v39：用户反馈两点。
-//      ① 小丑弹窗背景改成磨砂透明的，可以自定义调节透明度，
-//      设置放插件设置里、跟小丑开关放一起。设置页小丑开关下面
-//      加一行「小丑弹窗透明度 · 70%」滑杆（0.2 最透～1.0 最不透，
-//      默认 0.7），拖动实时存；弹窗的玻璃层透明度跟着这个值走，
-//      内容是卡片的直接子视图，调透明度时文字按钮不受影响。
-//      ② 小丑弹窗输入框里加一键删除按钮，跟之前系统版本样式里的
-//      x 按钮一样（灰色圆圈里一个 x），放在输入框的右下角；
-//      有内容时显示、没内容时隐藏，点一下清空，键盘保持弹着。
+// v40：用户发了 Figma 玻璃样式的参考图（毛玻璃：背景透出来但被磨砂糊住、
+// 边缘一圈淡淡的高光描边，Frost 100、Light 45）。按这个改：
+// 磨砂从 SystemMaterial 换成超薄材质 SystemUltraThinMaterial
+// （透得多，背景看得见、但糊着），卡片加一圈 1pt 白边（35% 透明）
+// 当边缘高光；透明度滑杆照旧管玻璃层，内容不受影响。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -1074,9 +1070,11 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [super viewDidLoad];
     self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.4];
     // 卡片宽 270pt，跟系统 UIAlertController 一样宽；圆角 13。
-    // v38：背景做成玻璃磨砂质感——卡片本体透明，里面放一层
-    // UIVisualEffectView（系统材质模糊），内容都加到它的 contentView 上，
-    // 透过模糊能看到后面的聊天内容，跟着深色/浅色模式走。
+    // v40：用户给了 Figma 玻璃样式的参考图——要的是那种毛玻璃：
+    // 背景透出来但被磨砂糊住、边缘有一圈淡淡的高光描边。
+    // 所以磨砂改成超薄材质（SystemUltraThinMaterial，比之前的
+    // SystemMaterial 透得多，背景看得见、但糊着），再给卡片加一圈
+    // 1pt 的白边（35% 透明）当边缘高光；透明度滑杆照旧管玻璃层。
     CGFloat cardW = 270;
     CGFloat cardH = 300;
     CGFloat cardX = (self.view.bounds.size.width - cardW) / 2;
@@ -1085,11 +1083,13 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     card.backgroundColor = [UIColor clearColor];
     card.layer.cornerRadius = 13;
     card.layer.masksToBounds = YES;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [[UIColor colorWithWhite:1.0 alpha:0.35] CGColor];
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     [self.view addSubview:card];
     self.clownCardView = card;
     self.clownCardOriginalY = cardY;
-    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
     glass.frame = card.bounds;
     glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     glass.layer.cornerRadius = 13;
