@@ -140,6 +140,87 @@ static void ReuseFillInputBox(NSString *text) {
     });
 }
 
+// ---------- 诊断（免 Mac 版，临时用）：长按后把菜单真相复制到剪贴板 ----------
+// 8.0.79 的菜单是微信自定义面板（截图里是深色三排图标：复制/转发/收藏/删除/多选……），
+// 不是系统 UIMenuController，所以往 UIMenuController 里加项不会显示。
+// 诊断版在长按后 0.8 秒遍历当前窗口，把菜单面板的类名、按钮标题、
+// 以及名字里带 Menu/Popover/MsgContent 的类都收集起来，复制到剪贴板，
+// 再弹一个小提示。用户把剪贴板内容粘贴发回，就能知道该 hook 哪个类。
+
+static void ReuseDiagDumpView(UIView *view, int depth, NSMutableString *out) {
+    if (!view || depth > 4) return;
+    NSString *cls = NSStringFromClass([view class]);
+    @try {
+        if ([view isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)view).text;
+            if (t.length) [out appendFormat:@"\n%@  label:%@", [@"" stringByPaddingToLength:depth withString:@"  " startingAtIndex:0], t];
+        } else if ([view isKindOfClass:[UIButton class]]) {
+            NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal];
+            if (t.length) [out appendFormat:@"\n%@  button:%@", [@"" stringByPaddingToLength:depth withString:@"  " startingAtIndex:0], t];
+        }
+        if ([cls rangeOfString:@"Menu" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [cls rangeOfString:@"Popover" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [cls rangeOfString:@"ActionSheet" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            [out appendFormat:@"\n%@  MENU-VIEW: %@", [@"" stringByPaddingToLength:depth withString:@"  " startingAtIndex:0], cls];
+        }
+    } @catch (__unused NSException *e) {}
+    for (UIView *sub in view.subviews) ReuseDiagDumpView(sub, depth + 1, out);
+}
+
+static void ReuseDiagCollect(NSString *trigger) {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"[WeChatReuse diag] %@\n", trigger];
+    [out appendFormat:@"BaseMsgContentViewController: %@\n", NSClassFromString(@"BaseMsgContentViewController") ? @"YES" : @"NO"];
+    [out appendFormat:@"CMessageContentViewController: %@\n", NSClassFromString(@"CMessageContentViewController") ? @"YES" : @"NO"];
+    [out appendFormat:@"CMessageWrap: %@\n", NSClassFromString(@"CMessageWrap") ? @"YES" : @"NO"];
+    @try {
+        UIMenuController *menu = [UIMenuController sharedMenuController];
+        [out appendFormat:@"UIMenuController visible: %@ items: %lu\n", menu.isMenuVisible ? @"YES" : @"NO", (unsigned long)menu.menuItems.count];
+        for (UIMenuItem *it in menu.menuItems) [out appendFormat:@"  sys-item: %@\n", it.title];
+    } @catch (__unused NSException *e) { [out appendString:@"UIMenuController: error\n"]; }
+    // 枚举名字带 Menu / Popover / MsgContent 的类
+    @try {
+        int count = objc_getClassList(NULL, 0);
+        Class *list = (Class *)malloc(sizeof(Class) * count);
+        count = objc_getClassList(list, count);
+        int shown = 0;
+        for (int i = 0; i < count && shown < 80; i++) {
+            const char *n = class_getName(list[i]);
+            if (!n) continue;
+            NSString *name = [NSString stringWithUTF8String:n];
+            if ([name rangeOfString:@"Menu" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [name rangeOfString:@"Popover" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [name rangeOfString:@"MsgContent" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                [out appendFormat:@"class: %@\n", name];
+                shown++;
+            }
+        }
+        free(list);
+    } @catch (__unused NSException *e) {}
+    // 遍历所有窗口的视图，找菜单面板
+    @try {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                [out appendFormat:@"window: %@ key:%@\n", NSStringFromClass([w class]), w.isKeyWindow ? @"YES" : @"NO"];
+                ReuseDiagDumpView(w, 0, out);
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    NSString *text = [out copy];
+    NSLog(@"%@", text);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIPasteboard generalPasteboard].string = text;
+        UIViewController *vc = ReuseTopViewController();
+        if (!vc) return;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"WeChatReuse 诊断"
+            message:@"诊断信息已复制到剪贴板，请粘贴发给闹闹。菜单是微信自定义面板，不是系统菜单。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [vc presentViewController:alert animated:YES completion:nil];
+    });
+}
+
 // ---------- 核心：拦截长按，记下当前消息 ----------
 
 // 长按手势里，微信会把被按的消息存在 VC / cell 上。
@@ -172,6 +253,10 @@ static void ReuseFillInputBox(NSString *text) {
 - (void)onLongPress:(UILongPressGestureRecognizer *)gesture {
     %orig;
     if (gesture.state != UIGestureRecognizerStateBegan) return;
+    // 诊断：长按 0.8 秒后（自定义菜单已弹出）收集菜单真相并复制到剪贴板
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ReuseDiagCollect(@"long-press");
+    });
 
     // 1) 从手势 view 找 cell -> wrap
     UIView *view = gesture.view;
@@ -250,4 +335,9 @@ static void ReuseFillInputBox(NSString *text) {
 %ctor {
     // 启动时打一条日志，方便在 Console / Frida 里确认插件已注入
     NSLog(@"[WeChatReuse] loaded, bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
+    // 诊断版：启动 3 秒后弹一次提示并复制诊断信息，确认 dylib 真的被加载了。
+    // 如果连这个提示都没出现，说明 LCSign 注入本身没生效，不用再查菜单。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ReuseDiagCollect(@"launch");
+    });
 }
