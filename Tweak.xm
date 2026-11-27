@@ -24,15 +24,18 @@
 // 聊天页 VC，8.x 常见名：BaseMsgContentViewController / CMessageContentViewController
 // v14 起不再 hook 长按入口（8.0.79 的长按根本不走 onLongPress:），
 // 只用 ReuseFindVC 按名在 VC 树里找聊天页。
-// v19：onLongPress: 重新启用——只接我方「+」长按手势（带标记的那个），
-// 微信自己的调用一律原样放行。
+// 注意：BaseMsgContentViewController.h（8.0.80）里根本没有 onLongPress:，
+// v19 用它当手势动作是错的，已在 v20 删掉。
 @interface BaseMsgContentViewController : UIViewController
-- (void)onLongPress:(id)arg1;
 @end
 
-// 输入栏（头文件 MMInputToolView.h）：_attachmentButton 就是右下角的「+」。
+// 输入栏（头文件 MMInputToolView.h）：_attachmentButton 就是右下角的「+」；
+// onAttachmentModeChangeButtonClicked: 是「+」的点按处理；
+// baseMsgContentViewController 直接返回归属的聊天 VC。
 @interface MMInputToolView : UIView
 - (id)attachmentButton;
+- (void)onAttachmentModeChangeButtonClicked:(id)sender;
+- (id)baseMsgContentViewController;
 @end
 
 @interface CMessageContentViewController : UIViewController
@@ -900,52 +903,55 @@ static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
 }
 
 // ---------- 聊天页右下角「+」长按：直达插件设置 ----------
+// ---------- 聊天页右下角「+」长按：直达插件设置 ----------
 // 「+」是输入栏最右边的附件按钮（MMInputToolView.attachmentButton），
 // 正常点按是打开功能面板；长按 0.5 秒就直接推插件的二级设置页。
-// v17 的教训：装在聊天 VC 的 viewDidAppear / viewDidLayoutSubviews 里没反应——
-// 群聊的 VC 可能是重写了这两个方法的子类，hook 根本没跑到；
-// 而且输入栏可能是 viewDidAppear 之后才建出来。
-// v18 改成直接 hook 输入栏自己的 layoutSubviews：输入栏自己给自己的「+」装手势，
-// 不依赖聊天 VC 的生命周期——装是装上了，但长按就闪退。
-// v18 闪退的疑点：手势的目标是输入栏自己，动作 onReusePlusLongPress: 是往类上
-// 新加的方法（这个项目里所有被证明能跑的 hook 都是 hook 微信已有的方法，
-// 新加的方法还从来没被真正调到过）。v19 不再往类上加方法：
-// 手势的目标改成聊天 VC，动作复用它本来就有的 onLongPress:
-// （头文件里有，8.0.79 里微信自己不用这个方法，正好拿来当长按入口），
-// 再用关联对象给这个手势打个标记，hook 里认出是自己的手势才推设置页，
-// 万一微信自己哪天调了 onLongPress:，一律原样放行。
+// 头文件里的发现（8.0.80，MMInputToolView.h）：
+//   ① 输入栏有 didMoveToWindow（进窗口时才调，装手势最稳的点；
+//      layoutSubviews 可能在进窗口前就跑，那时响应链还没接好）；
+//   ② 输入栏有 baseMsgContentViewController（直接拿聊天 VC，不用走响应链）；
+//   ③ 「+」的点按处理就是输入栏自己的 onAttachmentModeChangeButtonClicked:；
+//   ④ BaseMsgContentViewController.h 里根本没有 onLongPress:——
+//      v19 拿它当手势动作是错的，方法不存在，手势装不上/调不到，才一直没反应。
+// v20 的做法（只用微信已有的方法，不往类上加新方法）：
+//   在 didMoveToWindow 里给「+」装 UILongPressGestureRecognizer，
+//   目标就是输入栏自己，动作复用它自己的 onAttachmentModeChangeButtonClicked:，
+//   hook 里认出参数是打了我方标记的长按手势就推设置页、
+//   参数是按钮本身（正常点按）就原样放行开面板。
 static char kReusePlusRecognizerKey;
 %hook MMInputToolView
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
     @try {
+        if (!self.window) return;
         id plusBtn = nil;
         if ([self respondsToSelector:@selector(attachmentButton)]) plusBtn = [self attachmentButton];
         if (!plusBtn) { @try { plusBtn = [self valueForKey:@"_attachmentButton"]; } @catch (__unused NSException *e) {} }
         if (![plusBtn isKindOfClass:[UIButton class]]) return;
         static char kReusePlusLongPressKey;
         if (objc_getAssociatedObject(plusBtn, &kReusePlusLongPressKey)) return;
-        // 顺着响应链找到归属的聊天 VC，手势的目标就定它。
-        UIResponder *r = self;
-        while (r && ![r isKindOfClass:[UIViewController class]]) r = [r nextResponder];
-        UIViewController *chatVC = (UIViewController *)r;
-        if (!chatVC || ![chatVC respondsToSelector:@selector(onLongPress:)]) return;
-        UILongPressGestureRecognizer *gr = [[UILongPressGestureRecognizer alloc] initWithTarget:chatVC action:@selector(onLongPress:)];
+        UILongPressGestureRecognizer *gr = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onAttachmentModeChangeButtonClicked:)];
         gr.minimumPressDuration = 0.5;
         objc_setAssociatedObject(gr, &kReusePlusRecognizerKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [plusBtn addGestureRecognizer:gr];
         objc_setAssociatedObject(plusBtn, &kReusePlusLongPressKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
 }
-%end
-
-%hook BaseMsgContentViewController
-- (void)onLongPress:(id)arg1 {
+- (void)onAttachmentModeChangeButtonClicked:(id)sender {
     @try {
-        // 只有打了我方标记的长按手势才推设置页；其他调用一律原样放行。
-        if ([arg1 isKindOfClass:[UILongPressGestureRecognizer class]] && objc_getAssociatedObject(arg1, &kReusePlusRecognizerKey)) {
-            if ([(UILongPressGestureRecognizer *)arg1 state] == UIGestureRecognizerStateBegan) {
-                ReusePushSettingsPage(self);
+        // 参数是打了我方标记的长按手势 → 推设置页，不开面板。
+        if ([sender isKindOfClass:[UILongPressGestureRecognizer class]] && objc_getAssociatedObject(sender, &kReusePlusRecognizerKey)) {
+            if ([(UILongPressGestureRecognizer *)sender state] == UIGestureRecognizerStateBegan) {
+                UIViewController *chatVC = nil;
+                id vc = nil;
+                if ([self respondsToSelector:@selector(baseMsgContentViewController)]) vc = [self baseMsgContentViewController];
+                if ([vc isKindOfClass:[UIViewController class]]) chatVC = vc;
+                if (!chatVC) {
+                    UIResponder *r = self;
+                    while (r && ![r isKindOfClass:[UIViewController class]]) r = [r nextResponder];
+                    chatVC = (UIViewController *)r;
+                }
+                if (chatVC) ReusePushSettingsPage(chatVC);
             }
             return;
         }
