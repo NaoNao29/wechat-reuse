@@ -148,7 +148,7 @@ static void ReuseFillInputBox(NSString *text) {
 // 再弹一个小提示。用户把剪贴板内容粘贴发回，就能知道该 hook 哪个类。
 
 static void ReuseDiagDumpView(UIView *view, int depth, NSMutableString *out) {
-    if (!view || depth > 4) return;
+    if (!view || depth > 6) return;
     NSString *cls = NSStringFromClass([view class]);
     @try {
         if ([view isKindOfClass:[UILabel class]]) {
@@ -218,6 +218,70 @@ static void ReuseDiagCollect(NSString *trigger) {
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
         [vc presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+// ---------- 诊断 v2：定时扫描，不依赖长按入口 ----------
+// v1 的长按诊断没反应，说明 8.0.79 里长按根本不走
+// BaseMsgContentViewController 的 onLongPress:（这个方法可能不存在，
+// hook 挂不上）。v2 改为每 1.5 秒扫一次窗口：只要菜单面板出现
+// （认出「复制/转发/收藏/删除」等标题），就立刻收集一次并弹提示。
+// 用户只要长按出菜单、等两秒，诊断就会自己弹出来。
+
+static BOOL gReuseDiagMenuReported = NO;
+
+static BOOL ReuseDiagMenuVisible(NSMutableString *foundTitles) {
+    static NSSet *menuTitles = nil;
+    static dispatch_once_t once = 0;
+    dispatch_once(&once, ^{
+        menuTitles = [NSSet setWithObjects:@"复制", @"转发", @"收藏", @"删除", @"多选",
+                      @"引用", @"提醒", @"翻译", @"搜一搜", @"置顶", @"连续朗读", nil];
+    });
+    __block int hits = 0;
+    __block void (^scan)(UIView *);
+    scan = ^(UIView *view) {
+        if (!view) return;
+        @try {
+            if ([view isKindOfClass:[UILabel class]]) {
+                NSString *t = ((UILabel *)view).text;
+                if (t.length && [menuTitles containsObject:t]) {
+                    hits++;
+                    if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
+                }
+            } else if ([view isKindOfClass:[UIButton class]]) {
+                NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal];
+                if (t.length && [menuTitles containsObject:t]) {
+                    hits++;
+                    if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
+                }
+            }
+        } @catch (__unused NSException *e) {}
+        for (UIView *sub in view.subviews) scan(sub);
+    };
+    @try {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) scan(w);
+        }
+    } @catch (__unused NSException *e) {}
+    return hits >= 2;
+}
+
+static void ReuseDiagStartTimer(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer * _Nonnull timer) {
+            @try {
+                NSMutableString *titles = [NSMutableString string];
+                BOOL visible = ReuseDiagMenuVisible(titles);
+                if (visible && !gReuseDiagMenuReported) {
+                    gReuseDiagMenuReported = YES;
+                    NSLog(@"[WeChatReuse diag] menu detected: %@", titles);
+                    ReuseDiagCollect(@"menu-detected");
+                } else if (!visible) {
+                    gReuseDiagMenuReported = NO;
+                }
+            } @catch (__unused NSException *e) {}
+        }];
     });
 }
 
@@ -335,6 +399,8 @@ static void ReuseDiagCollect(NSString *trigger) {
 %ctor {
     // 启动时打一条日志，方便在 Console / Frida 里确认插件已注入
     NSLog(@"[WeChatReuse] loaded, bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
+    // 诊断 v2：启动定时扫描，长按出菜单后不用等 hook，定时器自己会发现菜单并弹提示。
+    ReuseDiagStartTimer();
     // 诊断版：启动 3 秒后弹一次提示并复制诊断信息，确认 dylib 真的被加载了。
     // 如果连这个提示都没出现，说明 LCSign 注入本身没生效，不用再查菜单。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
