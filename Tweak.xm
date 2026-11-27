@@ -114,6 +114,7 @@
 static BOOL ReuseSwitchEnabled(void);
 static NSSet *ReuseHiddenMenuTitles(void);
 static NSString *ReuseHiddenMenuSummary(void);
+static BOOL ReuseViewHasLabelText(UIView *view, NSString *text);
 
 // ---------- 工具 ----------
 
