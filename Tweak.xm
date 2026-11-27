@@ -4,6 +4,8 @@
 //       设置页顶部「插件设置」分组只有一行「消息复用」，点进去是二级页：
 //       里面有复用开关 + 「隐藏菜单按钮」（点一下弹输入框，输名字隐藏，中文逗号，分隔）
 //       隐藏后菜单自动重排、行数少了面板自动缩小；聊天页长按右下角「+」直达二级设置页
+// v21：二级设置页加三个开关——「长按加号进设置」「左滑加号清空输入框」「小丑改消息」；
+//      左滑「+」清空输入框；长按菜单新增「小丑」，点后弹编辑框改消息本地显示（不发给对方）。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -31,11 +33,14 @@
 
 // 输入栏（头文件 MMInputToolView.h）：_attachmentButton 就是右下角的「+」；
 // onAttachmentModeChangeButtonClicked: 是「+」的点按处理；
-// baseMsgContentViewController 直接返回归属的聊天 VC。
+// baseMsgContentViewController 直接返回归属的聊天 VC；
+// textView / getGrowTextView 是输入框（MMGrowTextView）。
 @interface MMInputToolView : UIView
 - (id)attachmentButton;
 - (void)onAttachmentModeChangeButtonClicked:(id)sender;
 - (id)baseMsgContentViewController;
+- (id)textView;
+- (id)getGrowTextView;
 @end
 
 @interface CMessageContentViewController : UIViewController
@@ -50,6 +55,7 @@
 - (id)getRichTextView;
 - (id)operationMenuItems;
 - (void)onReuseMenuItem:(id)sender;
+- (void)onClownMenuItem:(id)sender;
 @end
 
 // 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
@@ -124,6 +130,9 @@
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
+static BOOL ReusePlusLongPressEnabled(void);
+static BOOL ReusePlusSwipeClearEnabled(void);
+static BOOL ReuseClownEnabled(void);
 static NSSet *ReuseHiddenMenuTitles(void);
 static NSString *ReuseHiddenMenuSummary(void);
 static BOOL ReuseViewHasLabelText(UIView *view, NSString *text);
@@ -222,6 +231,7 @@ static NSString *ReuseTextFromCellView(id cellView) {
 static void ReuseHookLog(NSString *msg);
 static UIViewController *ReuseFindVC(UIViewController *vc, NSString *clsName);
 static NSString *gReusePendingText = nil;
+static CMessageWrap *gReuseClownWrap = nil;
 
 // 关菜单：头文件正路是 MMMenuController 单例 setMenuVisible:NO，
 // 再兜底把 MMMenuWindow 藏起来。
@@ -345,6 +355,30 @@ static void ReuseFillInputBox(NSString *text) {
         }
         [tv setNeedsLayout];
         ReuseHookLog([NSString stringWithFormat:@"fill: done len=%lu", (unsigned long)text.length]);
+    });
+}
+
+// 左滑「+」清空输入框：把输入栏文本置空，走 fill 那套联动
+// （发 UITextViewTextDidChangeNotification + 调 delegate 的 textViewDidChange:，
+// 这样发送按钮变灰、占位文字回来）；只清文本，不动回复/草稿，不弹键盘。
+static void ReuseClearInputBoxFromToolView(id toolView) {
+    if (!toolView) return;
+    id tvObj = nil;
+    @try { if ([toolView respondsToSelector:@selector(textView)]) tvObj = [toolView textView]; } @catch (__unused NSException *e) {}
+    if (!tvObj) { @try { if ([toolView respondsToSelector:@selector(getGrowTextView)]) tvObj = [toolView getGrowTextView]; } @catch (__unused NSException *e) {} }
+    if (!tvObj) { @try { tvObj = [toolView valueForKey:@"_textView"]; } @catch (__unused NSException *e) {} }
+    if (![tvObj isKindOfClass:[UITextView class]]) return;
+    UITextView *tv = (UITextView *)tvObj;
+    if (!tv.text.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        tv.text = @"";
+        tv.selectedRange = NSMakeRange(0, 0);
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextViewTextDidChangeNotification object:tv];
+        if ([tv.delegate respondsToSelector:@selector(textViewDidChange:)]) {
+            [tv.delegate textViewDidChange:tv];
+        }
+        [tv setNeedsLayout];
+        ReuseHookLog(@"clear: done");
     });
 }
 
@@ -488,6 +522,113 @@ static NSString *ReuseCurrentLongPressedText(void) {
     return bestText;
 }
 
+// ---------- 小丑改消息：取长按消息的 wrap、刷新聊天表、弹编辑框 ----------
+// 取长按消息的 wrap（跟 ReuseCurrentLongPressedText 同一路找 cell，
+// 先认高亮 cell，再按离菜单框最近的取），给小丑编辑用。
+static CMessageWrap *ReuseCurrentLongPressedWrap(void) {
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return nil;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return nil;
+    for (UITableViewCell *cell in tv.visibleCells) {
+        if (!cell.isHighlighted) continue;
+        CMessageWrap *w = ReuseWrapFromObject(cell);
+        if (w) return w;
+        id cellView = nil;
+        @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
+        if (cellView && [cellView respondsToSelector:@selector(getCurrentMessageWrap)]) {
+            @try { w = [cellView getCurrentMessageWrap]; } @catch (__unused NSException *e) {}
+            if (w) return w;
+        }
+    }
+    CGRect menuFrame = CGRectZero;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) {
+                menuFrame = w.frame;
+                @try {
+                    NSValue *mf = [w valueForKey:@"menuFrame"];
+                    if ([mf isKindOfClass:[NSValue class]]) menuFrame = [mf CGRectValue];
+                } @catch (__unused NSException *e) {}
+            }
+        }
+    }
+    CMessageWrap *best = nil;
+    CGFloat bestScore = CGFLOAT_MAX;
+    for (UITableViewCell *cell in tv.visibleCells) {
+        CMessageWrap *w = ReuseWrapFromObject(cell);
+        if (!w) continue;
+        CGRect r = [cell convertRect:cell.bounds toView:nil];
+        CGFloat score = fabs(CGRectGetMidY(r) - CGRectGetMidY(menuFrame));
+        if (score < bestScore) { bestScore = score; best = w; }
+    }
+    return best;
+}
+
+// 取最顶层 VC（弹编辑框用）。
+static UIViewController *ReuseTopmostViewController(void) {
+    UIWindow *keyWindow = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w.isKeyWindow) { keyWindow = w; break; }
+        }
+        if (keyWindow) break;
+    }
+    UIViewController *vc = keyWindow ? keyWindow.rootViewController : nil;
+    while (vc && vc.presentedViewController) vc = vc.presentedViewController;
+    if ([vc isKindOfClass:[UINavigationController class]]) vc = ((UINavigationController *)vc).topViewController;
+    return vc;
+}
+
+// 改完 m_nsContent 后刷新聊天表：cell 按改过的 wrap 重新渲染，
+// 新文本就显示出来了。reloadData 会保持滚动位置。
+static void ReuseReloadChatTable(void) {
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [tv reloadData];
+    });
+}
+
+// 小丑编辑框：预填当前文本，保存就把 wrap 的 m_nsContent 改成新文本再刷新。
+// 只改本机内存里的 wrap，不发给对方、不改对方看到的内容。
+// 注意：头文件里 CMessageWrap 只有 m_nsContent 的 getter，没有 setter，
+// 所以用 KVC 直接写 ivar（setValue:forKey: 找不到 setter 时会写 ivar）。
+static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText) {
+    if (!wrap || !currentText.length) return;
+    UIViewController *vc = ReuseTopmostViewController();
+    if (!vc) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"小丑改消息" message:@"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = currentText;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *newText = alert.textFields.firstObject.text ?: @"";
+        if (!newText.length) return;
+        @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) { return; }
+        ReuseReloadChatTable();
+    }]];
+    [vc presentViewController:alert animated:YES completion:nil];
+}
+
 static UIColor *ReuseDominantColorOfImage(UIImage *image) {
     CGImageRef cg = image.CGImage;
     if (!cg) return nil;
@@ -547,12 +688,13 @@ static UIImage *ReuseSymbolImageWithColor(NSString *name, UIColor *color) {
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-// 「复用」的图标：SF Symbol 上下双箭头（arrow.up.arrow.down），
+// 菜单图标：按给定的 SF Symbol 名字渲染，
 // 颜色跟「复制」那一项在屏幕上的实际显示色取齐：
 // 先采样复制图标的主色；采出来是纯黑/纯白（模板图的位图本来就是黑的，
 // 真实颜色靠 tint）或采不到时，按当前深色/浅色模式取 labelColor。
 // 画不出来才回退到直接用「复制」的图标。
-static UIImage *ReuseReuseMenuIcon(id copyItem) {
+// 复用用上下双箭头（arrow.up.arrow.down），小丑用戏剧面具（theatermasks）。
+static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
     UIColor *color = nil;
     @try {
         id icon = [copyItem valueForKey:@"iconImage"];
@@ -594,7 +736,7 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
             color = label;
         } @catch (__unused NSException *e) {}
     }
-    UIImage *img = ReuseSymbolImageWithColor(@"arrow.up.arrow.down", color);
+    UIImage *img = ReuseSymbolImageWithColor(symbolName, color);
     if (img) {
         ReuseHookLog(@"reuse icon: symbol rendered with matched color");
         return img;
@@ -604,6 +746,14 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
         if ([icon isKindOfClass:[UIImage class]]) return icon;
     } @catch (__unused NSException *e) {}
     return nil;
+}
+
+static UIImage *ReuseReuseMenuIcon(id copyItem) {
+    return ReuseMatchedSymbolIcon(@"arrow.up.arrow.down", copyItem);
+}
+
+static UIImage *ReuseClownMenuIcon(id copyItem) {
+    return ReuseMatchedSymbolIcon(@"theatermasks", copyItem);
 }
 
 // MMMenuItem，菜单控制器再拿去显示。所以最正的插入点就是这个方法：
@@ -632,43 +782,84 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
             }
             arr = kept;
         }
-        if (!ReuseSwitchEnabled()) return arr;
         NSString *text = ReuseTextFromCellView(self);
         NSUInteger count = [arr respondsToSelector:@selector(count)] ? [arr count] : 0;
         ReuseHookLog([NSString stringWithFormat:@"operationMenuItems: items=%lu textLen=%lu", (unsigned long)count, (unsigned long)text.length]);
         if (!text.length) return arr;
-        for (id it in arr) {
-            NSString *t = nil;
-            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-            if ([t isEqualToString:@"复用"]) return arr;
-        }
-        MMMenuItem *reuseItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
-        NSString *reuseText = [text copy];
-        // 图标：SF Symbol 上下双箭头，拿不到再复用「复制」那一项的图标。
+        // 「复制」那一项：复用和小丑的图标颜色都跟它取齐。
         id copyItem = nil;
         for (id it in arr) {
             NSString *t = nil;
             @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
             if ([t isEqualToString:@"复制"]) { copyItem = it; break; }
         }
-        UIImage *reuseIcon = ReuseReuseMenuIcon(copyItem);
-        if (reuseIcon) {
-            [reuseItem setValue:reuseIcon forKey:@"iconImage"];
-            ReuseHookLog(@"operationMenuItems: reuse icon set");
+        // 「复用」：开关开才加（已有就不再加）。
+        if (ReuseSwitchEnabled()) {
+            BOOL hasReuse = NO;
+            for (id it in arr) {
+                NSString *t = nil;
+                @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                if ([t isEqualToString:@"复用"]) hasReuse = YES;
+            }
+            if (!hasReuse && ![hidden containsObject:@"复用"]) {
+                MMMenuItem *reuseItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
+                NSString *reuseText = [text copy];
+                // 图标：SF Symbol 上下双箭头，拿不到再复用「复制」那一项的图标。
+                UIImage *reuseIcon = ReuseReuseMenuIcon(copyItem);
+                if (reuseIcon) {
+                    [reuseItem setValue:reuseIcon forKey:@"iconImage"];
+                    ReuseHookLog(@"operationMenuItems: reuse icon set");
+                }
+                // 让点按拦截那条路也有文本可用（updateWithData 不一定先跑）。
+                gReusePendingText = [text copy];
+                [reuseItem setActionBlock:^(id item) {
+                    ReuseHookLog(@"actionBlock 复用: fired");
+                    ReuseHideMenu();
+                    ReuseFillInputBox(reuseText);
+                }];
+                // 兜底：万一点按不走 actionBlock 而是走 target/action 分发，
+                // 下面 onReuseMenuItem: 会接住。
+                [reuseItem setTarget:self];
+                reuseItem.action = @selector(onReuseMenuItem:);
+                [arr addObject:reuseItem];
+                ReuseHookLog(@"operationMenuItems: appended 复用");
+            }
         }
-        // 让点按拦截那条路也有文本可用（updateWithData 不一定先跑）。
-        gReusePendingText = [text copy];
-        [reuseItem setActionBlock:^(id item) {
-            ReuseHookLog(@"actionBlock 复用: fired");
-            ReuseHideMenu();
-            ReuseFillInputBox(reuseText);
-        }];
-        // 兜底：万一点按不走 actionBlock 而是走 target/action 分发，
-        // 下面 onReuseMenuItem: 会接住。
-        [reuseItem setTarget:self];
-        reuseItem.action = @selector(onReuseMenuItem:);
-        if (![hidden containsObject:@"复用"]) [arr addObject:reuseItem];
-        ReuseHookLog(@"operationMenuItems: appended 复用");
+        // 「小丑」：开关开才加（已有就不再加），点后弹编辑框改消息本地显示。
+        if (ReuseClownEnabled()) {
+            BOOL hasClown = NO;
+            for (id it in arr) {
+                NSString *t = nil;
+                @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                if ([t isEqualToString:@"小丑"]) hasClown = YES;
+            }
+            if (!hasClown && ![hidden containsObject:@"小丑"]) {
+                CMessageWrap *clownWrap = nil;
+                @try { if ([self respondsToSelector:@selector(getCurrentMessageWrap)]) clownWrap = [self getCurrentMessageWrap]; } @catch (__unused NSException *e) {}
+                if (clownWrap) {
+                    gReuseClownWrap = clownWrap;
+                    NSString *clownText = [text copy];
+                    MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
+                    // 图标：SF Symbol 戏剧面具，颜色跟「复制」取齐。
+                    UIImage *clownIcon = ReuseClownMenuIcon(copyItem);
+                    if (clownIcon) {
+                        [clownItem setValue:clownIcon forKey:@"iconImage"];
+                        ReuseHookLog(@"operationMenuItems: clown icon set");
+                    }
+                    [clownItem setActionBlock:^(id item) {
+                        ReuseHookLog(@"actionBlock 小丑: fired");
+                        ReuseHideMenu();
+                        ReuseShowClownEdit(clownWrap, clownText);
+                    }];
+                    // 兜底：万一点按不走 actionBlock 而是走 target/action 分发，
+                    // 下面 onClownMenuItem: 会接住。
+                    [clownItem setTarget:self];
+                    clownItem.action = @selector(onClownMenuItem:);
+                    [arr addObject:clownItem];
+                    ReuseHookLog(@"operationMenuItems: appended 小丑");
+                }
+            }
+        }
         return arr;
     } @catch (NSException *e) {
         ReuseHookLog([NSString stringWithFormat:@"operationMenuItems EXCEPTION: %@", e]);
@@ -683,6 +874,20 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
     if (!text.length) return;
     ReuseHideMenu();
     ReuseFillInputBox(text);
+}
+
+// 小丑回调：菜单点按走 target/action 分发时调用，弹编辑框改消息本地显示。
+- (void)onClownMenuItem:(id)sender {
+    ReuseHookLog(@"onClownMenuItem: fired");
+    CMessageWrap *wrap = nil;
+    @try { if ([self respondsToSelector:@selector(getCurrentMessageWrap)]) wrap = [self getCurrentMessageWrap]; } @catch (__unused NSException *e) {}
+    if (!wrap) wrap = ReuseCurrentLongPressedWrap();
+    if (!wrap) return;
+    NSString *text = ReuseTextFromWrap(wrap);
+    if (!text.length) text = ReuseTextFromCellView(self);
+    if (!text.length) return;
+    ReuseHideMenu();
+    ReuseShowClownEdit(wrap, text);
 }
 %end
 
@@ -717,7 +922,6 @@ static NSString *ReuseHiddenMenuSummary(void) {
 // 输入要隐藏的按钮名字，多个用中文逗号，分隔，点保存写入。
 @interface ReuseSettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
-@property (nonatomic, strong) UISwitch *reuseSwitch;
 @end
 
 @implementation ReuseSettingsViewController
@@ -731,32 +935,41 @@ static NSString *ReuseHiddenMenuSummary(void) {
     tv.delegate = self;
     [self.view addSubview:tv];
     self.tableView = tv;
-    UISwitch *sw = [[UISwitch alloc] init];
-    sw.on = ReuseSwitchEnabled();
-    [sw addTarget:self action:@selector(onReuseSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
-    self.reuseSwitch = sw;
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 2; }
+// v21：二级页一共 5 行——4 个开关 + 1 行「隐藏菜单按钮」。
+// 开关按行号认（tag = 行号），都收在这个二级页里，不另起入口。
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 5; }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    if (ip.row == 0) {
-        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"reuseSwitch"];
-        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"reuseSwitch"];
-        c.textLabel.text = @"消息复用";
-        c.selectionStyle = UITableViewCellSelectionStyleNone;
-        c.accessoryView = self.reuseSwitch;
+    if (ip.row == 4) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"hideRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"hideRow"];
+        c.textLabel.text = @"隐藏菜单按钮";
+        c.detailTextLabel.text = ReuseHiddenMenuSummary();
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return c;
     }
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"hideRow"];
-    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"hideRow"];
-    c.textLabel.text = @"隐藏菜单按钮";
-    c.detailTextLabel.text = ReuseHiddenMenuSummary();
-    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    NSArray *titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息"];
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"switchRow"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"switchRow"];
+    c.textLabel.text = titles[ip.row];
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.tag = ip.row;
+    switch (ip.row) {
+        case 0: sw.on = ReuseSwitchEnabled(); break;
+        case 1: sw.on = ReusePlusLongPressEnabled(); break;
+        case 2: sw.on = ReusePlusSwipeClearEnabled(); break;
+        case 3: sw.on = ReuseClownEnabled(); break;
+        default: break;
+    }
+    [sw addTarget:self action:@selector(onReuseSettingSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
+    c.accessoryView = sw;
     return c;
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.row != 1) return;
+    if (ip.row != 4) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"隐藏菜单按钮" message:@"输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseHiddenMenuTitles"] ?: @"";
@@ -773,8 +986,16 @@ static NSString *ReuseHiddenMenuSummary(void) {
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)onReuseSwitchFlipped:(UISwitch *)sw {
-    [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:@"WeChatReuseEnabled"];
+- (void)onReuseSettingSwitchFlipped:(UISwitch *)sw {
+    NSString *key = nil;
+    switch (sw.tag) {
+        case 0: key = @"WeChatReuseEnabled"; break;
+        case 1: key = @"WeChatReusePlusLongPressEnabled"; break;
+        case 2: key = @"WeChatReusePlusSwipeClearEnabled"; break;
+        case 3: key = @"WeChatReuseClownEnabled"; break;
+        default: return;
+    }
+    [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
     [[NSUserDefaults standardUserDefaults] synchronize];
 }
 @end
@@ -902,10 +1123,10 @@ static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
     return NO;
 }
 
-// ---------- 聊天页右下角「+」长按：直达插件设置 ----------
-// ---------- 聊天页右下角「+」长按：直达插件设置 ----------
+// ---------- 聊天页右下角「+」：长按进设置、左滑清空输入框 ----------
 // 「+」是输入栏最右边的附件按钮（MMInputToolView.attachmentButton），
-// 正常点按是打开功能面板；长按 0.5 秒就直接推插件的二级设置页。
+// 正常点按是打开功能面板；长按 0.5 秒就直接推插件的二级设置页；
+// 左滑一下清空输入框里的内容（只清文本，不弹键盘）。
 // 头文件里的发现（8.0.80，MMInputToolView.h）：
 //   ① 输入栏有 didMoveToWindow（进窗口时才调，装手势最稳的点；
 //      layoutSubviews 可能在进窗口前就跑，那时响应链还没接好）；
@@ -918,7 +1139,12 @@ static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
 //   目标就是输入栏自己，动作复用它自己的 onAttachmentModeChangeButtonClicked:，
 //   hook 里认出参数是打了我方标记的长按手势就推设置页、
 //   参数是按钮本身（正常点按）就原样放行开面板。
+// v21：长按进设置加独立开关（WeChatReusePlusLongPressEnabled，默认开），
+//   关了长按就什么都不做；再装一个左滑手势（UISwipeGestureRecognizer，方向左），
+//   动作同样复用 onAttachmentModeChangeButtonClicked:，hook 里认出是我方标记的
+//   左滑手势就清输入框（开关 WeChatReusePlusSwipeClearEnabled，默认开）。
 static char kReusePlusRecognizerKey;
+static char kReusePlusSwipeKey;
 %hook MMInputToolView
 - (void)didMoveToWindow {
     %orig;
@@ -934,14 +1160,28 @@ static char kReusePlusRecognizerKey;
         gr.minimumPressDuration = 0.5;
         objc_setAssociatedObject(gr, &kReusePlusRecognizerKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [plusBtn addGestureRecognizer:gr];
+        // 左滑清输入框：同一个按钮、同一个动作，hook 里按手势类型分流。
+        UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onAttachmentModeChangeButtonClicked:)];
+        swipe.direction = UISwipeGestureRecognizerDirectionLeft;
+        objc_setAssociatedObject(swipe, &kReusePlusSwipeKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [plusBtn addGestureRecognizer:swipe];
         objc_setAssociatedObject(plusBtn, &kReusePlusLongPressKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
 }
 - (void)onAttachmentModeChangeButtonClicked:(id)sender {
     @try {
+        // 参数是打了我方标记的左滑手势 → 清输入框，不开面板。
+        if ([sender isKindOfClass:[UISwipeGestureRecognizer class]] && objc_getAssociatedObject(sender, &kReusePlusSwipeKey)) {
+            if ([(UISwipeGestureRecognizer *)sender state] == UIGestureRecognizerStateEnded) {
+                if (ReusePlusSwipeClearEnabled()) ReuseClearInputBoxFromToolView(self);
+            }
+            return;
+        }
         // 参数是打了我方标记的长按手势 → 推设置页，不开面板。
         if ([sender isKindOfClass:[UILongPressGestureRecognizer class]] && objc_getAssociatedObject(sender, &kReusePlusRecognizerKey)) {
             if ([(UILongPressGestureRecognizer *)sender state] == UIGestureRecognizerStateBegan) {
+                // v21：长按进设置有独立开关，关了长按就什么都不做。
+                if (!ReusePlusLongPressEnabled()) return;
                 UIViewController *chatVC = nil;
                 id vc = nil;
                 if ([self respondsToSelector:@selector(baseMsgContentViewController)]) vc = [self baseMsgContentViewController];
@@ -969,6 +1209,23 @@ static char kReusePlusRecognizerKey;
 
 static BOOL ReuseSwitchEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseEnabled"];
+    if (!v) return YES;
+    return [v boolValue];
+}
+
+// v21：三个新开关，默认都是开（没存过就当开，跟复用开关同一路）。
+static BOOL ReusePlusLongPressEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReusePlusLongPressEnabled"];
+    if (!v) return YES;
+    return [v boolValue];
+}
+static BOOL ReusePlusSwipeClearEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReusePlusSwipeClearEnabled"];
+    if (!v) return YES;
+    return [v boolValue];
+}
+static BOOL ReuseClownEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseClownEnabled"];
     if (!v) return YES;
     return [v boolValue];
 }
@@ -1069,13 +1326,13 @@ static BOOL ReuseSwitchEnabled(void) {
                 }
             }
         }
-        if (ReuseSwitchEnabled()) {
+        if (ReuseSwitchEnabled() || ReuseClownEnabled()) {
             NSString *text = ReuseCurrentLongPressedText();
             NSArray *itemRows = nil;
             @try { itemRows = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
             ReuseHookLog([NSString stringWithFormat:@"updateWithData: data=%@ rows=%lu textLen=%lu switch=ON", NSStringFromClass([data class]), (unsigned long)itemRows.count, (unsigned long)text.length]);
             if (text.length) {
-                gReusePendingText = [text copy];
+                if (ReuseSwitchEnabled()) gReusePendingText = [text copy];
                 id firstItem = nil;
                 for (NSArray *row in itemRows) { if (row.count) { firstItem = row[0]; break; } }
                 BOOL hasReuse = NO;
@@ -1085,7 +1342,7 @@ static BOOL ReuseSwitchEnabled(void) {
                     if ([t isEqualToString:@"复用"]) hasReuse = YES;
                 }
                 ReuseHookLog([NSString stringWithFormat:@"  firstItem=%@ hasReuse=%d", NSStringFromClass([firstItem class]), hasReuse]);
-                if (firstItem && !hasReuse && ![hidden containsObject:@"复用"]) {
+                if (ReuseSwitchEnabled() && firstItem && !hasReuse && ![hidden containsObject:@"复用"]) {
                     // v10 头文件：MMMenuItem 有 initWithTitle:，点按走 actionBlock。
                     MMMenuItem *newItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
                     if (!newItem) {
@@ -1124,6 +1381,54 @@ static BOOL ReuseSwitchEnabled(void) {
                         ReuseHookLog(@"  setItemRows NOT FOUND");
                     }
                 }
+                // 「小丑」兜底：跟「复用」同一路，点按走 actionBlock / onItemButtonClick。
+                if (ReuseClownEnabled() && firstItem && ![hidden containsObject:@"小丑"]) {
+                    BOOL hasClown = NO;
+                    NSArray *rowsNow = nil;
+                    @try { rowsNow = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
+                    if (!rowsNow) rowsNow = itemRows;
+                    for (NSArray *row in rowsNow) for (id it in row) {
+                        NSString *t = nil;
+                        @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                        if ([t isEqualToString:@"小丑"]) hasClown = YES;
+                    }
+                    if (!hasClown) {
+                        MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
+                        if (!clownItem) {
+                            clownItem = [[[firstItem class] alloc] init];
+                            @try { [clownItem setValue:@"小丑" forKey:@"title"]; } @catch (__unused NSException *e) {}
+                        }
+                        UIImage *clownIcon = ReuseClownMenuIcon(firstItem);
+                        if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
+                        CMessageWrap *clownWrap = ReuseCurrentLongPressedWrap();
+                        NSString *clownText = [text copy];
+                        if (clownWrap) gReuseClownWrap = clownWrap;
+                        [clownItem setActionBlock:^(id item) {
+                            ReuseHideMenu();
+                            if (clownWrap) ReuseShowClownEdit(clownWrap, clownText);
+                        }];
+                        // 追加到最后一行；满了（>= maxCountPerLine）就另起一行。
+                        long long maxPerLine = 5;
+                        @try { id v = [data valueForKey:@"maxCountPerLine"]; if ([v respondsToSelector:@selector(longLongValue)]) maxPerLine = [v longLongValue]; } @catch (__unused NSException *e) {}
+                        NSMutableArray *newRows2 = [rowsNow mutableCopy];
+                        NSMutableArray *lastRow2 = nil;
+                        if (newRows2.count) lastRow2 = [[newRows2 lastObject] mutableCopy];
+                        if (!lastRow2) {
+                            lastRow2 = [NSMutableArray array];
+                            [newRows2 addObject:lastRow2];
+                        } else if ((long long)lastRow2.count >= maxPerLine) {
+                            lastRow2 = [NSMutableArray array];
+                            [newRows2 addObject:lastRow2];
+                        } else {
+                            [newRows2 replaceObjectAtIndex:newRows2.count - 1 withObject:lastRow2];
+                        }
+                        [lastRow2 addObject:clownItem];
+                        if ([data respondsToSelector:@selector(setItemRows:)]) {
+                            [data performSelector:@selector(setItemRows:) withObject:newRows2];
+                        }
+                        ReuseHookLog(@"updateWithData: appended 小丑 (fallback)");
+                    }
+                }
             } else {
                 gReusePendingText = nil;
             }
@@ -1155,6 +1460,24 @@ static BOOL ReuseSwitchEnabled(void) {
             ReuseFillInputBox(text);
         } else {
             ReuseHookLog(@"onItemButtonClick 复用: NO TEXT, fall back to %orig");
+            %orig;
+        }
+        return;
+    }
+    if ([title isEqualToString:@"小丑"]) {
+        // 同复用一路：先用建菜单时存的 wrap，拿不到就现算；
+        // 再没有才交给 %orig（让 actionBlock 再试一次）。
+        CMessageWrap *wrap = gReuseClownWrap;
+        gReuseClownWrap = nil;
+        if (!wrap) wrap = ReuseCurrentLongPressedWrap();
+        NSString *text = wrap ? ReuseTextFromWrap(wrap) : nil;
+        if (!text.length) text = ReuseCurrentLongPressedText();
+        if (wrap && text.length) {
+            ReuseHookLog(@"onItemButtonClick 小丑: show edit");
+            ReuseHideMenu();
+            ReuseShowClownEdit(wrap, text);
+        } else {
+            ReuseHookLog(@"onItemButtonClick 小丑: NO WRAP/TEXT, fall back to %orig");
             %orig;
         }
         return;
