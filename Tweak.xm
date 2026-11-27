@@ -305,6 +305,29 @@ static void ReuseDiagCollect(NSString *trigger) {
             } else {
                 [out appendString:@"MMMenuContentView not found\n"];
             }
+            [out appendString:@"\n--- v3 menu controller + data ---\n"];
+            @try {
+                id menuDelegate = [menuView valueForKey:@"delegate"];
+                if (menuDelegate) {
+                    ReuseDiagDumpMethods(object_getClass(menuDelegate), out);
+                    ReuseDiagDumpIvars(menuDelegate, out);
+                }
+            } @catch (__unused NSException *e) {}
+            @try {
+                id menuData = [menuView valueForKey:@"menuData"];
+                if (menuData) {
+                    ReuseDiagDumpIvars(menuData, out);
+                    NSArray *rows = [menuData valueForKey:@"itemRows"];
+                    for (NSArray *row in rows) {
+                        for (id it in row) {
+                            NSString *t = nil;
+                            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                            [out appendFormat:@"  item: <%@> title=%@\n", NSStringFromClass([it class]), t ?: @"(nil)"];
+                        }
+                        break;
+                    }
+                }
+            } @catch (__unused NSException *e) {}
             [out appendString:@"\n--- v3 top VC ivars ---\n"];
             ReuseDiagDumpIvars(ReuseTopViewController(), out);
         } @catch (__unused NSException *e) {}
@@ -323,6 +346,108 @@ static void ReuseDiagCollect(NSString *trigger) {
     });
 }
 
+// ---------- 真功能用的查找工具 ----------
+
+static UIViewController *ReuseFindVC(UIViewController *vc, NSString *clsName) {
+    if (!vc) return nil;
+    if ([NSStringFromClass([vc class]) isEqualToString:clsName]) return vc;
+    for (UIViewController *child in vc.childViewControllers) {
+        UIViewController *f = ReuseFindVC(child, clsName);
+        if (f) return f;
+    }
+    if (vc.presentedViewController) {
+        UIViewController *f = ReuseFindVC(vc.presentedViewController, clsName);
+        if (f) return f;
+    }
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        for (UIViewController *c in ((UINavigationController *)vc).viewControllers) {
+            UIViewController *f = ReuseFindVC(c, clsName);
+            if (f) return f;
+        }
+    }
+    if ([vc isKindOfClass:[UITabBarController class]]) {
+        for (UIViewController *c in ((UITabBarController *)vc).viewControllers) {
+            UIViewController *f = ReuseFindVC(c, clsName);
+            if (f) return f;
+        }
+    }
+    return nil;
+}
+
+static UIViewController *ReuseFindVCBySubstring(UIViewController *vc, NSString *sub) {
+    if (!vc) return nil;
+    if ([NSStringFromClass([vc class]) rangeOfString:sub options:NSCaseInsensitiveSearch].location != NSNotFound) return vc;
+    for (UIViewController *child in vc.childViewControllers) {
+        UIViewController *f = ReuseFindVCBySubstring(child, sub);
+        if (f) return f;
+    }
+    if (vc.presentedViewController) {
+        UIViewController *f = ReuseFindVCBySubstring(vc.presentedViewController, sub);
+        if (f) return f;
+    }
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        for (UIViewController *c in ((UINavigationController *)vc).viewControllers) {
+            UIViewController *f = ReuseFindVCBySubstring(c, sub);
+            if (f) return f;
+        }
+    }
+    if ([vc isKindOfClass:[UITabBarController class]]) {
+        for (UIViewController *c in ((UITabBarController *)vc).viewControllers) {
+            UIViewController *f = ReuseFindVCBySubstring(c, sub);
+            if (f) return f;
+        }
+    }
+    return nil;
+}
+
+static UITableView *ReuseFindTableView(UIView *view) {
+    if (!view) return nil;
+    if ([view isKindOfClass:[UITableView class]]) return (UITableView *)view;
+    for (UIView *sub in view.subviews) {
+        UITableView *f = ReuseFindTableView(sub);
+        if (f) return f;
+    }
+    return nil;
+}
+
+// 菜单弹出那一刻现算长按的文本：聊天页 tableView 里离菜单框最近的有文本 cell。
+static NSString *ReuseCurrentLongPressedText(void) {
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return nil;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return nil;
+    CGRect menuFrame = CGRectZero;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) {
+                menuFrame = w.frame;
+                @try {
+                    NSValue *mf = [w valueForKey:@"menuFrame"];
+                    if ([mf isKindOfClass:[NSValue class]]) menuFrame = [mf CGRectValue];
+                } @catch (__unused NSException *e) {}
+            }
+        }
+    }
+    NSString *bestText = nil;
+    CGFloat bestScore = CGFLOAT_MAX;
+    for (UITableViewCell *cell in tv.visibleCells) {
+        NSString *text = ReuseTextFromWrap(ReuseWrapFromObject(cell));
+        if (!text.length) continue;
+        CGRect r = [cell convertRect:cell.bounds toView:nil];
+        CGFloat score = fabs(CGRectGetMidY(r) - CGRectGetMidY(menuFrame));
+        if (cell.isSelected || cell.isHighlighted) score -= 10000;
+        if (score < bestScore) { bestScore = score; bestText = text; }
+    }
+    return bestText;
+}
+
 // ---------- 诊断 v2：定时扫描，不依赖长按入口 ----------
 // v1 的长按诊断没反应，说明 8.0.79 里长按根本不走
 // BaseMsgContentViewController 的 onLongPress:（这个方法可能不存在，
@@ -331,6 +456,7 @@ static void ReuseDiagCollect(NSString *trigger) {
 // 用户只要长按出菜单、等两秒，诊断就会自己弹出来。
 
 static BOOL gReuseDiagMenuReported = NO;
+static BOOL gReuseDiagSettingsReported = NO;
 
 static void ReuseDiagScanForMenuTitles(UIView *view, NSSet *menuTitles, NSMutableString *foundTitles, int *hits) {
     if (!view) return;
@@ -383,10 +509,130 @@ static void ReuseDiagStartTimer(void) {
                 } else if (!visible) {
                     gReuseDiagMenuReported = NO;
                 }
+                // 诊断 v4：顺带抓设置页结构（为开关入口定位）。
+                // 用户进一次「我 -> 设置」，定时器看到类名含 Setting 的 VC 就 dump 它的方法表 + ivar。
+                @try {
+                    UIViewController *settingsVC = nil;
+                    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+                        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                            if (!settingsVC) settingsVC = ReuseFindVCBySubstring(w.rootViewController, @"Setting");
+                        }
+                    }
+                    if (settingsVC) {
+                        if (!gReuseDiagSettingsReported) {
+                            gReuseDiagSettingsReported = YES;
+                            NSMutableString *s = [NSMutableString stringWithFormat:@"[WeChatReuse diag] settings-vc %@\n", NSStringFromClass([settingsVC class])];
+                            ReuseDiagDumpMethods([settingsVC class], s);
+                            ReuseDiagDumpIvars(settingsVC, s);
+                            NSString *txt = [s copy];
+                            NSLog(@"%@", txt);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [UIPasteboard generalPasteboard].string = txt;
+                                UIViewController *vc = ReuseTopViewController();
+                                if (!vc) return;
+                                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"WeChatReuse 诊断"
+                                    message:@"设置页信息已复制到剪贴板，请粘贴发给闹闹。"
+                                    preferredStyle:UIAlertControllerStyleAlert];
+                                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                                [vc presentViewController:alert animated:YES completion:nil];
+                            });
+                        }
+                    } else {
+                        gReuseDiagSettingsReported = NO;
+                    }
+                } @catch (__unused NSException *e) {}
             } @catch (__unused NSException *e) {}
         }];
     });
 }
+
+// ---------- 真功能：往 MMMenuContentView 里加「复用」 ----------
+// v3 诊断结论：长按菜单是 MMMenuWindow -> MMMenuContentView -> MMMenuItemView，
+// 内容由 MMMenuItemData.itemRows（行数组）驱动，updateWithData:animated: 是渲染入口。
+// 做法：hook updateWithData:animated:，在渲染前往 itemRows 最后一行追加一个
+// 与其它项同类的 item、标题设为「复用」；点中它时 hook onItemButtonClick: 拦截，
+// 把长按的那条消息文本填入输入框，不走微信自己的分发。
+// 开关：NSUserDefaults 的 WeChatReuseEnabled，默认开；设置页入口下一版再加
+// （v4 定时器会顺带抓设置页结构）。
+
+static NSString *gReusePendingText = nil;
+
+static BOOL ReuseSwitchEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseEnabled"];
+    if (!v) return YES;
+    return [v boolValue];
+}
+
+%hook MMMenuContentView
+- (void)updateWithData:(id)data animated:(BOOL)animated {
+    @try {
+        if (ReuseSwitchEnabled()) {
+            NSString *text = ReuseCurrentLongPressedText();
+            if (text.length) {
+                gReusePendingText = [text copy];
+                NSArray *itemRows = nil;
+                @try { itemRows = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
+                id firstItem = nil;
+                for (NSArray *row in itemRows) { if (row.count) { firstItem = row[0]; break; } }
+                BOOL hasReuse = NO;
+                for (NSArray *row in itemRows) for (id it in row) {
+                    NSString *t = nil;
+                    @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                    if ([t isEqualToString:@"复用"]) hasReuse = YES;
+                }
+                if (firstItem && !hasReuse) {
+                    id newItem = [[[firstItem class] alloc] init];
+                    if ([newItem respondsToSelector:@selector(setTitle:)]) {
+                        [newItem performSelector:@selector(setTitle:) withObject:@"复用"];
+                    }
+                    NSMutableArray *newRows = [itemRows mutableCopy];
+                    NSMutableArray *lastRow = nil;
+                    if (newRows.count) lastRow = [[newRows lastObject] mutableCopy];
+                    if (!lastRow) {
+                        lastRow = [NSMutableArray array];
+                        [newRows addObject:lastRow];
+                    } else {
+                        [newRows replaceObjectAtIndex:newRows.count - 1 withObject:lastRow];
+                    }
+                    [lastRow addObject:newItem];
+                    if ([data respondsToSelector:@selector(setItemRows:)]) {
+                        [data performSelector:@selector(setItemRows:) withObject:newRows];
+                    }
+                }
+            } else {
+                gReusePendingText = nil;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    %orig;
+}
+%end
+
+%hook MMMenuItemView
+- (void)onItemButtonClick:(id)sender {
+    NSString *title = nil;
+    @try { title = [[self valueForKey:@"menuItem"] valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+    if ([title isEqualToString:@"复用"] && gReusePendingText.length) {
+        NSString *text = gReusePendingText;
+        gReusePendingText = nil;
+        // 关掉菜单：先试 delegate 的 hideMenu，再藏起 MMMenuWindow
+        @try {
+            id del = [self valueForKey:@"delegate"];
+            if ([del respondsToSelector:@selector(hideMenu)]) [del performSelector:@selector(hideMenu)];
+        } @catch (__unused NSException *e) {}
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) w.hidden = YES;
+            }
+        }
+        ReuseFillInputBox(text);
+        return;
+    }
+    %orig;
+}
+%end
 
 // ---------- 核心：拦截长按，记下当前消息 ----------
 
