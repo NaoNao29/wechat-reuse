@@ -43,30 +43,35 @@
 
 static NSString * const kReuseCurrentTextKey = @"WeChatReuse_currentText";
 
-// 从任意对象上用多个 key 尝试取 CMessageWrap（最多往里找两层：
-// cell -> 数据对象 -> wrap，因为 8.0.79 的 cell 未必直接挂 wrap）
-static CMessageWrap *ReuseWrapFromObject(id obj) {
-    if (!obj) return nil;
+// 从任意对象上用多个 key 尝试取 CMessageWrap（深度优先，最多 4 层，
+// 8.0.79 的路径是 cell -> m_cellView -> ... -> wrap；已用 seen 集防环）。
+static CMessageWrap *ReuseWrapFromObjectDepth(id obj, int depth, NSMutableSet *seen) {
+    if (!obj || depth < 0) return nil;
     if ([obj isKindOfClass:%c(CMessageWrap)]) return (CMessageWrap *)obj;
+    if (depth == 0) return nil;
+    if ([obj isKindOfClass:[NSString class]] || [obj isKindOfClass:[NSNumber class]] ||
+        [obj isKindOfClass:[NSData class]] || [obj isKindOfClass:[NSArray class]] ||
+        [obj isKindOfClass:[NSDictionary class]] || [obj isKindOfClass:[NSDate class]]) return nil;
+    NSValue *ptr = [NSValue valueWithPointer:(__bridge const void *)obj];
+    if ([seen containsObject:ptr]) return nil;
+    [seen addObject:ptr];
     NSArray *keys = @[@"m_messageWrap", @"m_msgWrap", @"messageWrap", @"msgWrap",
                       @"m_oMessageWrap", @"m_message", @"message",
+                      @"m_cellView", @"cellView", @"m_oCellView",
                       @"m_data", @"data", @"m_oMsg", @"m_msgData", @"m_cellData",
                       @"m_messageData", @"m_oMessage", @"m_msg", @"m_oMsgWrap"];
     for (NSString *key in keys) {
-        @try {
-            id v = [obj valueForKey:key];
-            if ([v isKindOfClass:%c(CMessageWrap)]) return v;
-            if (v) {
-                for (NSString *key2 in keys) {
-                    @try {
-                        id v2 = [v valueForKey:key2];
-                        if ([v2 isKindOfClass:%c(CMessageWrap)]) return v2;
-                    } @catch (__unused NSException *e) {}
-                }
-            }
-        } @catch (__unused NSException *e) {}
+        id v = nil;
+        @try { v = [obj valueForKey:key]; } @catch (__unused NSException *e) {}
+        if (!v || v == obj) continue;
+        CMessageWrap *w = ReuseWrapFromObjectDepth(v, depth - 1, seen);
+        if (w) return w;
     }
     return nil;
+}
+
+static CMessageWrap *ReuseWrapFromObject(id obj) {
+    return ReuseWrapFromObjectDepth(obj, 4, [NSMutableSet set]);
 }
 
 // 从一条消息里取可复用的文本
@@ -496,6 +501,13 @@ static NSString *ReuseCurrentLongPressedText(void) {
         if (idx < 9) {
             ReuseHookLog([NSString stringWithFormat:@"cell[%d]=%@ sel=%d hl=%d", idx, NSStringFromClass([cell class]), cell.isSelected ? 1 : 0, cell.isHighlighted ? 1 : 0]);
             if (idx == 0) ReuseDiagDumpIvars(cell, gReuseHookLog);
+            // v7：被高亮的那个就是长按的那条，把它的 m_cellView 的 ivar 也 dump 出来，
+            // 确认 wrap 到底挂在哪一级（v6 已知 cell 只有 m_cellView 这一个对象成员）。
+            if (cell.isHighlighted) {
+                id cellView = nil;
+                @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
+                if (cellView) ReuseDiagDumpIvars(cellView, gReuseHookLog);
+            }
         }
         idx++;
         if (cell.isSelected) selCount++;
@@ -673,7 +685,13 @@ static BOOL ReuseSwitchEnabled(void) {
                     id newItem = [[[firstItem class] alloc] init];
                     if ([newItem respondsToSelector:@selector(setTitle:)]) {
                         [newItem performSelector:@selector(setTitle:) withObject:@"复用"];
+                    } else {
+                        // MMMenuItem 未必有 setTitle:，用 KVC 兜底
+                        @try { [newItem setValue:@"复用" forKey:@"title"]; } @catch (__unused NSException *e) {}
                     }
+                    NSString *nt = nil;
+                    @try { nt = [newItem valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                    ReuseHookLog([NSString stringWithFormat:@"  newItem=%@ title=%@", NSStringFromClass([newItem class]), nt ?: @"(nil)"]);
                     NSMutableArray *newRows = [itemRows mutableCopy];
                     NSMutableArray *lastRow = nil;
                     if (newRows.count) lastRow = [[newRows lastObject] mutableCopy];
@@ -686,7 +704,11 @@ static BOOL ReuseSwitchEnabled(void) {
                     [lastRow addObject:newItem];
                     if ([data respondsToSelector:@selector(setItemRows:)]) {
                         [data performSelector:@selector(setItemRows:) withObject:newRows];
-                        ReuseHookLog(@"  appended 复用 to last row");
+                        NSArray *rowsAfter = nil;
+                        @try { rowsAfter = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
+                        NSUInteger total = 0;
+                        for (NSArray *r in rowsAfter) total += r.count;
+                        ReuseHookLog([NSString stringWithFormat:@"  appended 复用 to last row, rowsAfter=%lu totalItems=%lu", (unsigned long)rowsAfter.count, (unsigned long)total]);
                     } else {
                         ReuseHookLog(@"  setItemRows NOT FOUND");
                     }
