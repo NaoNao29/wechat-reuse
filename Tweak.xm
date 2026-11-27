@@ -9,6 +9,9 @@
 // v22：修左滑清空（MMGrowTextView 不是 UITextView，得钻到里面那个 MMTextView 再置空）；
 //      修小丑保存不显示（光改 wrap + reload 不够：再改节点数据里的 wrap，
 //      直接用 RichTextView.setContent: 改可见 cell 的显示，刷新完再补一次）。
+// v23：小丑还是不显示——根因是保存时高亮已经没了，v22“保存时找高亮 cell”
+//      根本找不到 cell。改成点按那一刻就抓住 RichTextView 传进编辑框，
+//      保存时直接改这个引用（再要 layout/display 立刻重绘），刷新完再补一次。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -641,14 +644,12 @@ static UITableViewCell *ReuseHighlightedMessageCell(void) {
     return nil;
 }
 
-// 直接改可见 cell 里 RichTextView 的显示文本。
-// v22 教训：光改 wrap + reload 不够——reload 不一定按改过的 wrap 重新渲染
-// （节点数据里的 wrap 可能不是同一个对象），显示就还是旧文本。
-// setContent: 是头文件里 RichTextView 设文本的正路，直接改才保证眼前的显示立刻变。
-static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
-    if (!newText) return;
+// 点按那一刻（菜单还开着，cell 还高亮）取被长按消息的 RichTextView。
+// v23 教训：保存时再找就晚了——菜单一关、高亮一清，
+// v22 那套“保存时找高亮 cell 再改显示”根本找不到 cell，什么都没改。
+static id ReuseRichTextViewOfLongPressedMessage(void) {
     UITableViewCell *cell = ReuseHighlightedMessageCell();
-    if (!cell) return;
+    if (!cell) return nil;
     id cellView = nil;
     @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
     id rich = nil;
@@ -656,9 +657,41 @@ static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
         @try { rich = [cellView getRichTextView]; } @catch (__unused NSException *e) {}
     }
     if (!rich) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
+    return rich;
+}
+
+// 保存时找高亮 cell 再改显示（v22 的路；高亮没了就找不到，
+// 所以 v23 起主要靠点按时抓住的 RichTextView，这里只当兜底）。
+static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
+    if (!newText) return;
+    id rich = ReuseRichTextViewOfLongPressedMessage();
     if (rich && [rich respondsToSelector:@selector(setContent:)]) {
-        @try { [rich setContent:newText]; } @catch (__unused NSException *e) {}
+        @try {
+            [rich setContent:newText];
+            if ([rich isKindOfClass:[UIView class]]) {
+                [(UIView *)rich setNeedsLayout];
+                [(UIView *)rich setNeedsDisplay];
+            }
+        } @catch (__unused NSException *e) {}
     }
+}
+
+// 直接改 RichTextView 的显示文本。
+// setContent: 是头文件里 RichTextView 设文本的正路；改完再要一次 layout/display，
+// 保证立刻重绘。richView 为空时退回保存时找高亮 cell 那条路（聊胜于无）。
+static void ReuseSetClownTextOnRichView(id richView, NSString *newText) {
+    if (!newText) return;
+    if (richView && [richView respondsToSelector:@selector(setContent:)]) {
+        @try {
+            [richView setContent:newText];
+            if ([richView isKindOfClass:[UIView class]]) {
+                [(UIView *)richView setNeedsLayout];
+                [(UIView *)richView setNeedsDisplay];
+            }
+        } @catch (__unused NSException *e) {}
+        return;
+    }
+    ReuseApplyClownTextToVisibleCell(newText);
 }
 
 // v22：光改 cell 的 wrap 不够——聊天 VC 的 m_arrMessageNodeData 里那份 wrap
@@ -697,7 +730,9 @@ static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText
 // 只改本机内存里的 wrap，不发给对方、不改对方看到的内容。
 // 注意：头文件里 CMessageWrap 只有 m_nsContent 的 getter，没有 setter，
 // 所以用 KVC 直接写 ivar（setValue:forKey: 找不到 setter 时会写 ivar）。
-static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText) {
+// richView 是点按那一刻抓住的 RichTextView（调用方点按时传进来）：
+// 保存时高亮已经没了，必须靠点按时抓住的这个引用直接改显示。
+static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) {
     if (!wrap || !currentText.length) return;
     UIViewController *vc = ReuseTopmostViewController();
     if (!vc) return;
@@ -714,12 +749,12 @@ static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText) {
         @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) { return; }
         // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
         ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
-        // 3. 直接改可见 cell 的显示（立即生效，不依赖 reload）。
-        ReuseApplyClownTextToVisibleCell(newText);
+        // 3. 直接改点按时抓住的 RichTextView（立即生效，不依赖 reload 和高亮）。
+        ReuseSetClownTextOnRichView(richView, newText);
         // 4. 刷新（高度重算），刷完再补一次直接改（防 reload 把显示打回旧文本）。
         ReuseReloadChatTable();
         dispatch_async(dispatch_get_main_queue(), ^{
-            ReuseApplyClownTextToVisibleCell(newText);
+            ReuseSetClownTextOnRichView(richView, newText);
         });
     }]];
     [vc presentViewController:alert animated:YES completion:nil];
@@ -935,6 +970,11 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
                 if (clownWrap) {
                     gReuseClownWrap = clownWrap;
                     NSString *clownText = [text copy];
+                    // 点按时要直接改显示的 RichTextView：现在就抓住
+                    // （self 就是这条消息的 cellView），保存时高亮已经没了，靠它改显示。
+                    id clownRich = nil;
+                    @try { if ([self respondsToSelector:@selector(getRichTextView)]) clownRich = [self getRichTextView]; } @catch (__unused NSException *e) {}
+                    if (!clownRich) { @try { clownRich = [self valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
                     MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
                     // 图标：SF Symbol 戏剧面具，颜色跟「复制」取齐。
                     UIImage *clownIcon = ReuseClownMenuIcon(copyItem);
@@ -945,7 +985,7 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
                     [clownItem setActionBlock:^(id item) {
                         ReuseHookLog(@"actionBlock 小丑: fired");
                         ReuseHideMenu();
-                        ReuseShowClownEdit(clownWrap, clownText);
+                        ReuseShowClownEdit(clownWrap, clownText, clownRich);
                     }];
                     // 兜底：万一点按不走 actionBlock 而是走 target/action 分发，
                     // 下面 onClownMenuItem: 会接住。
@@ -982,8 +1022,12 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
     NSString *text = ReuseTextFromWrap(wrap);
     if (!text.length) text = ReuseTextFromCellView(self);
     if (!text.length) return;
+    // self 就是这条消息的 cellView，直接拿它的 RichTextView（点按时抓住，保存时用）。
+    id richView = nil;
+    @try { if ([self respondsToSelector:@selector(getRichTextView)]) richView = [self getRichTextView]; } @catch (__unused NSException *e) {}
+    if (!richView) { @try { richView = [self valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
     ReuseHideMenu();
-    ReuseShowClownEdit(wrap, text);
+    ReuseShowClownEdit(wrap, text, richView);
 }
 %end
 
@@ -1501,7 +1545,7 @@ static BOOL ReuseClownEnabled(void) {
                         if (clownWrap) gReuseClownWrap = clownWrap;
                         [clownItem setActionBlock:^(id item) {
                             ReuseHideMenu();
-                            if (clownWrap) ReuseShowClownEdit(clownWrap, clownText);
+                            if (clownWrap) ReuseShowClownEdit(clownWrap, clownText, ReuseRichTextViewOfLongPressedMessage());
                         }];
                         // 追加到最后一行；满了（>= maxCountPerLine）就另起一行。
                         long long maxPerLine = 5;
@@ -1571,7 +1615,7 @@ static BOOL ReuseClownEnabled(void) {
         if (wrap && text.length) {
             ReuseHookLog(@"onItemButtonClick 小丑: show edit");
             ReuseHideMenu();
-            ReuseShowClownEdit(wrap, text);
+            ReuseShowClownEdit(wrap, text, ReuseRichTextViewOfLongPressedMessage());
         } else {
             ReuseHookLog(@"onItemButtonClick 小丑: NO WRAP/TEXT, fall back to %orig");
             %orig;
