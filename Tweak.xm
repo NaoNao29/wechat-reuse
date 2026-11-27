@@ -962,7 +962,7 @@ static UIColor *ReuseDominantColorOfImage(UIImage *image) {
     if (!ctx) return nil;
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
     CGContextRelease(ctx);
-    const unsigned char *px = data.bytes;
+    const unsigned char *px = (const unsigned char *)data.bytes;
     NSCountedSet *counts = [NSCountedSet set];
     NSMutableDictionary *sample = [NSMutableDictionary dictionary];
     for (size_t i = 0; i < w * h; i++) {
