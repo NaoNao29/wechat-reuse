@@ -466,6 +466,33 @@ static UITableView *ReuseFindTableView(UIView *view) {
     return nil;
 }
 
+// v8：dump 聊天 VC 各层父类的成员，只记数组（消息列表）和 CMessageWrap，
+// 用来找消息数组、验证 indexPath.row 能不能直接对应到 wrap。
+static void ReuseHookLogChatVCArrays(UIViewController *chatVC) {
+    Class cls = [chatVC class];
+    for (int level = 0; level < 4 && cls; level++) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *name = ivar_getName(ivars[i]);
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (!name || !type || type[0] != '@') continue;
+            id val = nil;
+            @try { val = object_getIvar(chatVC, ivars[i]); } @catch (__unused NSException *e) {}
+            if (!val) continue;
+            if ([val isKindOfClass:[NSArray class]]) {
+                NSArray *arr = (NSArray *)val;
+                NSString *firstCls = arr.count ? NSStringFromClass([arr[0] class]) : @"-";
+                ReuseHookLog([NSString stringWithFormat:@"chatVC[%@] %s = NSArray count=%lu first=%@", NSStringFromClass(cls), name, (unsigned long)arr.count, firstCls]);
+            } else if ([val isKindOfClass:%c(CMessageWrap)]) {
+                ReuseHookLog([NSString stringWithFormat:@"chatVC[%@] %s = <CMessageWrap>", NSStringFromClass(cls), name]);
+            }
+        }
+        free(ivars);
+        cls = class_getSuperclass(cls);
+    }
+}
+
 // 菜单弹出那一刻现算长按的文本：聊天页 tableView 里离菜单框最近的有文本 cell。
 static NSString *ReuseCurrentLongPressedText(void) {
     UIViewController *chatVC = nil;
@@ -519,6 +546,55 @@ static NSString *ReuseCurrentLongPressedText(void) {
         CGFloat score = fabs(CGRectGetMidY(r) - CGRectGetMidY(menuFrame));
         if (cell.isSelected || cell.isHighlighted) score -= 10000;
         if (score < bestScore) { bestScore = score; bestText = text; }
+    }
+    // v8：高亮 cell 的 m_cellView 是 TextMessageCellView，wrap 不在它身上，
+    // 文本在 m_richTextView 里。直接从 RichTextView 读文本，并 dump 聊天 VC 的消息数组。
+    if (!bestText.length) {
+        UITableViewCell *hlCell = nil;
+        for (UITableViewCell *cell in tv.visibleCells) { if (cell.isHighlighted) { hlCell = cell; break; } }
+        if (hlCell) {
+            id cellView = nil;
+            @try { cellView = [hlCell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
+            id rich = nil;
+            if (cellView) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
+            if (rich) {
+                ReuseHookLog([NSString stringWithFormat:@"richTextView class=%@", NSStringFromClass([rich class])]);
+                ReuseDiagDumpMethods(object_getClass(rich), gReuseHookLog);
+                ReuseDiagDumpIvars(rich, gReuseHookLog);
+                NSArray *textKeys = @[@"text", @"attributedText", @"string", @"m_nsText", @"m_text", @"plainText", @"content", @"m_attributedText"];
+                for (NSString *k in textKeys) {
+                    @try {
+                        id v = [rich valueForKey:k];
+                        NSString *s = nil;
+                        if ([v isKindOfClass:[NSString class]]) s = v;
+                        else if ([v isKindOfClass:[NSAttributedString class]]) s = [(NSAttributedString *)v string];
+                        if (s.length) {
+                            ReuseHookLog([NSString stringWithFormat:@"richText key=%@ len=%lu", k, (unsigned long)s.length]);
+                            bestText = s;
+                            bestScore = -20000;
+                            break;
+                        }
+                    } @catch (__unused NSException *e) {}
+                }
+                if (!bestText.length && [rich isKindOfClass:[UIView class]]) {
+                    for (UIView *sub in [(UIView *)rich subviews]) {
+                        if ([sub isKindOfClass:[UILabel class]]) {
+                            NSString *s = ((UILabel *)sub).text;
+                            if (s.length) {
+                                ReuseHookLog([NSString stringWithFormat:@"richText sublabel len=%lu", (unsigned long)s.length]);
+                                bestText = s;
+                                bestScore = -20000;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                ReuseHookLog(@"richTextView NOT FOUND");
+            }
+        }
+        ReuseHookLogChatVCArrays(chatVC);
+        ReuseHookLog([NSString stringWithFormat:@"table rows=%ld", (long)[tv numberOfRowsInSection:0]]);
     }
     ReuseHookLog([NSString stringWithFormat:@"text: visibleCells=%lu withText=%d sel=%d hl=%d bestLen=%lu bestScore=%.0f menuFrame=%@", (unsigned long)tv.visibleCells.count, cellsWithText, selCount, hlCount, (unsigned long)bestText.length, (double)bestScore, NSStringFromCGRect(menuFrame)]);
     return bestText;
