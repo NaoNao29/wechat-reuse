@@ -26,6 +26,19 @@
 @interface CMessageContentViewController : UIViewController
 @end
 
+// 菜单相关类（v3 诊断确认存在）：只声明 hook 里用到的成员。
+// 不声明的话，%hook 里给 self 发消息时编译器只看到前向声明，会报
+// "receiver type ... is a forward declaration"（运行 #7 的两个错误就是它）。
+@interface MMMenuContentView : UIView
+- (void)updateWithData:(id)data animated:(BOOL)animated;
+@end
+
+@interface MMMenuItemView : UIView
+@property (nonatomic, strong) id menuItem;
+@property (nonatomic, weak) id delegate;
+- (void)onItemButtonClick:(id)sender;
+@end
+
 // ---------- 工具 ----------
 
 static NSString * const kReuseCurrentTextKey = @"WeChatReuse_currentText";
