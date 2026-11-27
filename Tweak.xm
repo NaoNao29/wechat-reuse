@@ -12,6 +12,12 @@
 // v23：小丑还是不显示——根因是保存时高亮已经没了，v22“保存时找高亮 cell”
 //      根本找不到 cell。改成点按那一刻就抓住 RichTextView 传进编辑框，
 //      保存时直接改这个引用（再要 layout/display 立刻重绘），刷新完再补一次。
+// v24：还是没效果——这次改了两处：① KVC 写 wrap 失败时不再提前 return
+//     （之前写失败就直接 return，后面改显示、刷新全都不跑）；
+//      ② 不再用 reloadData（它按节点数据把 cell 内容重配成旧文本，
+//      而重配发生在 layout 那一步，比补改晚，补改还是被打回去），
+//      改成只重算行高（beginUpdates/endUpdates 不动 cell 内容），
+//      再刷掉 layout、补一次直接改，保证改显示是最后一手。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -608,24 +614,6 @@ static UIViewController *ReuseTopmostViewController(void) {
     return vc;
 }
 
-// 改完 m_nsContent 后刷新聊天表：cell 按改过的 wrap 重新渲染，
-// 新文本就显示出来了。reloadData 会保持滚动位置。
-static void ReuseReloadChatTable(void) {
-    UIViewController *chatVC = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
-        }
-    }
-    if (!chatVC) return;
-    UITableView *tv = ReuseFindTableView(chatVC.view);
-    if (!tv) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [tv reloadData];
-    });
-}
-
 // 找当前高亮（被长按）的那条消息的 cell。
 static UITableViewCell *ReuseHighlightedMessageCell(void) {
     UIViewController *chatVC = nil;
@@ -732,6 +720,7 @@ static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText
 // 所以用 KVC 直接写 ivar（setValue:forKey: 找不到 setter 时会写 ivar）。
 // richView 是点按那一刻抓住的 RichTextView（调用方点按时传进来）：
 // 保存时高亮已经没了，必须靠点按时抓住的这个引用直接改显示。
+static void ReuseRefreshChatTableForClown(id richView, NSString *newText);
 static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) {
     if (!wrap || !currentText.length) return;
     UIViewController *vc = ReuseTopmostViewController();
@@ -745,19 +734,44 @@ static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id ric
     [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSString *newText = alert.textFields.firstObject.text ?: @"";
         if (!newText.length) return;
-        // 1. 改 cell 的 wrap（v21 的路）。
-        @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) { return; }
+        // 1. 改 cell 的 wrap（v21 的路）。写失败也不 return——显示还要继续改。
+        @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
         ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
         // 3. 直接改点按时抓住的 RichTextView（立即生效，不依赖 reload 和高亮）。
         ReuseSetClownTextOnRichView(richView, newText);
-        // 4. 刷新（高度重算），刷完再补一次直接改（防 reload 把显示打回旧文本）。
-        ReuseReloadChatTable();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            ReuseSetClownTextOnRichView(richView, newText);
-        });
+        // 4. 只重算行高（不动 cell 内容），刷掉 layout，再补一次直接改。
+        ReuseRefreshChatTableForClown(richView, newText);
     }]];
     [vc presentViewController:alert animated:YES completion:nil];
+}
+
+// 小丑保存后刷新聊天表。
+// v24 教训：reloadData 会按节点数据把 cell 内容重配一遍（旧文本），
+// 而重配发生在 layout 那一步——比 dispatch 的补改晚，
+// 所以 v23 那套“reload 完再补改”还是被打回旧文本，等于没改。
+// 改成只重算行高（beginUpdates/endUpdates 不调 cellForRow，不动 cell 内容），
+// 再把待处理的 layout 刷掉（layoutIfNeeded），最后补一次直接改，
+// 保证改显示是最后一手。
+static void ReuseRefreshChatTableForClown(id richView, NSString *newText) {
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // 只重算行高，不重新配 cell 内容。
+        [tv beginUpdates];
+        [tv endUpdates];
+        // 刷掉待处理的 layout，再补一次直接改。
+        [tv layoutIfNeeded];
+        ReuseSetClownTextOnRichView(richView, newText);
+    });
 }
 
 static UIColor *ReuseDominantColorOfImage(UIImage *image) {
