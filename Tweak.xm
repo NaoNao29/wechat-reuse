@@ -24,6 +24,12 @@
 //      光 setContent: + setNeedsDisplay 未必重绘。改成 setContent: 后调
 //      forceDisplayInSync 强制同步显示；另加一层兜底——
 //      getRichTextView / KVC 拿不到时，递归扫 cell 的 subview 找 RichTextView。
+// v26：还是没效果。头文件再挖一层：cell 的显示读的是 TextMessageViewModel
+//      缓存的 m_contentText / m_contentTextStyles，不是 wrap 的 m_nsContent，
+//      也不是 RichTextView 的 setContent:（cell 配 RichTextView 时用的是
+//      view model 里预算好的样式）。所以光改 wrap 和 RichTextView 都没用，
+//      必须改 view model：写 m_contentText，调 resetLayoutCache 清缓存，
+//      再调 calculateContentTextSize 按新文本重算，然后 reload 重配。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -74,6 +80,16 @@
 - (id)operationMenuItems;
 - (void)onReuseMenuItem:(id)sender;
 - (void)onClownMenuItem:(id)sender;
+@end
+
+// 文本消息的 view model（头文件 TextMessageViewModel.h）：
+// cell 的显示读它缓存的 m_contentText / m_contentTextStyles，不是 wrap 的 m_nsContent。
+// 所以小丑改显示必须改这里：写 m_contentText（KVC，无 setter），
+// 调 resetLayoutCache 清掉缓存的尺寸/样式，再调 calculateContentTextSize 按新文本重算。
+@interface TextMessageViewModel : NSObject
+- (NSString *)contentText;
+- (void)resetLayoutCache;
+- (CGSize)calculateContentTextSize;
 @end
 
 // 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
@@ -743,6 +759,49 @@ static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText
     }
 }
 
+// 把新文本写进一个 view model：m_contentText + 清布局缓存 + 按新文本重算。
+static void ReuseApplyClownTextToViewModel(id node, NSString *newText) {
+    if (!node || !newText.length) return;
+    @try { [node setValue:newText forKey:@"m_contentText"]; } @catch (__unused NSException *e) {}
+    @try { if ([node respondsToSelector:@selector(resetLayoutCache)]) [node resetLayoutCache]; } @catch (__unused NSException *e) {}
+    @try { if ([node respondsToSelector:@selector(calculateContentTextSize)]) [node calculateContentTextSize]; } @catch (__unused NSException *e) {}
+}
+
+// 改 TextMessageViewModel 里缓存的显示文本和样式。
+// v26 根因：cell 的显示读的是 view model 缓存的 m_contentText / m_contentTextStyles，
+// 不是 wrap 的 m_nsContent。光改 wrap，view model 还是旧文本，reload 也照旧显示。
+// 所以改 view model：写 m_contentText（KVC，无 setter），
+// 调 resetLayoutCache 清掉缓存的尺寸/样式，再调 calculateContentTextSize
+// 按新文本重算尺寸和样式；之后 reload，cell 就按新文本重配。
+// 找法跟节点数据那层一样：先按 wrap 指针认，找不到再按旧文本认（恰好一条才写）。
+static void ReuseUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
+    if (!wrap || !oldText.length || !newText.length) return;
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return;
+    NSArray *nodes = nil;
+    @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
+    if (![nodes isKindOfClass:[NSArray class]]) return;
+    NSMutableArray *contentMatches = [NSMutableArray array];
+    for (id node in nodes) {
+        CMessageWrap *w = ReuseWrapFromObject(node);
+        if (!w) continue;
+        if (w == wrap) { ReuseApplyClownTextToViewModel(node, newText); return; }
+        NSString *t = nil;
+        @try { if ([node respondsToSelector:@selector(contentText)]) t = [node contentText]; } @catch (__unused NSException *e) {}
+        if (!t.length) { @try { t = [node valueForKey:@"m_contentText"]; } @catch (__unused NSException *e) {} }
+        if ([t isEqualToString:oldText]) [contentMatches addObject:node];
+    }
+    if (contentMatches.count == 1) {
+        ReuseApplyClownTextToViewModel(contentMatches[0], newText);
+    }
+}
+
 // 小丑编辑框：预填当前文本，保存就把 wrap 的 m_nsContent 改成新文本再刷新。
 // 只改本机内存里的 wrap，不发给对方、不改对方看到的内容。
 // 注意：头文件里 CMessageWrap 只有 m_nsContent 的 getter，没有 setter，
@@ -767,21 +826,22 @@ static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id ric
         @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
         ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
+        // 2b. 改 view model 缓存的显示文本和样式（v26 的根因——cell 的显示读这里）。
+        ReuseUpdateClownViewModel(wrap, currentText, newText);
         // 3. 直接改点按时抓住的 RichTextView（立即生效，不依赖 reload 和高亮）。
         ReuseSetClownTextOnRichView(richView, newText);
-        // 4. 只重算行高（不动 cell 内容），刷掉 layout，再补一次直接改。
+        // 4. 按更新过的 view model 把 cell 内容重配一遍（新文本），
+        // 刷掉 layout，再补一次直接改。
         ReuseRefreshChatTableForClown(richView, newText);
     }]];
     [vc presentViewController:alert animated:YES completion:nil];
 }
 
 // 小丑保存后刷新聊天表。
-// v24 教训：reloadData 会按节点数据把 cell 内容重配一遍（旧文本），
-// 而重配发生在 layout 那一步——比 dispatch 的补改晚，
-// 所以 v23 那套“reload 完再补改”还是被打回旧文本，等于没改。
-// 改成只重算行高（beginUpdates/endUpdates 不调 cellForRow，不动 cell 内容），
-// 再把待处理的 layout 刷掉（layoutIfNeeded），最后补一次直接改，
-// 保证改显示是最后一手。
+// v26：view model 已经改成新文本了，这里再用 reloadData 按 view model
+// 把 cell 内容重配一遍（新文本），刷掉 layout，再补一次直接改。
+// （v24 删 reloadData 是因为当时 view model 还是旧文本，reload 会打回旧文本；
+//  现在 view model 是新的，reload 反而是让显示变新的正路。）
 static void ReuseRefreshChatTableForClown(id richView, NSString *newText) {
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
@@ -794,9 +854,8 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText) {
     UITableView *tv = ReuseFindTableView(chatVC.view);
     if (!tv) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        // 只重算行高，不重新配 cell 内容。
-        [tv beginUpdates];
-        [tv endUpdates];
+        // 按更新过的 view model 把 cell 内容重配一遍（新文本）。
+        [tv reloadData];
         // 刷掉待处理的 layout，再补一次直接改。
         [tv layoutIfNeeded];
         ReuseSetClownTextOnRichView(richView, newText);
