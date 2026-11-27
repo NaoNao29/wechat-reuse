@@ -19,7 +19,8 @@
 @end
 
 // 聊天页 VC，8.x 常见名：BaseMsgContentViewController / CMessageContentViewController
-// 不同版本二选一，下面的 %hook 会分别尝试，找不到的类 Logos 会跳过，不会崩。
+// v14 起不再 hook 长按入口（8.0.79 的长按根本不走 onLongPress:），
+// 只用 ReuseFindVC 按名在 VC 树里找聊天页。
 @interface BaseMsgContentViewController : UIViewController
 - (void)onLongPress:(UILongPressGestureRecognizer *)gesture;
 @end
@@ -110,7 +111,6 @@ static BOOL ReuseSwitchEnabled(void);
 
 // ---------- 工具 ----------
 
-static NSString * const kReuseCurrentTextKey = @"WeChatReuse_currentText";
 
 // 从任意对象上用多个 key 尝试取 CMessageWrap（深度优先，最多 4 层，
 // 8.0.79 的路径是 cell -> m_cellView -> ... -> wrap；已用 seen 集防环）。
@@ -272,32 +272,6 @@ static UITextView *ReuseFindInputTextView(UIViewController *vc) {
     return ReuseFindTextViewInView(vc.view);
 }
 
-static UIViewController *ReuseTopViewController(void) {
-    UIWindow *window = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]) {
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if (w.isKeyWindow) { window = w; break; }
-            }
-        }
-    }
-    if (!window) {
-        // keyWindow 自 iOS 13 起废弃，但作为兜底在真机上仍可用；
-        // 新 SDK 把废弃警告当错误处理，这里显式屏蔽该警告。
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        window = [UIApplication sharedApplication].keyWindow;
-#pragma clang diagnostic pop
-    }
-    UIViewController *vc = window.rootViewController;
-    while (vc.presentedViewController) vc = vc.presentedViewController;
-    while ([vc isKindOfClass:[UINavigationController class]])
-        vc = ((UINavigationController *)vc).topViewController;
-    while ([vc isKindOfClass:[UITabBarController class]])
-        vc = ((UITabBarController *)vc).selectedViewController;
-    return vc;
-}
-
 // 全窗口找最靠下的可编辑 UITextView（聊天输入框一般在屏幕最底部）
 static void ReuseFindLowestEditableTextViewInView(UIView *view, UITextView **best, CGFloat *bestY) {
     if (!view) return;
@@ -309,7 +283,7 @@ static void ReuseFindLowestEditableTextViewInView(UIView *view, UITextView **bes
 }
 
 // 把文本填入输入框，光标移到末尾，弹出键盘，不发送
-// v11：v10 用 ReuseTopViewController 拿到的 VC 是 StatusBarMonitorNavigationController，
+// v11：v10 用顶层 VC 拿到的只是 StatusBarMonitorNavigationController，
 // 里面找不到输入框，文本被悄悄送进了剪贴板。现在先用 ReuseFindVC 直找聊天 VC，
 // 找不到再全窗口找最靠下的可编辑 UITextView，每步都记日志。
 static void ReuseFillInputBox(NSString *text) {
@@ -355,240 +329,9 @@ static void ReuseFillInputBox(NSString *text) {
     });
 }
 
-// ---------- 诊断（免 Mac 版，临时用）：长按后把菜单真相复制到剪贴板 ----------
-// 8.0.79 的菜单是微信自定义面板（截图里是深色三排图标：复制/转发/收藏/删除/多选……），
-// 不是系统 UIMenuController，所以往 UIMenuController 里加项不会显示。
-// 诊断版在长按后 0.8 秒遍历当前窗口，把菜单面板的类名、按钮标题、
-// 以及名字里带 Menu/Popover/MsgContent 的类都收集起来，复制到剪贴板，
-// 再弹一个小提示。用户把剪贴板内容粘贴发回，就能知道该 hook 哪个类。
-
-static void ReuseDiagDumpView(UIView *view, int depth, NSMutableString *out) {
-    if (!view || depth > 6) return;
-    NSString *cls = NSStringFromClass([view class]);
-    @try {
-        if ([view isKindOfClass:[UILabel class]]) {
-            NSString *t = ((UILabel *)view).text;
-            if (t.length) [out appendFormat:@"\n%@  label:%@", [@"" stringByPaddingToLength:depth withString:@"  " startingAtIndex:0], t];
-        } else if ([view isKindOfClass:[UIButton class]]) {
-            NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal];
-            if (t.length) [out appendFormat:@"\n%@  button:%@", [@"" stringByPaddingToLength:depth withString:@"  " startingAtIndex:0], t];
-        }
-        if ([cls rangeOfString:@"Menu" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [cls rangeOfString:@"Popover" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [cls rangeOfString:@"ActionSheet" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            [out appendFormat:@"\n%@  MENU-VIEW: %@", [@"" stringByPaddingToLength:depth withString:@"  " startingAtIndex:0], cls];
-        }
-    } @catch (__unused NSException *e) {}
-    for (UIView *sub in view.subviews) ReuseDiagDumpView(sub, depth + 1, out);
-}
-
-// ---------- 诊断 v3：菜单类的方法表 + live 实例的 ivar ----------
-// menu-detected 已经抓到菜单真身：MMMenuWindow -> MMMenuContentView -> 14 个 MMMenuItemView。
-// 但还不知道往哪个方法里加一项、以及长按的那条消息存在哪。
-// v3 在菜单出现时额外 dump：菜单相关类的方法名、正在显示的菜单实例的成员变量、
-// 聊天页顶层 VC 的成员变量（看被按的消息存在哪个 ivar 里）。
-
-// ---------- 诊断 v5：hook 调用日志 ----------
-// v4 的「复用」没出现，但不知道卡在哪一步：是 updateWithData: 没被调，
-// 还是文本没算出来，还是 item 加上了但没渲染。
-// v5 把关键 hook 的调用和每一步的结果记下来，菜单出现时一起发回。
-
-static NSMutableString *gReuseHookLog = nil;
-
-static void ReuseHookLog(NSString *msg) {
-    if (!gReuseHookLog) gReuseHookLog = [NSMutableString string];
-    @synchronized (gReuseHookLog) {
-        [gReuseHookLog appendFormat:@"%@\n", msg];
-        if (gReuseHookLog.length > 4000) [gReuseHookLog deleteCharactersInRange:NSMakeRange(0, 2000)];
-    }
-}
-
-static void ReuseDiagDumpMethods(Class cls, NSMutableString *out) {
-    if (!cls) return;
-    [out appendFormat:@"methods of %@:\n", NSStringFromClass(cls)];
-    unsigned int count = 0;
-    Method *methods = class_copyMethodList(cls, &count);
-    unsigned int shown = 0;
-    for (unsigned int i = 0; i < count && shown < 120; i++) {
-        [out appendFormat:@"  - %@\n", NSStringFromSelector(method_getName(methods[i]))];
-        shown++;
-    }
-    free(methods);
-}
-
-static void ReuseDiagDumpIvarsOfClass(id obj, Class cls, NSMutableString *out) {
-    if (!obj || !cls) { [out appendString:@"(nil object)\n"]; return; }
-    [out appendFormat:@"ivars of %@:\n", NSStringFromClass(cls)];
-    unsigned int count = 0;
-    Ivar *ivars = class_copyIvarList(cls, &count);
-    for (unsigned int i = 0; i < count; i++) {
-        const char *name = ivar_getName(ivars[i]);
-        const char *type = ivar_getTypeEncoding(ivars[i]);
-        if (!name) continue;
-        // 只读对象类型 ivar（@ 开头），非对象 ivar 只打印类型，避免读野指针
-        if (type && type[0] == '@') {
-            id val = nil;
-            @try { val = object_getIvar(obj, ivars[i]); } @catch (__unused NSException *e) {}
-            NSString *desc = @"(nil)";
-            if (val) {
-                @try {
-                    if ([val isKindOfClass:[NSString class]]) {
-                        NSString *s = (NSString *)val;
-                        desc = s.length > 120 ? [[s substringToIndex:120] stringByAppendingString:@"..."] : s;
-                    } else if ([val isKindOfClass:[NSArray class]]) {
-                        NSArray *arr = (NSArray *)val;
-                        NSMutableString *elems = [NSMutableString stringWithFormat:@"NSArray count=%lu [", (unsigned long)arr.count];
-                        for (NSUInteger j = 0; j < arr.count && j < 16; j++) {
-                            [elems appendFormat:@"%@, ", NSStringFromClass([arr[j] class])];
-                        }
-                        [elems appendString:@"]"];
-                        desc = elems;
-                    } else {
-                        desc = [NSString stringWithFormat:@"<%@>", NSStringFromClass([val class])];
-                    }
-                } @catch (__unused NSException *e) { desc = @"(unreadable)"; }
-            }
-            [out appendFormat:@"  %s = %@\n", name, desc];
-        } else {
-            [out appendFormat:@"  %s (%s)\n", name, type ? type : "?"];
-        }
-    }
-    free(ivars);
-}
-
-static void ReuseDiagDumpIvars(id obj, NSMutableString *out) {
-    ReuseDiagDumpIvarsOfClass(obj, object_getClass(obj), out);
-}
-
-static UIView *ReuseDiagFindView(UIView *view, NSString *clsName) {
-    if (!view) return nil;
-    if ([NSStringFromClass([view class]) isEqualToString:clsName]) return view;
-    for (UIView *sub in view.subviews) {
-        UIView *found = ReuseDiagFindView(sub, clsName);
-        if (found) return found;
-    }
-    return nil;
-}
-
-static void ReuseDiagCollect(NSString *trigger) {
-    NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"[WeChatReuse diag] %@\n", trigger];
-    [out appendFormat:@"BaseMsgContentViewController: %@\n", NSClassFromString(@"BaseMsgContentViewController") ? @"YES" : @"NO"];
-    [out appendFormat:@"CMessageContentViewController: %@\n", NSClassFromString(@"CMessageContentViewController") ? @"YES" : @"NO"];
-    [out appendFormat:@"CMessageWrap: %@\n", NSClassFromString(@"CMessageWrap") ? @"YES" : @"NO"];
-    @try {
-        UIMenuController *menu = [UIMenuController sharedMenuController];
-        [out appendFormat:@"UIMenuController visible: %@ items: %lu\n", menu.isMenuVisible ? @"YES" : @"NO", (unsigned long)menu.menuItems.count];
-        for (UIMenuItem *it in menu.menuItems) [out appendFormat:@"  sys-item: %@\n", it.title];
-    } @catch (__unused NSException *e) { [out appendString:@"UIMenuController: error\n"]; }
-    // 枚举名字带 Menu / Popover / MsgContent 的类
-    @try {
-        int count = objc_getClassList(NULL, 0);
-        Class *list = (Class *)malloc(sizeof(Class) * count);
-        count = objc_getClassList(list, count);
-        int shown = 0;
-        for (int i = 0; i < count && shown < 80; i++) {
-            const char *n = class_getName(list[i]);
-            if (!n) continue;
-            NSString *name = [NSString stringWithUTF8String:n];
-            if ([name rangeOfString:@"Menu" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [name rangeOfString:@"Popover" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [name rangeOfString:@"MsgContent" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                [out appendFormat:@"class: %@\n", name];
-                shown++;
-            }
-        }
-        free(list);
-    } @catch (__unused NSException *e) {}
-    // 遍历所有窗口的视图，找菜单面板
-    @try {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                [out appendFormat:@"window: %@ key:%@\n", NSStringFromClass([w class]), w.isKeyWindow ? @"YES" : @"NO"];
-                ReuseDiagDumpView(w, 0, out);
-            }
-        }
-    } @catch (__unused NSException *e) {}
-    // 诊断 v3：菜单出现时，额外 dump 菜单类的方法表 + live 实例的 ivar，
-    // 才能知道往哪个方法里加「复用」，以及长按的那条消息存在哪。
-    if ([trigger isEqualToString:@"menu-detected"]) {
-        @try {
-            [out appendString:@"\n--- v3 menu methods ---\n"];
-            for (NSString *name in @[@"MMMenuWindow", @"MMMenuContentView", @"MMMenuItemView", @"MMMenuItemData", @"MMAnchoredMenu", @"MMAnchoredMenuItem", @"WCSelectableMenuItem", @"WCTBaseMenuModel"]) {
-                ReuseDiagDumpMethods(NSClassFromString(name), out);
-            }
-            UIView *menuView = nil;
-            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-                if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-                for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                    if (!menuView) menuView = ReuseDiagFindView(w, @"MMMenuContentView");
-                }
-            }
-            [out appendString:@"\n--- v3 live menu ivars ---\n"];
-            if (menuView) {
-                ReuseDiagDumpIvars(menuView, out);
-                // 第一个菜单项的 ivar（看标题/回调存在哪）
-                for (UIView *sub in menuView.subviews) {
-                    if ([NSStringFromClass([sub class]) isEqualToString:@"MMMenuItemView"]) {
-                        ReuseDiagDumpIvars(sub, out);
-                        break;
-                    }
-                }
-            } else {
-                [out appendString:@"MMMenuContentView not found\n"];
-            }
-            [out appendString:@"\n--- v3 menu controller + data ---\n"];
-            @try {
-                id menuDelegate = [menuView valueForKey:@"delegate"];
-                if (menuDelegate) {
-                    // MMMenuController 常被 KVO 包装，沿着父类往上 dump 3 层才能看到真方法
-                    Class mc = object_getClass(menuDelegate);
-                    for (int i = 0; i < 3 && mc; i++) {
-                        [out appendFormat:@"== MMMenuController level %d: %@ ==\n", i, NSStringFromClass(mc)];
-                        ReuseDiagDumpMethods(mc, out);
-                        ReuseDiagDumpIvarsOfClass(menuDelegate, mc, out);
-                        mc = class_getSuperclass(mc);
-                    }
-                }
-            } @catch (__unused NSException *e) {}
-            @try {
-                id menuData = [menuView valueForKey:@"menuData"];
-                if (menuData) {
-                    ReuseDiagDumpIvars(menuData, out);
-                    NSArray *rows = [menuData valueForKey:@"itemRows"];
-                    for (NSArray *row in rows) {
-                        for (id it in row) {
-                            NSString *t = nil;
-                            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-                            [out appendFormat:@"  item: <%@> title=%@\n", NSStringFromClass([it class]), t ?: @"(nil)"];
-                        }
-                        break;
-                    }
-                }
-            } @catch (__unused NSException *e) {}
-            [out appendString:@"\n--- v3 top VC ivars ---\n"];
-            ReuseDiagDumpIvars(ReuseTopViewController(), out);
-        } @catch (__unused NSException *e) {}
-    }
-    [out appendString:@"\n--- hook log ---\n"];
-    if (gReuseHookLog.length) [out appendString:gReuseHookLog];
-    else [out appendString:@"(empty)\n"];
-    NSString *text = [out copy];
-    NSLog(@"%@", text);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [UIPasteboard generalPasteboard].string = text;
-        UIViewController *vc = ReuseTopViewController();
-        if (!vc) return;
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"WeChatReuse 诊断"
-            message:@"诊断信息已复制到剪贴板，请粘贴发给闹闹。菜单是微信自定义面板，不是系统菜单。"
-            preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [vc presentViewController:alert animated:YES completion:nil];
-    });
-}
-
-// ---------- 真功能用的查找工具 ----------
+// 诊断已移除（v14 正式版）：不再弹提示、不写剪贴板、不定时扫描。
+// ReuseHookLog 保留为空操作，功能代码里的记日志调用不用动。
+static void ReuseHookLog(NSString *msg) { (void)msg; }
 
 static UIViewController *ReuseFindVC(UIViewController *vc, NSString *clsName) {
     if (!vc) return nil;
@@ -616,32 +359,6 @@ static UIViewController *ReuseFindVC(UIViewController *vc, NSString *clsName) {
     return nil;
 }
 
-static UIViewController *ReuseFindVCBySubstring(UIViewController *vc, NSString *sub) {
-    if (!vc) return nil;
-    if ([NSStringFromClass([vc class]) rangeOfString:sub options:NSCaseInsensitiveSearch].location != NSNotFound) return vc;
-    for (UIViewController *child in vc.childViewControllers) {
-        UIViewController *f = ReuseFindVCBySubstring(child, sub);
-        if (f) return f;
-    }
-    if (vc.presentedViewController) {
-        UIViewController *f = ReuseFindVCBySubstring(vc.presentedViewController, sub);
-        if (f) return f;
-    }
-    if ([vc isKindOfClass:[UINavigationController class]]) {
-        for (UIViewController *c in ((UINavigationController *)vc).viewControllers) {
-            UIViewController *f = ReuseFindVCBySubstring(c, sub);
-            if (f) return f;
-        }
-    }
-    if ([vc isKindOfClass:[UITabBarController class]]) {
-        for (UIViewController *c in ((UITabBarController *)vc).viewControllers) {
-            UIViewController *f = ReuseFindVCBySubstring(c, sub);
-            if (f) return f;
-        }
-    }
-    return nil;
-}
-
 static UITableView *ReuseFindTableView(UIView *view) {
     if (!view) return nil;
     if ([view isKindOfClass:[UITableView class]]) return (UITableView *)view;
@@ -654,32 +371,10 @@ static UITableView *ReuseFindTableView(UIView *view) {
 
 // v8：dump 聊天 VC 各层父类的成员，只记数组（消息列表）和 CMessageWrap，
 // 用来找消息数组、验证 indexPath.row 能不能直接对应到 wrap。
-static void ReuseHookLogChatVCArrays(UIViewController *chatVC) {
-    Class cls = [chatVC class];
-    for (int level = 0; level < 4 && cls; level++) {
-        unsigned int count = 0;
-        Ivar *ivars = class_copyIvarList(cls, &count);
-        for (unsigned int i = 0; i < count; i++) {
-            const char *name = ivar_getName(ivars[i]);
-            const char *type = ivar_getTypeEncoding(ivars[i]);
-            if (!name || !type || type[0] != '@') continue;
-            id val = nil;
-            @try { val = object_getIvar(chatVC, ivars[i]); } @catch (__unused NSException *e) {}
-            if (!val) continue;
-            if ([val isKindOfClass:[NSArray class]]) {
-                NSArray *arr = (NSArray *)val;
-                NSString *firstCls = arr.count ? NSStringFromClass([arr[0] class]) : @"-";
-                ReuseHookLog([NSString stringWithFormat:@"chatVC[%@] %s = NSArray count=%lu first=%@", NSStringFromClass(cls), name, (unsigned long)arr.count, firstCls]);
-            } else if ([val isKindOfClass:%c(CMessageWrap)]) {
-                ReuseHookLog([NSString stringWithFormat:@"chatVC[%@] %s = <CMessageWrap>", NSStringFromClass(cls), name]);
-            }
-        }
-        free(ivars);
-        cls = class_getSuperclass(cls);
-    }
-}
-
 // 菜单弹出那一刻现算长按的文本：聊天页 tableView 里离菜单框最近的有文本 cell。
+// 菜单弹出那一刻现算长按的文本：先看高亮 cell（长按的那条）的
+// getCurrentMessageWrap.m_nsContent，再翻 RichTextView；
+// 再不行就按离菜单框最近的有文本 cell 取。
 static NSString *ReuseCurrentLongPressedText(void) {
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
@@ -688,9 +383,9 @@ static NSString *ReuseCurrentLongPressedText(void) {
             if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
-    if (!chatVC) { ReuseHookLog(@"text: chatVC NOT FOUND"); return nil; }
+    if (!chatVC) return nil;
     UITableView *tv = ReuseFindTableView(chatVC.view);
-    if (!tv) { ReuseHookLog(@"text: tableView NOT FOUND"); return nil; }
+    if (!tv) return nil;
     CGRect menuFrame = CGRectZero;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
@@ -706,54 +401,28 @@ static NSString *ReuseCurrentLongPressedText(void) {
     }
     NSString *bestText = nil;
     CGFloat bestScore = CGFLOAT_MAX;
-    int cellsWithText = 0;
-    int selCount = 0, hlCount = 0, idx = 0;
     for (UITableViewCell *cell in tv.visibleCells) {
-        // v6：记下每个可见 cell 的类名和选中/高亮状态，并 dump 第一个 cell 的 ivar，
-        // 看消息 wrap 到底挂在哪个成员上（v5 是 withText=0，9 个 cell 全没取到文本）。
-        if (idx < 9) {
-            ReuseHookLog([NSString stringWithFormat:@"cell[%d]=%@ sel=%d hl=%d", idx, NSStringFromClass([cell class]), cell.isSelected ? 1 : 0, cell.isHighlighted ? 1 : 0]);
-            if (idx == 0) ReuseDiagDumpIvars(cell, gReuseHookLog);
-            // v7：被高亮的那个就是长按的那条，把它的 m_cellView 的 ivar 也 dump 出来，
-            // 确认 wrap 到底挂在哪一级（v6 已知 cell 只有 m_cellView 这一个对象成员）。
-            if (cell.isHighlighted) {
-                id cellView = nil;
-                @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
-                if (cellView) ReuseDiagDumpIvars(cellView, gReuseHookLog);
-            }
-        }
-        idx++;
-        if (cell.isSelected) selCount++;
-        if (cell.isHighlighted) hlCount++;
         NSString *text = ReuseTextFromWrap(ReuseWrapFromObject(cell));
         if (!text.length) continue;
-        cellsWithText++;
         CGRect r = [cell convertRect:cell.bounds toView:nil];
         CGFloat score = fabs(CGRectGetMidY(r) - CGRectGetMidY(menuFrame));
         if (cell.isSelected || cell.isHighlighted) score -= 10000;
         if (score < bestScore) { bestScore = score; bestText = text; }
     }
-    // v8：高亮 cell 的 m_cellView 是 TextMessageCellView，wrap 不在它身上，
-    // 文本在 m_richTextView 里。直接从 RichTextView 读文本，并 dump 聊天 VC 的消息数组。
     if (!bestText.length) {
         UITableViewCell *hlCell = nil;
         for (UITableViewCell *cell in tv.visibleCells) { if (cell.isHighlighted) { hlCell = cell; break; } }
         if (hlCell) {
             id cellView = nil;
             @try { cellView = [hlCell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
-            // v10 头文件正路：先走 getCurrentMessageWrap，命中就不用再翻 RichTextView。
             NSString *hdrText = ReuseTextFromCellView(cellView);
             if (hdrText.length) {
-                ReuseHookLog([NSString stringWithFormat:@"headerText len=%lu", (unsigned long)hdrText.length]);
                 bestText = hdrText;
                 bestScore = -20000;
             }
             id rich = nil;
             if (!bestText.length && cellView) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
             if (rich) {
-                ReuseHookLog([NSString stringWithFormat:@"richTextView class=%@", NSStringFromClass([rich class])]);
-                ReuseDiagDumpMethods(object_getClass(rich), gReuseHookLog);
-                ReuseDiagDumpIvars(rich, gReuseHookLog);
                 NSArray *textKeys = @[@"text", @"attributedText", @"string", @"m_nsText", @"m_text", @"plainText", @"content", @"m_attributedText"];
                 for (NSString *k in textKeys) {
                     @try {
@@ -761,21 +430,12 @@ static NSString *ReuseCurrentLongPressedText(void) {
                         NSString *s = nil;
                         if ([v isKindOfClass:[NSString class]]) s = v;
                         else if ([v isKindOfClass:[NSAttributedString class]]) s = [(NSAttributedString *)v string];
-                        if (s.length) {
-                            ReuseHookLog([NSString stringWithFormat:@"richText key=%@ len=%lu", k, (unsigned long)s.length]);
-                            bestText = s;
-                            bestScore = -20000;
-                            break;
-                        }
+                        if (s.length) { bestText = s; bestScore = -20000; break; }
                     } @catch (__unused NSException *e) {}
                 }
                 if (!bestText.length && [rich respondsToSelector:@selector(getTextString)]) {
                     NSString *s = [(RichTextView *)rich getTextString];
-                    if (s.length) {
-                        ReuseHookLog([NSString stringWithFormat:@"richText getTextString len=%lu", (unsigned long)s.length]);
-                        bestText = s;
-                        bestScore = -20000;
-                    }
+                    if (s.length) { bestText = s; bestScore = -20000; }
                 }
                 if (!bestText.length) {
                     NSArray *styles = nil;
@@ -792,163 +452,23 @@ static NSString *ReuseCurrentLongPressedText(void) {
                             }
                             if (s.length) [joined appendString:s];
                         }
-                        if (joined.length) {
-                            ReuseHookLog([NSString stringWithFormat:@"richText styles joined len=%lu", (unsigned long)joined.length]);
-                            bestText = joined;
-                            bestScore = -20000;
-                        } else {
-                            ReuseHookLog([NSString stringWithFormat:@"richText styles count=%lu joined=0", (unsigned long)styles.count]);
-                        }
+                        if (joined.length) { bestText = joined; bestScore = -20000; }
                     }
                 }
                 if (!bestText.length && [rich isKindOfClass:[UIView class]]) {
                     for (UIView *sub in [(UIView *)rich subviews]) {
                         if ([sub isKindOfClass:[UILabel class]]) {
                             NSString *s = ((UILabel *)sub).text;
-                            if (s.length) {
-                                ReuseHookLog([NSString stringWithFormat:@"richText sublabel len=%lu", (unsigned long)s.length]);
-                                bestText = s;
-                                bestScore = -20000;
-                                break;
-                            }
+                            if (s.length) { bestText = s; bestScore = -20000; break; }
                         }
                     }
                 }
-            } else if (!bestText.length) {
-                ReuseHookLog(@"richTextView NOT FOUND");
             }
         }
-        ReuseHookLogChatVCArrays(chatVC);
-        NSArray *nodes = nil;
-        @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
-        if ([nodes isKindOfClass:[NSArray class]]) {
-            for (id node in nodes) {
-                NSString *cn = NSStringFromClass([node class]);
-                if ([cn containsString:@"Time"]) continue;
-                ReuseHookLog([NSString stringWithFormat:@"node class=%@", cn]);
-                ReuseDiagDumpIvars(node, gReuseHookLog);
-                break;
-            }
-        }
-        ReuseHookLog([NSString stringWithFormat:@"table rows=%ld", (long)[tv numberOfRowsInSection:0]]);
     }
-    ReuseHookLog([NSString stringWithFormat:@"text: visibleCells=%lu withText=%d sel=%d hl=%d bestLen=%lu bestScore=%.0f menuFrame=%@", (unsigned long)tv.visibleCells.count, cellsWithText, selCount, hlCount, (unsigned long)bestText.length, (double)bestScore, NSStringFromCGRect(menuFrame)]);
     return bestText;
 }
 
-// ---------- 诊断 v2：定时扫描，不依赖长按入口 ----------
-// v1 的长按诊断没反应，说明 8.0.79 里长按根本不走
-// BaseMsgContentViewController 的 onLongPress:（这个方法可能不存在，
-// hook 挂不上）。v2 改为每 1.5 秒扫一次窗口：只要菜单面板出现
-// （认出「复制/转发/收藏/删除」等标题），就立刻收集一次并弹提示。
-// 用户只要长按出菜单、等两秒，诊断就会自己弹出来。
-
-static BOOL gReuseDiagMenuReported = NO;
-static BOOL gReuseDiagSettingsReported = NO;
-
-static void ReuseDiagScanForMenuTitles(UIView *view, NSSet *menuTitles, NSMutableString *foundTitles, int *hits) {
-    if (!view) return;
-    @try {
-        if ([view isKindOfClass:[UILabel class]]) {
-            NSString *t = ((UILabel *)view).text;
-            if (t.length && [menuTitles containsObject:t]) {
-                (*hits)++;
-                if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
-            }
-        } else if ([view isKindOfClass:[UIButton class]]) {
-            NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal];
-            if (t.length && [menuTitles containsObject:t]) {
-                (*hits)++;
-                if (foundTitles) [foundTitles appendFormat:@"%@ ", t];
-            }
-        }
-    } @catch (__unused NSException *e) {}
-    for (UIView *sub in view.subviews) ReuseDiagScanForMenuTitles(sub, menuTitles, foundTitles, hits);
-}
-
-static BOOL ReuseDiagMenuVisible(NSMutableString *foundTitles) {
-    static NSSet *menuTitles = nil;
-    static dispatch_once_t once = 0;
-    dispatch_once(&once, ^{
-        menuTitles = [NSSet setWithObjects:@"复制", @"转发", @"收藏", @"删除", @"多选",
-                      @"引用", @"提醒", @"翻译", @"搜一搜", @"置顶", @"连续朗读", nil];
-    });
-    int hits = 0;
-    @try {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            for (UIWindow *w in ((UIWindowScene *)scene).windows)
-                ReuseDiagScanForMenuTitles(w, menuTitles, foundTitles, &hits);
-        }
-    } @catch (__unused NSException *e) {}
-    return hits >= 2;
-}
-
-static void ReuseDiagStartTimer(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer * _Nonnull timer) {
-            @try {
-                NSMutableString *titles = [NSMutableString string];
-                BOOL visible = ReuseDiagMenuVisible(titles);
-                if (visible && !gReuseDiagMenuReported) {
-                    gReuseDiagMenuReported = YES;
-                    NSLog(@"[WeChatReuse diag] menu detected: %@", titles);
-                    ReuseDiagCollect(@"menu-detected");
-                } else if (!visible) {
-                    gReuseDiagMenuReported = NO;
-                }
-                // 诊断 v4：顺带抓设置页结构（为开关入口定位）。
-                // 用户进一次「我 -> 设置」，定时器看到类名含 Setting 的 VC 就 dump 它的方法表 + ivar。
-                @try {
-                    UIViewController *settingsVC = nil;
-                    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-                        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-                        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                            if (!settingsVC) settingsVC = ReuseFindVCBySubstring(w.rootViewController, @"Setting");
-                        }
-                    }
-                    if (settingsVC) {
-                        if (!gReuseDiagSettingsReported) {
-                            gReuseDiagSettingsReported = YES;
-                            NSMutableString *s = [NSMutableString stringWithFormat:@"[WeChatReuse diag] settings-vc %@\n", NSStringFromClass([settingsVC class])];
-                            // KVO 包装类本身没有 ivar，沿着父类往上 dump 3 层才能看到真成员
-                            Class sc = [settingsVC class];
-                            for (int i = 0; i < 4 && sc; i++) {
-                                [s appendFormat:@"== level %d: %@ ==\n", i, NSStringFromClass(sc)];
-                                ReuseDiagDumpMethods(sc, s);
-                                ReuseDiagDumpIvarsOfClass(settingsVC, sc, s);
-                                sc = class_getSuperclass(sc);
-                            }
-                            // 设置页表格结构相关的类（为开关入口定位）
-                            for (NSString *name in @[@"MMTableViewInfo", @"MMTableViewCellInfo", @"MMTableViewSectionInfo"]) {
-                                ReuseDiagDumpMethods(NSClassFromString(name), s);
-                            }
-                            NSString *txt = [s copy];
-                            NSLog(@"%@", txt);
-                            dispatch_async(dispatch_get_main_queue(), ^{
-                                [UIPasteboard generalPasteboard].string = txt;
-                                UIViewController *vc = ReuseTopViewController();
-                                if (!vc) return;
-                                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"WeChatReuse 诊断"
-                                    message:@"设置页信息已复制到剪贴板，请粘贴发给闹闹。"
-                                    preferredStyle:UIAlertControllerStyleAlert];
-                                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-                                [vc presentViewController:alert animated:YES completion:nil];
-                            });
-                        }
-                    } else {
-                        gReuseDiagSettingsReported = NO;
-                    }
-                } @catch (__unused NSException *e) {}
-            } @catch (__unused NSException *e) {}
-        }];
-    });
-}
-
-// ---------- 真功能 v10：按头文件，在菜单项的源头加「复用」 ----------
-// 头文件结论：长按菜单的 14 项是 TextMessageCellView.operationMenuItems 造出来的
-// 取图片里最常见的非透明像素颜色（菜单图标是单色 glyph，
-// 这个颜色就是它在屏幕上的显示色，深色/浅色模式各取各的）。
 static UIColor *ReuseDominantColorOfImage(UIImage *image) {
     CGImageRef cg = image.CGImage;
     if (!cg) return nil;
@@ -1019,14 +539,29 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
         id icon = [copyItem valueForKey:@"iconImage"];
         if ([icon isKindOfClass:[UIImage class]]) color = ReuseDominantColorOfImage(icon);
     } @catch (__unused NSException *e) {}
-    BOOL dark = NO;
-    @try { dark = [UITraitCollection currentTraitCollection].userInterfaceStyle == UIUserInterfaceStyleDark; } @catch (__unused NSException *e) {}
+    // 只在深色模式下怀疑“纯黑采样”：模板图的位图本来就是黑的，
+    // 真实显示色靠 tint，这时按当前模式取 labelColor。
+    // 浅色模式采到的颜色直接信任——v13 在浅色模式把采到的白色
+    // 当成可疑、硬换成 labelColor 的黑色，结果在深色面板上反了。
+    // 模式取 keyWindow 的 trait（跟微信自己的深色设置走），拿不到再用 current。
+    UITraitCollection *tc = nil;
+    @try {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (tc) break;
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.isKeyWindow) { tc = w.traitCollection; break; }
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    if (!tc) tc = [UITraitCollection currentTraitCollection];
+    BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
     BOOL suspicious = NO;
     if (color) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
         if ([color getRed:&r green:&g blue:&b alpha:&a]) {
             CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            suspicious = (dark && lum < 0.15) || (!dark && lum > 0.85);
+            suspicious = (dark && lum < 0.15);
         } else {
             suspicious = YES;
         }
@@ -1036,7 +571,7 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
     if (suspicious) {
         @try {
             UIColor *label = [UIColor labelColor];
-            if (@available(iOS 13.0, *)) label = [label resolvedColorWithTraitCollection:[UITraitCollection currentTraitCollection]];
+            if (@available(iOS 13.0, *)) label = [label resolvedColorWithTraitCollection:tc];
             color = label;
         } @catch (__unused NSException *e) {}
     }
@@ -1337,125 +872,7 @@ static BOOL ReuseSwitchEnabled(void) {
 }
 %end
 
-// ---------- 核心：拦截长按，记下当前消息 ----------
-
-// 长按手势里，微信会把被按的消息存在 VC / cell 上。
-// 这里在 %orig 之后，从手势的 view 往上找 cell，再从 cell 上取 wrap。
-// 不同版本的长按方法名可能不同（onLongPress: / onLongPressMessage: 等），
-// 如果你的版本方法名不一样，改下面 %hook 的方法名即可，逻辑不变。
-
-%hook BaseMsgContentViewController
-
-- (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
-    if (action == @selector(reuseMessage:)) {
-        NSString *text = objc_getAssociatedObject(self, (__bridge const void *)kReuseCurrentTextKey);
-        return text.length > 0;
-    }
-    return %orig;
-}
-
-- (void)reuseMessage:(id)sender {
-    NSString *text = objc_getAssociatedObject(self, (__bridge const void *)kReuseCurrentTextKey);
-    if (!text.length) return;
-    // setMenuVisible: 自 iOS 13 起废弃，但点「复用」后关菜单仍可用；
-    // 新 SDK 把废弃警告当错误处理，这里显式屏蔽该警告。
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [UIMenuController sharedMenuController].menuVisible = NO;
-#pragma clang diagnostic pop
-    ReuseFillInputBox(text);
-}
-
-- (void)onLongPress:(UILongPressGestureRecognizer *)gesture {
-    %orig;
-    if (gesture.state != UIGestureRecognizerStateBegan) return;
-    // 诊断：长按 0.8 秒后（自定义菜单已弹出）收集菜单真相并复制到剪贴板
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        ReuseDiagCollect(@"long-press");
-    });
-
-    // 1) 从手势 view 找 cell -> wrap
-    UIView *view = gesture.view;
-    CMessageWrap *wrap = nil;
-    UIView *v = view;
-    while (v && !wrap) {
-        wrap = ReuseWrapFromObject(v);
-        // cell 上常有 m_messageWrap 这类属性，直接对 view 本身 KVC 也试一下
-        if (!wrap && [v isKindOfClass:[UITableViewCell class]]) {
-            wrap = ReuseWrapFromObject(v);
-        }
-        v = v.superview;
-    }
-    // 2) 兜底：从 tableView 的选中 cell 取
-    if (!wrap) {
-        for (UIView *sub in self.view.subviews) {
-            if ([sub isKindOfClass:[UITableView class]]) {
-                UITableView *tv = (UITableView *)sub;
-                NSIndexPath *ip = tv.indexPathForSelectedRow;
-                if (ip) {
-                    UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
-                    wrap = ReuseWrapFromObject(cell);
-                }
-                break;
-            }
-        }
-    }
-
-    NSString *text = ReuseTextFromWrap(wrap);
-    // 注：如果 wrap 里没文本（图片/表情等），m_nsContent 为空，
-    // 「复用」会因 canPerformAction 返回 NO 而不显示，这是有意为之，
-    // 只复用纯文本消息最稳妥。
-
-    if (text.length) {
-        objc_setAssociatedObject(self, (__bridge const void *)kReuseCurrentTextKey,
-                                 text, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    }
-
-    // 4) 给系统菜单追加「复用」
-    // 微信新版用的是自定义菜单（MMMenu / WCMenu），不是 UIMenuController，
-    // 那时这段不生效，需要改 hook 自定义菜单的创建方法，见 README 第 3 节。
-    // 老版 / 仍走 UIMenuController 的版本，这段直接生效：
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIMenuController *menu = [UIMenuController sharedMenuController];
-        if (!menu.isMenuVisible) return;
-        NSMutableArray *items = [menu.menuItems mutableCopy] ?: [NSMutableArray array];
-        BOOL hasReuse = NO;
-        for (UIMenuItem *it in items) {
-            if ([it.title isEqualToString:@"复用"]) { hasReuse = YES; break; }
-        }
-        if (!hasReuse && text.length) {
-            UIMenuItem *reuse = [[UIMenuItem alloc] initWithTitle:@"复用"
-                                                           action:@selector(reuseMessage:)];
-            [items addObject:reuse];
-            menu.menuItems = items;
-            [menu update];
-        }
-    });
-}
-
-%end
-
-// 同一个逻辑再挂到另一个常见 VC 名上，避免版本换名导致完全失效。
-// 如果你的版本只有一个，另一个 %hook 会被 Logos 静默跳过。
-%hook CMessageContentViewController
-- (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
-    if (action == @selector(reuseMessage:)) return YES;
-    return %orig;
-}
-- (void)reuseMessage:(id)sender {
-    NSString *text = objc_getAssociatedObject(self, (__bridge const void *)kReuseCurrentTextKey);
-    if (text.length) ReuseFillInputBox(text);
-}
-%end
-
 %ctor {
-    // 启动时打一条日志，方便在 Console / Frida 里确认插件已注入
+    // 只打一条日志确认插件已注入，不弹任何提示。
     NSLog(@"[WeChatReuse] loaded, bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
-    // 诊断 v2：启动定时扫描，长按出菜单后不用等 hook，定时器自己会发现菜单并弹提示。
-    ReuseDiagStartTimer();
-    // 诊断版：启动 3 秒后弹一次提示并复制诊断信息，确认 dylib 真的被加载了。
-    // 如果连这个提示都没出现，说明 LCSign 注入本身没生效，不用再查菜单。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        ReuseDiagCollect(@"launch");
-    });
 }
