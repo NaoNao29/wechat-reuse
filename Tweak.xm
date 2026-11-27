@@ -43,15 +43,15 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v38：用户反馈两点，都对了之后的小优化。
-//      ① 光标：只有在打字的时候不要闪烁。文本一变（打字/粘贴/删除）
-//      就停掉闪烁、保持常亮；每次按键都把恢复计时器重置，
-//      停下 0.8 秒没再打字，才恢复闪烁。点按移动光标不算打字，
-//      还是照常闪烁。
-//      ② 小丑弹窗美化：背景做成玻璃磨砂质感。卡片本体透明，
-//      里面放一层 UIVisualEffectView（系统材质模糊），
-//      透过模糊能看到后面的聊天内容，跟着深色/浅色模式走；
-//      输入框背景也改透明，让磨砂透出来。
+// v39：用户反馈两点。
+//      ① 小丑弹窗背景改成磨砂透明的，可以自定义调节透明度，
+//      设置放插件设置里、跟小丑开关放一起。设置页小丑开关下面
+//      加一行「小丑弹窗透明度 · 70%」滑杆（0.2 最透～1.0 最不透，
+//      默认 0.7），拖动实时存；弹窗的玻璃层透明度跟着这个值走，
+//      内容是卡片的直接子视图，调透明度时文字按钮不受影响。
+//      ② 小丑弹窗输入框里加一键删除按钮，跟之前系统版本样式里的
+//      x 按钮一样（灰色圆圈里一个 x），放在输入框的右下角；
+//      有内容时显示、没内容时隐藏，点一下清空，键盘保持弹着。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -138,11 +138,16 @@
 // 圆角 13、标题/说明/按钮的排布都照系统弹窗来；
 // 输入框是多行 UITextView（3 行高），内容到一定长度自动换行；
 // 键盘监听保留（键盘弹起时卡片上移，保存按钮留在键盘上面）。
-@interface ReuseClownEditViewController : UIViewController
+// v39：输入框右下角加一键删除（x）按钮（跟系统输入框的清除按钮一样），
+// 有内容时显示、没内容时隐藏，点一下清空；
+// 弹窗背景透明度可调（磨砂透明），内容不再加到玻璃的 contentView 里，
+// 而是直接加到卡片上，这样调玻璃透明度时文字按钮不受影响。
+@interface ReuseClownEditViewController : UIViewController <UITextViewDelegate>
 @property (nonatomic, strong) CMessageWrap *clownWrap;
 @property (nonatomic, copy) NSString *clownCurrentText;
 @property (nonatomic, strong) id clownRichView;
 @property (nonatomic, strong) UITextView *clownTextView;
+@property (nonatomic, strong) UIButton *clownClearButton;
 @property (nonatomic, strong) UIView *clownCardView;
 @property (nonatomic, assign) CGFloat clownCardOriginalY;
 @end
@@ -246,6 +251,7 @@ static BOOL ReuseSwitchEnabled(void);
 static BOOL ReusePlusLongPressEnabled(void);
 static BOOL ReusePlusSwipeClearEnabled(void);
 static BOOL ReuseClownEnabled(void);
+static CGFloat ReuseClownPopupOpacity(void);
 static BOOL ReuseSmoothCursorEnabled(void);
 static void ReuseSetupSmoothCursorFromToolView(id toolView);
 static UITextView *ReuseFindChatInputTextView(void);
@@ -1088,8 +1094,11 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     glass.layer.cornerRadius = 13;
     glass.layer.masksToBounds = YES;
+    // v39：磨砂透明度可调（设置页里小丑开关下面那行滑杆，默认 0.7）。
+    // 只调玻璃这一层，内容是卡片的直接子视图，不受影响。
+    glass.alpha = ReuseClownPopupOpacity();
     [card addSubview:glass];
-    UIView *content = glass.contentView;
+    UIView *content = card;
     UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 20, cardW, 22)];
     titleLabel.text = @"小丑改消息";
     titleLabel.font = [UIFont boldSystemFontOfSize:17];
@@ -1115,7 +1124,18 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     tv.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
     [content addSubview:tv];
     self.clownTextView = tv;
+    tv.delegate = self;
     [tv becomeFirstResponder];
+    // v39：一键删除按钮，放在输入框的右下角（跟系统输入框的 x 清除按钮一样）。
+    // 有内容时显示、没内容时隐藏，点一下清空输入框（键盘保持弹着）。
+    UIButton *clearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    clearBtn.frame = CGRectMake(16 + (cardW - 32) - 6 - 24, 96 + 90 - 6 - 24, 24, 24);
+    [clearBtn setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
+    clearBtn.tintColor = [UIColor systemGrayColor];
+    clearBtn.hidden = (tv.text.length == 0);
+    [clearBtn addTarget:self action:@selector(onClownEditClear) forControlEvents:UIControlEventTouchUpInside];
+    [content addSubview:clearBtn];
+    self.clownClearButton = clearBtn;
     // 按钮行（跟系统弹窗一样：44 高，左右两个按钮，中间一条竖线，上面一条横线）。
     CGFloat btnY = cardH - 44;
     UIView *sepH = [[UIView alloc] initWithFrame:CGRectMake(0, btnY, cardW, 0.5)];
@@ -1176,6 +1196,18 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 
 - (void)onClownEditCancel {
     [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+// 一键删除：清空输入框，按钮随之隐藏，键盘保持弹着。
+- (void)onClownEditClear {
+    self.clownTextView.text = @"";
+    self.clownClearButton.hidden = YES;
+    [self.clownTextView becomeFirstResponder];
+}
+
+// 输入框内容一变就同步 x 按钮的显隐（有内容显示、没内容隐藏）。
+- (void)textViewDidChange:(UITextView *)textView {
+    self.clownClearButton.hidden = (textView.text.length == 0);
 }
 
 - (void)onClownEditSave {
@@ -1709,10 +1741,12 @@ static NSString *ReuseHiddenMenuSummary(void) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
 // v21：二级页一共 5 行——4 个开关 + 1 行「隐藏菜单按钮」。
 // v35：再加 1 个开关「光标平滑滑动」，一共 6 行——5 个开关 + 1 行「隐藏菜单按钮」。
+// v39：小丑开关下面再加 1 行「小丑弹窗透明度」（滑杆），一共 7 行——
+// 5 个开关 + 1 行透明度滑杆 + 1 行「隐藏菜单按钮」。
 // 开关按行号认（tag = 行号），都收在这个二级页里，不另起入口。
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 6; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 7; }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    if (ip.row == 5) {
+    if (ip.row == 6) {
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"hideRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"hideRow"];
         c.textLabel.text = @"隐藏菜单按钮";
@@ -1720,10 +1754,31 @@ static NSString *ReuseHiddenMenuSummary(void) {
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return c;
     }
+    // v39：小丑弹窗透明度滑杆，紧挨着小丑开关（第 4 行）。
+    // 磨砂透明可调：滑杆 0.2（最透）～1.0（最不透），默认 0.7；
+    // 拖动时实时存，标题里的百分比跟着变。
+    if (ip.row == 4) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"opacityRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"opacityRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat op = ReuseClownPopupOpacity();
+        c.textLabel.text = [NSString stringWithFormat:@"小丑弹窗透明度 · %d%%", (int)(op * 100)];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0.2;
+        slider.maximumValue = 1.0;
+        slider.value = op;
+        slider.tag = 4;
+        [slider addTarget:self action:@selector(onClownOpacitySliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        return c;
+    }
     NSArray *titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息", @"光标平滑滑动"];
+    // 注意：titles 只含 5 个开关的标题，行号 4 是透明度滑杆、行号 6 是隐藏按钮，
+    // 所以开关的行号是 0、1、2、3、5，取标题时行号 5 要映射到 titles[4]。
+    NSInteger titleIdx = (ip.row == 5) ? 4 : ip.row;
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"switchRow"];
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"switchRow"];
-    c.textLabel.text = titles[ip.row];
+    c.textLabel.text = titles[titleIdx];
     c.selectionStyle = UITableViewCellSelectionStyleNone;
     UISwitch *sw = [[UISwitch alloc] init];
     sw.tag = ip.row;
@@ -1732,7 +1787,7 @@ static NSString *ReuseHiddenMenuSummary(void) {
         case 1: sw.on = ReusePlusLongPressEnabled(); break;
         case 2: sw.on = ReusePlusSwipeClearEnabled(); break;
         case 3: sw.on = ReuseClownEnabled(); break;
-        case 4: sw.on = ReuseSmoothCursorEnabled(); break;
+        case 5: sw.on = ReuseSmoothCursorEnabled(); break;
         default: break;
     }
     [sw addTarget:self action:@selector(onReuseSettingSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
@@ -1741,7 +1796,7 @@ static NSString *ReuseHiddenMenuSummary(void) {
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.row != 5) return;
+    if (ip.row != 6) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"隐藏菜单按钮" message:@"输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseHiddenMenuTitles"] ?: @"";
@@ -1765,19 +1820,31 @@ static NSString *ReuseHiddenMenuSummary(void) {
         case 1: key = @"WeChatReusePlusLongPressEnabled"; break;
         case 2: key = @"WeChatReusePlusSwipeClearEnabled"; break;
         case 3: key = @"WeChatReuseClownEnabled"; break;
-        case 4: key = @"WeChatReuseSmoothCursorEnabled"; break;
+        case 5: key = @"WeChatReuseSmoothCursorEnabled"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
     [[NSUserDefaults standardUserDefaults] synchronize];
     // 平滑光标开关：切了立刻生效，不用等下次进聊天页。
-    if (sw.tag == 4) {
+    if (sw.tag == 5) {
         UITextView *tv = ReuseFindChatInputTextView();
         if (tv) {
             if (sw.isOn) ReuseSmoothCursorSetup(tv);
             else ReuseSmoothCursorTeardown(tv);
         }
     }
+}
+
+// v39：小丑弹窗透明度滑杆——拖动时实时存，标题里的百分比跟着变。
+- (void)onClownOpacitySliderChanged:(UISlider *)slider {
+    CGFloat op = slider.value;
+    if (op < 0.2) op = 0.2;
+    if (op > 1.0) op = 1.0;
+    [[NSUserDefaults standardUserDefaults] setFloat:op forKey:@"WeChatReuseClownPopupOpacity"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:4 inSection:0];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"小丑弹窗透明度 · %d%%", (int)(op * 100)];
 }
 @end
 
@@ -2019,6 +2086,17 @@ static BOOL ReuseClownEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseClownEnabled"];
     if (!v) return YES;
     return [v boolValue];
+}
+
+// v39：小丑弹窗背景透明度（磨砂透明可调），默认 0.7；
+// 存的是 0.2～1.0 的浮点，0.2 最透、1.0 最不透，夹在范围内防越界。
+static CGFloat ReuseClownPopupOpacity(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseClownPopupOpacity"];
+    if (!v) return 0.7;
+    CGFloat f = [v floatValue];
+    if (f < 0.2) f = 0.2;
+    if (f > 1.0) f = 1.0;
+    return f;
 }
 
 // v35：平滑光标开关，默认开（没存过就当开，跟其他开关同一路）。
