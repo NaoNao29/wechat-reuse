@@ -29,6 +29,10 @@
 // 菜单相关类（v3 诊断确认存在）：只声明 hook 里用到的成员。
 // 不声明的话，%hook 里给 self 发消息时编译器只看到前向声明，会报
 // "receiver type ... is a forward declaration"（运行 #7 的两个错误就是它）。
+@interface RichTextView : UIView
+- (NSString *)getTextString;
+@end
+
 @interface MMMenuContentView : UIView
 - (void)updateWithData:(id)data animated:(BOOL)animated;
 @end
@@ -576,6 +580,38 @@ static NSString *ReuseCurrentLongPressedText(void) {
                         }
                     } @catch (__unused NSException *e) {}
                 }
+                if (!bestText.length && [rich respondsToSelector:@selector(getTextString)]) {
+                    NSString *s = [(RichTextView *)rich getTextString];
+                    if (s.length) {
+                        ReuseHookLog([NSString stringWithFormat:@"richText getTextString len=%lu", (unsigned long)s.length]);
+                        bestText = s;
+                        bestScore = -20000;
+                    }
+                }
+                if (!bestText.length) {
+                    NSArray *styles = nil;
+                    @try { styles = [rich valueForKey:@"_arrStyles"]; } @catch (__unused NSException *e) {}
+                    if ([styles isKindOfClass:[NSArray class]]) {
+                        NSMutableString *joined = [NSMutableString string];
+                        for (id st in styles) {
+                            NSString *s = nil;
+                            for (NSString *k in @[@"text", @"m_nsText", @"string", @"content"]) {
+                                @try {
+                                    id v = [st valueForKey:k];
+                                    if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) { s = v; break; }
+                                } @catch (__unused NSException *e) {}
+                            }
+                            if (s.length) [joined appendString:s];
+                        }
+                        if (joined.length) {
+                            ReuseHookLog([NSString stringWithFormat:@"richText styles joined len=%lu", (unsigned long)joined.length]);
+                            bestText = joined;
+                            bestScore = -20000;
+                        } else {
+                            ReuseHookLog([NSString stringWithFormat:@"richText styles count=%lu joined=0", (unsigned long)styles.count]);
+                        }
+                    }
+                }
                 if (!bestText.length && [rich isKindOfClass:[UIView class]]) {
                     for (UIView *sub in [(UIView *)rich subviews]) {
                         if ([sub isKindOfClass:[UILabel class]]) {
@@ -594,6 +630,17 @@ static NSString *ReuseCurrentLongPressedText(void) {
             }
         }
         ReuseHookLogChatVCArrays(chatVC);
+        NSArray *nodes = nil;
+        @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
+        if ([nodes isKindOfClass:[NSArray class]]) {
+            for (id node in nodes) {
+                NSString *cn = NSStringFromClass([node class]);
+                if ([cn containsString:@"Time"]) continue;
+                ReuseHookLog([NSString stringWithFormat:@"node class=%@", cn]);
+                ReuseDiagDumpIvars(node, gReuseHookLog);
+                break;
+            }
+        }
         ReuseHookLog([NSString stringWithFormat:@"table rows=%ld", (long)[tv numberOfRowsInSection:0]]);
     }
     ReuseHookLog([NSString stringWithFormat:@"text: visibleCells=%lu withText=%d sel=%d hl=%d bestLen=%lu bestScore=%.0f menuFrame=%@", (unsigned long)tv.visibleCells.count, cellsWithText, selCount, hlCount, (unsigned long)bestText.length, (double)bestScore, NSStringFromCGRect(menuFrame)]);
