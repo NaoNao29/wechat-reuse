@@ -43,12 +43,10 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v33：用户反馈 v32 全部有效了（小丑纯中文也显示了），但自定义编辑页
-//      不跟键盘走，键盘一弹就把保存按钮盖住了。
-//      改回系统 UIAlertController，输入框只加高：给 textField 加一条
-//      90pt 的高度约束（3 行高，比原来单行高两行），弹窗跟着变高；
-//      UIAlertController 键盘弹起时会自动上移，保存按钮不会被盖住。
-//      显示那套（新建 view model 替换）保持 v32 不动。
+// v34：用户反馈——小丑输入框太高了，减两行；内容不要垂直居中，
+//      要从左上角开始。输入框减回 1 行（30pt），并把
+//      contentVerticalAlignment 设成 Top，文本贴着左上角。
+//      显示那套（新建 view model 替换）和系统弹窗样式保持 v32/v33 不动。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -1040,8 +1038,10 @@ static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id ric
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = currentText;
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
-        // 输入框加高到 3 行（90pt），比原来单行高两行。
-        [tf.heightAnchor constraintEqualToConstant:90].active = YES;
+        // v34：输入框减回 1 行（30pt，比 v33 的 3 行矮两行）；
+        // 内容从左上角开始，不再垂直居中。
+        tf.contentVerticalAlignment = UIControlContentVerticalAlignmentTop;
+        [tf.heightAnchor constraintEqualToConstant:30].active = YES;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
