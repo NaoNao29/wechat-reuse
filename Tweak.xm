@@ -186,6 +186,21 @@ static void ReuseDiagDumpView(UIView *view, int depth, NSMutableString *out) {
 // v3 在菜单出现时额外 dump：菜单相关类的方法名、正在显示的菜单实例的成员变量、
 // 聊天页顶层 VC 的成员变量（看被按的消息存在哪个 ivar 里）。
 
+// ---------- 诊断 v5：hook 调用日志 ----------
+// v4 的「复用」没出现，但不知道卡在哪一步：是 updateWithData: 没被调，
+// 还是文本没算出来，还是 item 加上了但没渲染。
+// v5 把关键 hook 的调用和每一步的结果记下来，菜单出现时一起发回。
+
+static NSMutableString *gReuseHookLog = nil;
+
+static void ReuseHookLog(NSString *msg) {
+    if (!gReuseHookLog) gReuseHookLog = [NSMutableString string];
+    @synchronized (gReuseHookLog) {
+        [gReuseHookLog appendFormat:@"%@\n", msg];
+        if (gReuseHookLog.length > 4000) [gReuseHookLog deleteCharactersInRange:NSMakeRange(0, 2000)];
+    }
+}
+
 static void ReuseDiagDumpMethods(Class cls, NSMutableString *out) {
     if (!cls) return;
     [out appendFormat:@"methods of %@:\n", NSStringFromClass(cls)];
@@ -199,9 +214,8 @@ static void ReuseDiagDumpMethods(Class cls, NSMutableString *out) {
     free(methods);
 }
 
-static void ReuseDiagDumpIvars(id obj, NSMutableString *out) {
-    if (!obj) { [out appendString:@"(nil object)\n"]; return; }
-    Class cls = object_getClass(obj);
+static void ReuseDiagDumpIvarsOfClass(id obj, Class cls, NSMutableString *out) {
+    if (!obj || !cls) { [out appendString:@"(nil object)\n"]; return; }
     [out appendFormat:@"ivars of %@:\n", NSStringFromClass(cls)];
     unsigned int count = 0;
     Ivar *ivars = class_copyIvarList(cls, &count);
@@ -238,6 +252,10 @@ static void ReuseDiagDumpIvars(id obj, NSMutableString *out) {
         }
     }
     free(ivars);
+}
+
+static void ReuseDiagDumpIvars(id obj, NSMutableString *out) {
+    ReuseDiagDumpIvarsOfClass(obj, object_getClass(obj), out);
 }
 
 static UIView *ReuseDiagFindView(UIView *view, NSString *clsName) {
@@ -345,6 +363,9 @@ static void ReuseDiagCollect(NSString *trigger) {
             ReuseDiagDumpIvars(ReuseTopViewController(), out);
         } @catch (__unused NSException *e) {}
     }
+    [out appendString:@"\n--- hook log ---\n"];
+    if (gReuseHookLog.length) [out appendString:gReuseHookLog];
+    else [out appendString:@"(empty)\n"];
     NSString *text = [out copy];
     NSLog(@"%@", text);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -432,9 +453,9 @@ static NSString *ReuseCurrentLongPressedText(void) {
             if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
-    if (!chatVC) return nil;
+    if (!chatVC) { ReuseHookLog(@"text: chatVC NOT FOUND"); return nil; }
     UITableView *tv = ReuseFindTableView(chatVC.view);
-    if (!tv) return nil;
+    if (!tv) { ReuseHookLog(@"text: tableView NOT FOUND"); return nil; }
     CGRect menuFrame = CGRectZero;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
@@ -450,14 +471,17 @@ static NSString *ReuseCurrentLongPressedText(void) {
     }
     NSString *bestText = nil;
     CGFloat bestScore = CGFLOAT_MAX;
+    int cellsWithText = 0;
     for (UITableViewCell *cell in tv.visibleCells) {
         NSString *text = ReuseTextFromWrap(ReuseWrapFromObject(cell));
         if (!text.length) continue;
+        cellsWithText++;
         CGRect r = [cell convertRect:cell.bounds toView:nil];
         CGFloat score = fabs(CGRectGetMidY(r) - CGRectGetMidY(menuFrame));
         if (cell.isSelected || cell.isHighlighted) score -= 10000;
         if (score < bestScore) { bestScore = score; bestText = text; }
     }
+    ReuseHookLog([NSString stringWithFormat:@"text: visibleCells=%lu withText=%d bestLen=%lu bestScore=%.0f menuFrame=%@", (unsigned long)tv.visibleCells.count, cellsWithText, (unsigned long)bestText.length, (double)bestScore, NSStringFromCGRect(menuFrame)]);
     return bestText;
 }
 
@@ -536,8 +560,18 @@ static void ReuseDiagStartTimer(void) {
                         if (!gReuseDiagSettingsReported) {
                             gReuseDiagSettingsReported = YES;
                             NSMutableString *s = [NSMutableString stringWithFormat:@"[WeChatReuse diag] settings-vc %@\n", NSStringFromClass([settingsVC class])];
-                            ReuseDiagDumpMethods([settingsVC class], s);
-                            ReuseDiagDumpIvars(settingsVC, s);
+                            // KVO 包装类本身没有 ivar，沿着父类往上 dump 3 层才能看到真成员
+                            Class sc = [settingsVC class];
+                            for (int i = 0; i < 4 && sc; i++) {
+                                [s appendFormat:@"== level %d: %@ ==\n", i, NSStringFromClass(sc)];
+                                ReuseDiagDumpMethods(sc, s);
+                                ReuseDiagDumpIvarsOfClass(settingsVC, sc, s);
+                                sc = class_getSuperclass(sc);
+                            }
+                            // 设置页表格结构相关的类（为开关入口定位）
+                            for (NSString *name in @[@"MMTableViewInfo", @"MMTableViewCellInfo", @"MMTableViewSectionInfo"]) {
+                                ReuseDiagDumpMethods(NSClassFromString(name), s);
+                            }
                             NSString *txt = [s copy];
                             NSLog(@"%@", txt);
                             dispatch_async(dispatch_get_main_queue(), ^{
@@ -578,14 +612,27 @@ static BOOL ReuseSwitchEnabled(void) {
 }
 
 %hook MMMenuContentView
+- (id)initWithFrame:(CGRect)frame {
+    ReuseHookLog(@"MMMenuContentView initWithFrame");
+    return %orig;
+}
+- (void)setMenuData:(id)data {
+    ReuseHookLog([NSString stringWithFormat:@"setMenuData: %@", NSStringFromClass([data class])]);
+    %orig;
+}
+- (void)makeItemsView {
+    ReuseHookLog(@"makeItemsView");
+    %orig;
+}
 - (void)updateWithData:(id)data animated:(BOOL)animated {
     @try {
         if (ReuseSwitchEnabled()) {
             NSString *text = ReuseCurrentLongPressedText();
+            NSArray *itemRows = nil;
+            @try { itemRows = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
+            ReuseHookLog([NSString stringWithFormat:@"updateWithData: data=%@ rows=%lu textLen=%lu switch=ON", NSStringFromClass([data class]), (unsigned long)itemRows.count, (unsigned long)text.length]);
             if (text.length) {
                 gReusePendingText = [text copy];
-                NSArray *itemRows = nil;
-                @try { itemRows = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
                 id firstItem = nil;
                 for (NSArray *row in itemRows) { if (row.count) { firstItem = row[0]; break; } }
                 BOOL hasReuse = NO;
@@ -594,6 +641,7 @@ static BOOL ReuseSwitchEnabled(void) {
                     @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
                     if ([t isEqualToString:@"复用"]) hasReuse = YES;
                 }
+                ReuseHookLog([NSString stringWithFormat:@"  firstItem=%@ hasReuse=%d", NSStringFromClass([firstItem class]), hasReuse]);
                 if (firstItem && !hasReuse) {
                     id newItem = [[[firstItem class] alloc] init];
                     if ([newItem respondsToSelector:@selector(setTitle:)]) {
@@ -611,13 +659,20 @@ static BOOL ReuseSwitchEnabled(void) {
                     [lastRow addObject:newItem];
                     if ([data respondsToSelector:@selector(setItemRows:)]) {
                         [data performSelector:@selector(setItemRows:) withObject:newRows];
+                        ReuseHookLog(@"  appended 复用 to last row");
+                    } else {
+                        ReuseHookLog(@"  setItemRows NOT FOUND");
                     }
                 }
             } else {
                 gReusePendingText = nil;
             }
+        } else {
+            ReuseHookLog(@"updateWithData: switch=OFF");
         }
-    } @catch (__unused NSException *e) {}
+    } @catch (__unused NSException *e) {
+        ReuseHookLog([NSString stringWithFormat:@"updateWithData EXCEPTION: %@", e]);
+    }
     %orig;
 }
 %end
@@ -626,6 +681,7 @@ static BOOL ReuseSwitchEnabled(void) {
 - (void)onItemButtonClick:(id)sender {
     NSString *title = nil;
     @try { title = [[self valueForKey:@"menuItem"] valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+    ReuseHookLog([NSString stringWithFormat:@"onItemButtonClick: title=%@", title ?: @"(nil)"]);
     if ([title isEqualToString:@"复用"] && gReusePendingText.length) {
         NSString *text = gReusePendingText;
         gReusePendingText = nil;
