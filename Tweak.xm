@@ -90,10 +90,6 @@
 - (void)reloadTableView;
 @end
 
-@interface WCTableViewNormalCellManager : WCTableViewCellManager
-- (void)switchDidChanged:(id)sender;
-@end
-
 @interface WCTableViewSectionManager : NSObject
 + (id)sectionWithHeader:(id)header;
 - (void)addCell:(id)cell;
@@ -102,6 +98,11 @@
 
 @interface WCTableViewCellManager : NSObject
 + (id)switchCellForSel:(SEL)sel target:(id)target title:(id)title on:(BOOL)on;
+@end
+
+// 声明必须放在父类 WCTableViewCellManager 之后，否则编译器找不到父类。
+@interface WCTableViewNormalCellManager : WCTableViewCellManager
+- (void)switchDidChanged:(id)sender;
 @end
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
