@@ -99,7 +99,14 @@ static UIViewController *ReuseTopViewController(void) {
             }
         }
     }
-    if (!window) window = [UIApplication sharedApplication].keyWindow;
+    if (!window) {
+        // keyWindow 自 iOS 13 起废弃，但作为兜底在真机上仍可用；
+        // 新 SDK 把废弃警告当错误处理，这里显式屏蔽该警告。
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        window = [UIApplication sharedApplication].keyWindow;
+#pragma clang diagnostic pop
+    }
     UIViewController *vc = window.rootViewController;
     while (vc.presentedViewController) vc = vc.presentedViewController;
     while ([vc isKindOfClass:[UINavigationController class]])
@@ -153,7 +160,12 @@ static void ReuseFillInputBox(NSString *text) {
 - (void)reuseMessage:(id)sender {
     NSString *text = objc_getAssociatedObject(self, (__bridge const void *)kReuseCurrentTextKey);
     if (!text.length) return;
+    // setMenuVisible: 自 iOS 13 起废弃，但点「复用」后关菜单仍可用；
+    // 新 SDK 把废弃警告当错误处理，这里显式屏蔽该警告。
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [UIMenuController sharedMenuController].menuVisible = NO;
+#pragma clang diagnostic pop
     ReuseFillInputBox(text);
 }
 
