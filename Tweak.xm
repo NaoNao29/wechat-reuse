@@ -1196,7 +1196,9 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     self.caretView.hidden = !tv.isFirstResponder;
     [self moveCaretAnimated:NO];
     [self startBlinking];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothSelectionChange:) name:UITextViewTextDidChangeSelectionNotification object:tv];
+    // 选区变化用 KVO：UIKit 没有 UITextViewTextDidChangeSelectionNotification
+    // 这个常量（v35 写错了它，构建失败），selectedTextRange 的 KVO 才是正路。
+    @try { [tv addObserver:self forKeyPath:@"selectedTextRange" options:NSKeyValueObservingOptionNew context:nil]; } @catch (__unused NSException *e) {}
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextViewTextDidBeginEditingNotification object:tv];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextViewTextDidEndEditingNotification object:tv];
 }
@@ -1205,7 +1207,10 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self stopBlinking];
     UITextView *tv = self.textView;
-    if (tv) tv.tintColor = self.origTintColor;
+    if (tv) {
+        @try { [tv removeObserver:self forKeyPath:@"selectedTextRange"]; } @catch (__unused NSException *e) {}
+        tv.tintColor = self.origTintColor;
+    }
     [self.caretView removeFromSuperview];
 }
 
@@ -1213,9 +1218,16 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [self stop];
 }
 
-- (void)onSmoothSelectionChange:(NSNotification *)note {
-    // 打字、点按移动光标都会走这里：光标平滑滑过去，而不是瞬间跳过去。
-    [self moveCaretAnimated:YES];
+// KVO：选区一变（打字、点按移动光标），光标平滑滑过去。
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if ([keyPath isEqualToString:@"selectedTextRange"]) {
+        // 选区刚变时布局可能还没跟上，下一轮主线程再取光标位置。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self moveCaretAnimated:YES];
+        });
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 }
 
 - (void)onSmoothBeginEditing:(NSNotification *)note {
