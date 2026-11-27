@@ -43,15 +43,17 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v35：用户提两点新需求。
-//      ① 小丑输入框：内容到一定长度自动换行到下一行，而不是一直往右滚。
-//      单行 UITextField 做不到换行，改回自定义页里的多行 UITextView；
-//      键盘监听也补上了（键盘弹起时卡片上移，保存按钮留在键盘上面；
-//      键盘收起时卡片回原位），不再重蹈 v32 键盘盖住保存按钮的覆辙。
-//      ② 聊天输入框光标做 SmoothCursor 风格的平滑滑动：藏起系统光标，
-//      自己画一个细竖条当光标，选区一变就用 UIView 动画平滑滑过去，
-//      再让它像系统光标一样闪烁；开关「光标平滑滑动」收进二级设置页，
-//      默认开，切了立刻生效。
+// v36：用户反馈两点。
+//      ① 小丑弹窗样式改回之前的（系统 UIAlertController），其他不动。
+//      v35 的自定义页虽然能换行，但用户还是想要系统弹窗的样子，
+//      所以改回 UIAlertController（单行输入框，30pt，内容从左上角开始）。
+//      ② 聊天输入框光标没有移动，看不出平滑滑动效果。
+//      根因：v35 用 KVO 监听 selectedTextRange，但 KVO 没触发，
+//      自定义光标卡在初始位置不动（系统光标又被藏起来了，
+//      看起来就像光标不会动）。改走 %hook UITextView 的
+//      setSelectedTextRange:（打字、点按、粘贴都会调它，必触发）；
+//      再加两道保险：光标条每次定位都提到最前面，免得被盖住；
+//      didMoveToWindow 里 0.5 秒后再试一次装配，免得输入框还没建好。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -129,20 +131,6 @@
 @interface BaseMessageViewModel : BaseChatViewModel
 + (id)createMessageViewModelWithMessageWrap:(id)wrap contact:(id)contact chatContact:(id)chatContact;
 - (id)contact;
-@end
-
-// 小丑编辑页（v35）：输入要自动换行，必须用多行 UITextView，
-// 系统 UIAlertController 只支持单行 UITextField（长文本一直往右滚），
-// 所以改回自定义页。v32 的自定义页有个毛病：键盘一弹就把保存按钮盖住了，
-// 这次加了键盘监听——键盘弹起时把卡片往上挪，保存按钮留在键盘上面；
-// 键盘收起时卡片回原位。
-@interface ReuseClownEditViewController : UIViewController
-@property (nonatomic, strong) CMessageWrap *clownWrap;
-@property (nonatomic, copy) NSString *clownCurrentText;
-@property (nonatomic, strong) id clownRichView;
-@property (nonatomic, strong) UITextView *clownTextView;
-@property (nonatomic, strong) UIView *clownCardView;
-@property (nonatomic, assign) CGFloat clownCardOriginalY;
 @end
 
 // 平滑光标管理器（v35，SmoothCursor 风格）：
@@ -247,6 +235,7 @@ static void ReuseSetupSmoothCursorFromToolView(id toolView);
 static UITextView *ReuseFindChatInputTextView(void);
 static void ReuseSmoothCursorSetup(UITextView *tv);
 static void ReuseSmoothCursorTeardown(UITextView *tv);
+static char kReuseSmoothCursorManagerKey;
 static NSSet *ReuseHiddenMenuTitles(void);
 static NSString *ReuseHiddenMenuSummary(void);
 static BOOL ReuseViewHasLabelText(UIView *view, NSString *text);
@@ -1056,121 +1045,6 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     ReuseRefreshChatTableForClown(richView, newText, clownNode);
 }
 
-@implementation ReuseClownEditViewController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.4];
-    CGFloat cardW = 300;
-    CGFloat cardH = 300;
-    CGFloat cardX = (self.view.bounds.size.width - cardW) / 2;
-    CGFloat cardY = (self.view.bounds.size.height - cardH) / 2;
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(cardX, cardY, cardW, cardH)];
-    card.backgroundColor = [UIColor systemBackgroundColor];
-    card.layer.cornerRadius = 14;
-    card.layer.masksToBounds = YES;
-    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [self.view addSubview:card];
-    self.clownCardView = card;
-    self.clownCardOriginalY = cardY;
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 16, cardW, 22)];
-    titleLabel.text = @"小丑改消息";
-    titleLabel.font = [UIFont boldSystemFontOfSize:17];
-    titleLabel.textAlignment = NSTextAlignmentCenter;
-    [card addSubview:titleLabel];
-    UILabel *msgLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 44, cardW - 32, 40)];
-    msgLabel.text = @"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。";
-    msgLabel.font = [UIFont systemFontOfSize:13];
-    msgLabel.textColor = [UIColor secondaryLabelColor];
-    msgLabel.numberOfLines = 0;
-    msgLabel.textAlignment = NSTextAlignmentCenter;
-    [card addSubview:msgLabel];
-    // 多行输入框（3 行高）：UITextView，内容到一定长度自动换行到下一行，
-    // 不会像单行 UITextField 那样一直往右滚；文本默认从左上角开始。
-    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(16, 92, cardW - 32, 90)];
-    tv.text = self.clownCurrentText;
-    tv.font = [UIFont systemFontOfSize:16];
-    tv.layer.borderColor = [UIColor separatorColor].CGColor;
-    tv.layer.borderWidth = 0.5;
-    tv.layer.cornerRadius = 8;
-    tv.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
-    [card addSubview:tv];
-    self.clownTextView = tv;
-    [tv becomeFirstResponder];
-    // 按钮行。
-    CGFloat btnY = cardH - 52;
-    UIView *sepH = [[UIView alloc] initWithFrame:CGRectMake(0, btnY, cardW, 0.5)];
-    sepH.backgroundColor = [UIColor separatorColor];
-    [card addSubview:sepH];
-    UIView *sepV = [[UIView alloc] initWithFrame:CGRectMake(cardW / 2, btnY, 0.5, 52)];
-    sepV.backgroundColor = [UIColor separatorColor];
-    [card addSubview:sepV];
-    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    cancelBtn.frame = CGRectMake(0, btnY, cardW / 2, 52);
-    [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
-    [cancelBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-    [cancelBtn addTarget:self action:@selector(onClownEditCancel) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:cancelBtn];
-    UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    saveBtn.frame = CGRectMake(cardW / 2, btnY, cardW / 2, 52);
-    [saveBtn setTitle:@"保存" forState:UIControlStateNormal];
-    [saveBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-    saveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
-    [saveBtn addTarget:self action:@selector(onClownEditSave) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:saveBtn];
-    // 键盘监听：弹起时卡片上移（保存按钮留在键盘上面），收起时卡片回原位。
-    // v32 的自定义页就是缺了这个，键盘一弹就把保存按钮盖住了。
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onClownKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onClownKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
-}
-
-- (void)dealloc {
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-}
-
-- (void)onClownKeyboardWillShow:(NSNotification *)note {
-    if (!self.clownCardView) return;
-    CGRect kbFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-    // 键盘 frame 是屏幕坐标；本页是全屏 modal，view 的高就是屏幕高。
-    CGFloat kbTop = self.view.bounds.size.height - kbFrame.size.height;
-    CGFloat cardBottom = self.clownCardView.frame.origin.y + self.clownCardView.frame.size.height;
-    CGFloat overlap = cardBottom - kbTop + 12;
-    if (overlap <= 0) return;
-    NSTimeInterval duration = [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-    UIViewAnimationOptions options = ([note.userInfo[UIKeyboardAnimationCurveUserInfoKey] integerValue] << 16);
-    [UIView animateWithDuration:duration delay:0 options:options animations:^{
-        CGRect f = self.clownCardView.frame;
-        f.origin.y = self.clownCardOriginalY - overlap;
-        self.clownCardView.frame = f;
-    } completion:nil];
-}
-
-- (void)onClownKeyboardWillHide:(NSNotification *)note {
-    if (!self.clownCardView) return;
-    NSTimeInterval duration = [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-    UIViewAnimationOptions options = ([note.userInfo[UIKeyboardAnimationCurveUserInfoKey] integerValue] << 16);
-    [UIView animateWithDuration:duration delay:0 options:options animations:^{
-        CGRect f = self.clownCardView.frame;
-        f.origin.y = self.clownCardOriginalY;
-        self.clownCardView.frame = f;
-    } completion:nil];
-}
-
-- (void)onClownEditCancel {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)onClownEditSave {
-    NSString *newText = self.clownTextView.text ?: @"";
-    CMessageWrap *wrap = self.clownWrap;
-    NSString *currentText = self.clownCurrentText;
-    id richView = self.clownRichView;
-    [self dismissViewControllerAnimated:YES completion:nil];
-    if (!newText.length) return;
-    ReuseClownDoSave(wrap, currentText, newText, richView);
-}
-
-@end
 
 @implementation ReuseSmoothCursorManager
 
@@ -1196,9 +1070,9 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     self.caretView.hidden = !tv.isFirstResponder;
     [self moveCaretAnimated:NO];
     [self startBlinking];
-    // 选区变化用 KVO：UIKit 没有 UITextViewTextDidChangeSelectionNotification
-    // 这个常量（v35 写错了它，构建失败），selectedTextRange 的 KVO 才是正路。
-    @try { [tv addObserver:self forKeyPath:@"selectedTextRange" options:NSKeyValueObservingOptionNew context:nil]; } @catch (__unused NSException *e) {}
+    // 注意：选区变化不走 KVO——v35 用 KVO 监听 selectedTextRange，
+    // 用户反馈光标根本不动（KVO 没触发）。改走下面 %hook UITextView
+    // 的 setSelectedTextRange:，选区一变必调，稳得多。
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextViewTextDidBeginEditingNotification object:tv];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextViewTextDidEndEditingNotification object:tv];
 }
@@ -1207,27 +1081,12 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self stopBlinking];
     UITextView *tv = self.textView;
-    if (tv) {
-        @try { [tv removeObserver:self forKeyPath:@"selectedTextRange"]; } @catch (__unused NSException *e) {}
-        tv.tintColor = self.origTintColor;
-    }
+    if (tv) tv.tintColor = self.origTintColor;
     [self.caretView removeFromSuperview];
 }
 
 - (void)dealloc {
     [self stop];
-}
-
-// KVO：选区一变（打字、点按移动光标），光标平滑滑过去。
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
-    if ([keyPath isEqualToString:@"selectedTextRange"]) {
-        // 选区刚变时布局可能还没跟上，下一轮主线程再取光标位置。
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self moveCaretAnimated:YES];
-        });
-        return;
-    }
-    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 }
 
 - (void)onSmoothBeginEditing:(NSNotification *)note {
@@ -1249,6 +1108,8 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     @try { r = [tv caretRectForPosition:tv.selectedTextRange.start]; } @catch (__unused NSException *e) {}
     if (CGRectIsEmpty(r) || r.size.height <= 0) return;
     // 光标条：2pt 宽，高度跟行高走；位置就是系统光标的位置。
+    // 提到最前面，免得被输入框里的其他子视图盖住。
+    [tv bringSubviewToFront:self.caretView];
     CGRect target = CGRectMake(r.origin.x, r.origin.y, 2.0, r.size.height);
     if (animated) {
         [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
@@ -1278,27 +1139,48 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 
 @end
 
+// 选区变化的唯一可靠入口：setSelectedTextRange:（打字、点按、粘贴都会调它）。
+// v36：KVO 不触发，改 hook 它。只对装了平滑光标管理器的输入框起作用，
+// 其他输入框原样放行；先 %orig 再动自定义光标，不干扰系统选区逻辑。
+%hook UITextView
+- (void)setSelectedTextRange:(UITextRange *)selectedTextRange {
+    %orig;
+    @try {
+        ReuseSmoothCursorManager *mgr = objc_getAssociatedObject(self, &kReuseSmoothCursorManagerKey);
+        if (mgr) [mgr moveCaretAnimated:YES];
+    } @catch (__unused NSException *e) {}
+}
+%end
+
 // 小丑编辑框：预填当前文本，保存就把 wrap 的 m_nsContent 改成新文本再刷新。
 // 只改本机内存里的 wrap，不发给对方、不改对方看到的内容。
 // 注意：头文件里 CMessageWrap 只有 m_nsContent 的 getter，没有 setter，
 // 所以用 KVC 直接写 ivar（setValue:forKey: 找不到 setter 时会写 ivar）。
 // richView 是点按那一刻抓住的 RichTextView（调用方点按时传进来）：
 // 保存时高亮已经没了，必须靠点按时抓住的这个引用直接改显示。
-// v35：改回自定义页里的多行 UITextView——输入到一定长度自动换行到下一行，
-// 而不是像单行输入框那样一直往右滚；键盘弹起时卡片自动上移，保存按钮
-// 不会被键盘盖住（v32 的自定义页缺了键盘监听，v33 才被迫改回系统弹窗）。
+// v36：用户反馈——弹窗样式改回之前的（系统 UIAlertController），其他不动。
+// v35 的自定义页虽然能换行，但用户还是想要系统弹窗的样子，
+// 所以改回 UIAlertController（单行输入框，30pt，内容从左上角开始）。
 static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id node);
 static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) {
     if (!wrap || !currentText.length) return;
     UIViewController *vc = ReuseTopmostViewController();
     if (!vc) return;
-    ReuseClownEditViewController *editVC = [[ReuseClownEditViewController alloc] init];
-    editVC.clownWrap = wrap;
-    editVC.clownCurrentText = currentText;
-    editVC.clownRichView = richView;
-    editVC.modalPresentationStyle = UIModalPresentationOverFullScreen;
-    editVC.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    [vc presentViewController:editVC animated:YES completion:nil];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"小丑改消息" message:@"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = currentText;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        // 输入框 1 行（30pt），内容从左上角开始，不再垂直居中（v34 的样子）。
+        tf.contentVerticalAlignment = UIControlContentVerticalAlignmentTop;
+        [tf.heightAnchor constraintEqualToConstant:30].active = YES;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *newText = alert.textFields.firstObject.text ?: @"";
+        if (!newText.length) return;
+        ReuseClownDoSave(wrap, currentText, newText, richView);
+    }]];
+    [vc presentViewController:alert animated:YES completion:nil];
 }
 
 // 小丑保存后刷新聊天表。
@@ -1871,7 +1753,13 @@ static char kReusePlusSwipeKey;
         if (!self.window) return;
         // v35：给输入框装平滑光标（SmoothCursor 风格，光标平滑滑动），
         // 跟「+」按钮无关，放前面，免得按钮没找到就直接 return 跳过了。
+        // v36：输入框可能还没建好，0.5 秒后再试一次（Setup 自带去重，重复调没事）。
         ReuseSetupSmoothCursorFromToolView(self);
+        __weak typeof(self) weakToolView = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakToolView) strongToolView = weakToolView;
+            if (strongToolView) ReuseSetupSmoothCursorFromToolView(strongToolView);
+        });
         id plusBtn = nil;
         if ([self respondsToSelector:@selector(attachmentButton)]) plusBtn = [self attachmentButton];
         if (!plusBtn) { @try { plusBtn = [self valueForKey:@"_attachmentButton"]; } @catch (__unused NSException *e) {} }
@@ -1963,8 +1851,7 @@ static BOOL ReuseSmoothCursorEnabled(void) {
 // ---------- 平滑光标（SmoothCursor 风格） ----------
 // 给聊天输入框装平滑光标：管理器挂在输入框上（associated object），
 // 输入框销毁时管理器跟着销毁，自动取消监听、恢复系统光标。
-static char kReuseSmoothCursorManagerKey;
-
+// （kReuseSmoothCursorManagerKey 的前置声明在文件顶部，%hook 里要用。）
 static void ReuseSmoothCursorSetup(UITextView *tv) {
     if (!tv) return;
     if (objc_getAssociatedObject(tv, &kReuseSmoothCursorManagerKey)) return;
