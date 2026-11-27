@@ -1,0 +1,9 @@
+Package: com.carolina.wechatreuse
+Name: WeChatReuse
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 微信聊天长按菜单增加「复用」，把消息填入输入框
+Maintainer: Carolina
+Author: Carolina
+Section: Tweaks
+Depends: mobilesubstrate
