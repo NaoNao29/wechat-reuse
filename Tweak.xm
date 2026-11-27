@@ -43,15 +43,12 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v29：用户反馈——纯中文和纯英文的消息改后不显示，只有中英文混合的才显示。
-//      根因是显示读的是 view model 的 m_contentTextStyles（解析好的样式），
-//      calculateContentTextSize 对纯文本走快路径量尺寸，不重解析样式，
-//      所以纯文本改完还是旧样式、显示旧文本。改成用点按时抓住的
-//      RichTextView 实例显式解析一遍（getParserString: +
-//      setContent:TargetParserString: + getParsedStyles），
-//      样式写回 view model 的 setContentTextStyles:，
-//      可见的 RichTextView 也用 setArrStyles:withContent: 直接设样式+内容。
-//      只用实例方法，不直接写类名，不会触发链接错。
+// v30：v29 还是不显示。两处加码：① 解析那步可能悄悄失败——
+//      纯文本 getParserString: 可能返回 nil，那解析就被跳过、读到的还是
+//      旧样式；改成 parser string 为空时直接用新文本本身再试，解析完
+//      先强制同步显示一次再读样式。② 光写 m_contentTextStyles 可能不够，
+//      view model 里还有原始样式、排版文本、折叠文本好几份缓存，
+//      显示可能读的是其中某一份；这里把能想到的都按新文本/新样式写一遍。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -747,15 +744,22 @@ static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
 // 混合文本会走解析，才显示新文本。这里用 RichTextView 自己的解析方法
 // （getParserString: + setContent:TargetParserString: + getParsedStyles）
 // 显式解析一遍。只用实例方法，不直接写类名，不会触发链接错（v28 的教训）。
+// v30：v29 还是不显示。解析这步可能悄悄失败了：纯文本 getParserString:
+// 可能返回 nil（没什么可解析的），那 setContent:TargetParserString: 就
+// 被跳过，getParsedStyles 读到的还是旧样式。改成 parser string 为空时
+// 直接用新文本本身再试；解析完先强制同步显示一次（让异步解析跑完），
+// 再读解析好的样式。
 static id ReuseParseClownStyles(id richView, NSString *newText) {
     if (!richView || !newText.length) return nil;
     id styles = nil;
     @try {
         id parserString = nil;
         if ([richView respondsToSelector:@selector(getParserString:)]) parserString = [richView getParserString:newText];
-        if (parserString && [richView respondsToSelector:@selector(setContent:TargetParserString:)]) {
+        if (!parserString) parserString = newText;
+        if ([richView respondsToSelector:@selector(setContent:TargetParserString:)]) {
             [richView setContent:newText TargetParserString:parserString];
         }
+        if ([richView respondsToSelector:@selector(forceDisplayInSync)]) [richView forceDisplayInSync];
         if ([richView respondsToSelector:@selector(getParsedStyles)]) styles = [richView getParsedStyles];
     } @catch (__unused NSException *e) {}
     return styles;
@@ -853,6 +857,10 @@ static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText
 // 走快路径量尺寸，不重解析样式，所以纯中文/纯英文改完还是旧样式、
 // 显示旧文本（混合文本会走解析，才显示新文本）。这里显式用
 // ReuseParseClownStyles 把新文本解析成样式，写回 setContentTextStyles:。
+// v30：v29 还是不显示。光写 m_contentTextStyles 可能不够——view model
+// 里还有好几份缓存的文本/样式（原始样式、排版文本、折叠文本），
+// 显示可能读的是其中某一份。这里把能想到的都按新文本/新样式写一遍，
+// 哪份是显示读的、哪份就是新的。
 static void ReuseApplyClownTextToViewModel(id node, NSString *newText, id richView) {
     if (!node || !newText.length) return;
     @try { [node setValue:newText forKey:@"m_contentText"]; } @catch (__unused NSException *e) {}
@@ -860,9 +868,14 @@ static void ReuseApplyClownTextToViewModel(id node, NSString *newText, id richVi
     @try { [node setValue:@0 forKey:@"m_cachedHeight"]; } @catch (__unused NSException *e) {}
     @try { [node setValue:@0 forKey:@"_contentHeight"]; } @catch (__unused NSException *e) {}
     id styles = ReuseParseClownStyles(richView, newText);
-    if (styles && [node respondsToSelector:@selector(setContentTextStyles:)]) {
-        @try { [node setContentTextStyles:styles]; } @catch (__unused NSException *e) {}
+    if (styles) {
+        @try { if ([node respondsToSelector:@selector(setContentTextStyles:)]) [node setContentTextStyles:styles]; } @catch (__unused NSException *e) {}
+        @try { [node setValue:styles forKey:@"m_contentTextStyles"]; } @catch (__unused NSException *e) {}
+        @try { [node setValue:styles forKey:@"_originContentTextStyles"]; } @catch (__unused NSException *e) {}
+        @try { [node setValue:styles forKey:@"_originArrStyles"]; } @catch (__unused NSException *e) {}
     }
+    @try { [node setValue:newText forKey:@"m_contentPatternText"]; } @catch (__unused NSException *e) {}
+    @try { [node setValue:newText forKey:@"_foldContentText"]; } @catch (__unused NSException *e) {}
     @try { if ([node respondsToSelector:@selector(calculateContentTextSize)]) [node calculateContentTextSize]; } @catch (__unused NSException *e) {}
 }
 
