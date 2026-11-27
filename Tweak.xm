@@ -43,13 +43,12 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v41：用户反馈——浅色模式下小丑弹窗出来会变暗。
-//      原因：磨砂是超薄材质、非常透，后面那层黑色半透明遮罩（0.4）
-//      透过来，把卡片染暗了；深色下本来就是黑的，看不出来，
-//      浅色下白底被遮罩染成灰，就显暗了。
-//      修法：玻璃和内容之间加一层跟随系统的底色
-//      （浅色下是白、深色下是黑，35% 透明），把卡片托住——
-//      浅色下变白托亮，深色下还是黑玻璃；文字按钮不受影响。
+// v42：用户发截图圈出来——变暗的是弹窗外的背景（聊天页），不是弹窗本身。
+//      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
+//      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
+//      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
+//      （轻微压暗、突出弹窗即可），深色下保持 0.4；切模式时再调一遍。
+//      v41 加的那层卡片底色留着（卡片在浅色下本来就该亮着）。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -1070,7 +1069,13 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.4];
+    // v42：用户截图圈出来的是弹窗外的背景变暗了，不是弹窗本身。
+    // 之前 v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；
+    // 卡片本身其实是亮的，见截图）。真正变暗的是这层全屏黑色遮罩：
+    // 原来是黑色 0.4，浅色下白底直接被压成灰。改成跟随模式——
+    // 浅色下只用 0.2（轻微压暗、突出弹窗即可），深色下保持 0.4。
+    // 切模式时 traitCollectionDidChange 会再调一遍。
+    [self updateDimForCurrentMode];
     // 卡片宽 270pt，跟系统 UIAlertController 一样宽；圆角 13。
     // v40：用户给了 Figma 玻璃样式的参考图——要的是那种毛玻璃：
     // 背景透出来但被磨砂糊住、边缘有一圈淡淡的高光描边。
@@ -1177,6 +1182,18 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+// v42：背景遮罩跟随模式——浅色 0.2、深色 0.4。
+- (void)updateDimForCurrentMode {
+    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    CGFloat dimAlpha = isDark ? 0.4 : 0.2;
+    self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:dimAlpha];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self updateDimForCurrentMode];
 }
 
 - (void)onClownKeyboardWillShow:(NSNotification *)note {
