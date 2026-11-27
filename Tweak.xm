@@ -43,17 +43,15 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v37：用户反馈两点。
-//      ① 弹窗样式改好了（v36 的系统弹窗），但自动换行没了。
-//      系统 UIAlertController 只支持单行输入框，做不到换行；
-//      所以改回自定义页，但这次按系统弹窗的尺寸重做（卡片宽 270pt，
-//      跟系统弹窗一样宽，圆角 13，按钮 44 高），样子跟系统弹窗贴近，
-//      里面的输入框是多行 UITextView，内容到一定长度自动换行；
-//      键盘监听保留（键盘弹起时卡片上移，保存按钮留在键盘上面）。
-//      ② 光标依旧没有移动、也没有动画。
-//      v36 的 hook 没触发（微信的输入框可能不走 setSelectedTextRange:
-//      这个公开方法）。改走轮询：每 0.05 秒直接读当前光标位置，
-//      变了就平滑滑过去；只在正在编辑时轮询，退出编辑就停，不耗电。
+// v38：用户反馈两点，都对了之后的小优化。
+//      ① 光标：只有在打字的时候不要闪烁。文本一变（打字/粘贴/删除）
+//      就停掉闪烁、保持常亮；每次按键都把恢复计时器重置，
+//      停下 0.8 秒没再打字，才恢复闪烁。点按移动光标不算打字，
+//      还是照常闪烁。
+//      ② 小丑弹窗美化：背景做成玻璃磨砂质感。卡片本体透明，
+//      里面放一层 UIVisualEffectView（系统材质模糊），
+//      透过模糊能看到后面的聊天内容，跟着深色/浅色模式走；
+//      输入框背景也改透明，让磨砂透出来。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -158,6 +156,7 @@
 @property (nonatomic, strong) UIView *caretView;
 @property (nonatomic, strong) UIColor *origTintColor;
 @property (nonatomic, strong) NSTimer *pollTimer;
+@property (nonatomic, strong) NSTimer *blinkResumeTimer;
 - (instancetype)initWithTextView:(UITextView *)tv;
 - (void)start;
 - (void)stop;
@@ -1069,63 +1068,75 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [super viewDidLoad];
     self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.4];
     // 卡片宽 270pt，跟系统 UIAlertController 一样宽；圆角 13。
+    // v38：背景做成玻璃磨砂质感——卡片本体透明，里面放一层
+    // UIVisualEffectView（系统材质模糊），内容都加到它的 contentView 上，
+    // 透过模糊能看到后面的聊天内容，跟着深色/浅色模式走。
     CGFloat cardW = 270;
     CGFloat cardH = 300;
     CGFloat cardX = (self.view.bounds.size.width - cardW) / 2;
     CGFloat cardY = (self.view.bounds.size.height - cardH) / 2;
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(cardX, cardY, cardW, cardH)];
-    card.backgroundColor = [UIColor systemBackgroundColor];
+    card.backgroundColor = [UIColor clearColor];
     card.layer.cornerRadius = 13;
     card.layer.masksToBounds = YES;
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     [self.view addSubview:card];
     self.clownCardView = card;
     self.clownCardOriginalY = cardY;
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    glass.frame = card.bounds;
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    glass.layer.cornerRadius = 13;
+    glass.layer.masksToBounds = YES;
+    [card addSubview:glass];
+    UIView *content = glass.contentView;
     UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 20, cardW, 22)];
     titleLabel.text = @"小丑改消息";
     titleLabel.font = [UIFont boldSystemFontOfSize:17];
     titleLabel.textAlignment = NSTextAlignmentCenter;
-    [card addSubview:titleLabel];
+    [content addSubview:titleLabel];
     UILabel *msgLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 48, cardW - 32, 40)];
     msgLabel.text = @"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。";
     msgLabel.font = [UIFont systemFontOfSize:13];
     msgLabel.textColor = [UIColor secondaryLabelColor];
     msgLabel.numberOfLines = 0;
     msgLabel.textAlignment = NSTextAlignmentCenter;
-    [card addSubview:msgLabel];
+    [content addSubview:msgLabel];
     // 多行输入框（3 行高）：UITextView，内容到一定长度自动换行到下一行，
     // 不会像单行 UITextField 那样一直往右滚；文本默认从左上角开始。
+    // 背景透明，让玻璃磨砂透出来；边框留着，输入区域看得清。
     UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(16, 96, cardW - 32, 90)];
     tv.text = self.clownCurrentText;
     tv.font = [UIFont systemFontOfSize:16];
+    tv.backgroundColor = [UIColor clearColor];
     tv.layer.borderColor = [UIColor separatorColor].CGColor;
     tv.layer.borderWidth = 0.5;
     tv.layer.cornerRadius = 6;
     tv.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
-    [card addSubview:tv];
+    [content addSubview:tv];
     self.clownTextView = tv;
     [tv becomeFirstResponder];
     // 按钮行（跟系统弹窗一样：44 高，左右两个按钮，中间一条竖线，上面一条横线）。
     CGFloat btnY = cardH - 44;
     UIView *sepH = [[UIView alloc] initWithFrame:CGRectMake(0, btnY, cardW, 0.5)];
     sepH.backgroundColor = [UIColor separatorColor];
-    [card addSubview:sepH];
+    [content addSubview:sepH];
     UIView *sepV = [[UIView alloc] initWithFrame:CGRectMake(cardW / 2, btnY, 0.5, 44)];
     sepV.backgroundColor = [UIColor separatorColor];
-    [card addSubview:sepV];
+    [content addSubview:sepV];
     UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     cancelBtn.frame = CGRectMake(0, btnY, cardW / 2, 44);
     [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
     [cancelBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
     [cancelBtn addTarget:self action:@selector(onClownEditCancel) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:cancelBtn];
+    [content addSubview:cancelBtn];
     UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     saveBtn.frame = CGRectMake(cardW / 2, btnY, cardW / 2, 44);
     [saveBtn setTitle:@"保存" forState:UIControlStateNormal];
     [saveBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
     saveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
     [saveBtn addTarget:self action:@selector(onClownEditSave) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:saveBtn];
+    [content addSubview:saveBtn];
     // 键盘监听：弹起时卡片上移（保存按钮留在键盘上面），收起时卡片回原位。
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onClownKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onClownKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
@@ -1210,11 +1221,16 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [self startPolling];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextViewTextDidBeginEditingNotification object:tv];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextViewTextDidEndEditingNotification object:tv];
+    // v38：打字时光标不闪烁——文本一变（打字/粘贴/删除）就停掉闪烁、保持常亮，
+    // 停下 0.8 秒没再打字，才恢复闪烁。
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothTextDidChange:) name:UITextViewTextDidChangeNotification object:tv];
 }
 
 - (void)stop {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self stopPolling];
+    [self.blinkResumeTimer invalidate];
+    self.blinkResumeTimer = nil;
     [self stopBlinking];
     UITextView *tv = self.textView;
     if (tv) tv.tintColor = self.origTintColor;
@@ -1236,6 +1252,19 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     self.caretView.hidden = YES;
     [self stopBlinking];
     [self stopPolling];
+}
+
+// 打字时光标不闪烁：文本一变就停掉闪烁、保持常亮；
+// 每次按键都把恢复计时器重置，停下 0.8 秒没再打字，才恢复闪烁。
+- (void)onSmoothTextDidChange:(NSNotification *)note {
+    [self stopBlinking];
+    [self.blinkResumeTimer invalidate];
+    self.blinkResumeTimer = nil;
+    __weak typeof(self) weakSelf = self;
+    self.blinkResumeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8 repeats:NO block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf && strongSelf.textView.isFirstResponder) [strongSelf startBlinking];
+    }];
 }
 
 // 轮询：每 0.05 秒读一次当前光标位置，变了就平滑滑过去。
