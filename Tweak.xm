@@ -1012,6 +1012,9 @@ static id ReuseReplaceClownViewModel(CMessageWrap *wrap, NSString *oldText, NSSt
     return newNode;
 }
 
+// 前置声明：ReuseClownDoSave 里要调它，定义在后面，先声明。
+static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id node);
+
 // 小丑保存的真正干活：改 wrap、节点数据里的 wrap、换 view model、
 // 直接改可见的 RichTextView、刷新聊天表。编辑页的保存按钮调它。
 static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString *newText, id richView) {
