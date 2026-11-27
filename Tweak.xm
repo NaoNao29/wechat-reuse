@@ -947,17 +947,104 @@ static void ReuseDiagStartTimer(void) {
 
 // ---------- 真功能 v10：按头文件，在菜单项的源头加「复用」 ----------
 // 头文件结论：长按菜单的 14 项是 TextMessageCellView.operationMenuItems 造出来的
+// 取图片里最常见的非透明像素颜色（菜单图标是单色 glyph，
+// 这个颜色就是它在屏幕上的显示色，深色/浅色模式各取各的）。
+static UIColor *ReuseDominantColorOfImage(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg) return nil;
+    size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
+    if (w == 0 || h == 0 || w > 512 || h > 512) return nil;
+    size_t bytesPerRow = w * 4;
+    NSMutableData *data = [NSMutableData dataWithLength:h * bytesPerRow];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(data.mutableBytes, w, h, 8, bytesPerRow, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
+    CGContextRelease(ctx);
+    const unsigned char *px = data.bytes;
+    NSCountedSet *counts = [NSCountedSet set];
+    NSMutableDictionary *sample = [NSMutableDictionary dictionary];
+    for (size_t i = 0; i < w * h; i++) {
+        unsigned char r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2], a = px[i * 4 + 3];
+        if (a < 128) continue;
+        int key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        NSNumber *n = @(key);
+        [counts addObject:n];
+        if (!sample[n]) sample[n] = @[@(r), @(g), @(b)];
+    }
+    NSNumber *best = nil;
+    NSUInteger bestCount = 0;
+    for (NSNumber *n in counts) {
+        NSUInteger c = [counts countForObject:n];
+        if (c > bestCount) { bestCount = c; best = n; }
+    }
+    if (!best) return nil;
+    NSArray *rgb = sample[best];
+    return [UIColor colorWithRed:[rgb[0] floatValue] / 255.0 green:[rgb[1] floatValue] / 255.0 blue:[rgb[2] floatValue] / 255.0 alpha:1.0];
+}
+
+// 把 SF Symbol 按给定颜色实心渲染出来（颜色直接 bake 进图片，
+// 不走模板 tint，所以显示色就是传进来的颜色；菜单每次长按都重建，
+// 模式切换后下一次长按自动取到新模式的颜色）。
+static UIImage *ReuseSymbolImageWithColor(NSString *name, UIColor *color) {
+    if (!name || !color) return nil;
+    UIImage *symbol = nil;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
+        symbol = [UIImage systemImageNamed:name withConfiguration:cfg];
+    }
+    if (!symbol) return nil;
+    CGSize size = symbol.size;
+    if (size.width <= 0 || size.height <= 0) return nil;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        [symbol drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        [color setFill];
+        CGContextSetBlendMode(c, kCGBlendModeSourceIn);
+        CGContextFillRect(c, CGRectMake(0, 0, size.width, size.height));
+    }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
 // 「复用」的图标：SF Symbol 上下双箭头（arrow.up.arrow.down），
-// 模板渲染，跟菜单里其他图标走同一套 tint；
-// 拿不到（名字对不上）就回退到复用「复制」那一项的图标。
+// 颜色跟「复制」那一项在屏幕上的实际显示色取齐：
+// 先采样复制图标的主色；采出来是纯黑/纯白（模板图的位图本来就是黑的，
+// 真实颜色靠 tint）或采不到时，按当前深色/浅色模式取 labelColor。
+// 画不出来才回退到直接用「复制」的图标。
 static UIImage *ReuseReuseMenuIcon(id copyItem) {
+    UIColor *color = nil;
     @try {
-        if (@available(iOS 13.0, *)) {
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
-            UIImage *icon = [UIImage systemImageNamed:@"arrow.up.arrow.down" withConfiguration:cfg];
-            if (icon) return [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        }
+        id icon = [copyItem valueForKey:@"iconImage"];
+        if ([icon isKindOfClass:[UIImage class]]) color = ReuseDominantColorOfImage(icon);
     } @catch (__unused NSException *e) {}
+    BOOL dark = NO;
+    @try { dark = [UITraitCollection currentTraitCollection].userInterfaceStyle == UIUserInterfaceStyleDark; } @catch (__unused NSException *e) {}
+    BOOL suspicious = NO;
+    if (color) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+            CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            suspicious = (dark && lum < 0.15) || (!dark && lum > 0.85);
+        } else {
+            suspicious = YES;
+        }
+    } else {
+        suspicious = YES;
+    }
+    if (suspicious) {
+        @try {
+            UIColor *label = [UIColor labelColor];
+            if (@available(iOS 13.0, *)) label = [label resolvedColorWithTraitCollection:[UITraitCollection currentTraitCollection]];
+            color = label;
+        } @catch (__unused NSException *e) {}
+    }
+    UIImage *img = ReuseSymbolImageWithColor(@"arrow.up.arrow.down", color);
+    if (img) {
+        ReuseHookLog(@"reuse icon: symbol rendered with matched color");
+        return img;
+    }
     @try {
         id icon = [copyItem valueForKey:@"iconImage"];
         if ([icon isKindOfClass:[UIImage class]]) return icon;
