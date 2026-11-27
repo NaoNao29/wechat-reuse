@@ -2,14 +2,15 @@
 // 目标版本：微信 iOS 8.0.79
 // 功能：长按一条消息 -> 菜单出现「复用」-> 把该消息文本填入底部输入框（不发送）
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
-// 注意：8.0.79 没有公开完整头文件，下面标注了「版本相关」的点，
-//      必须先用同目录 probe.js（已按 8.0.79 更新）在真机上确认类名/方法名，再编译。
-//      核心的取文本、找输入框逻辑已做成遍历 + KVC 多 key 兜底，尽量不依赖单一类名。
+// v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
+//      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
+//      关键入口（operationMenuItems / getCurrentMessageWrap / textToCopy /
+//      switchCellForSel）以运行时 respondsToSelector 兜底，不会因版本差一级就崩。
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-// ---------- 最小声明：只声明我们用到的微信内部类型，避免引入全量头文件 ----------
+// ---------- 声明：按 8.0.80 头文件，只写我们用到的成员 ----------
 
 @interface CMessageWrap : NSObject
 @property (nonatomic, copy) NSString *m_nsContent;      // 文本消息内容
@@ -26,13 +27,37 @@
 @interface CMessageContentViewController : UIViewController
 @end
 
-// 菜单相关类（v3 诊断确认存在）：只声明 hook 里用到的成员。
-// 不声明的话，%hook 里给 self 发消息时编译器只看到前向声明，会报
-// "receiver type ... is a forward declaration"（运行 #7 的两个错误就是它）。
-@interface RichTextView : UIView
+// 文本消息 cell（头文件 TextMessageCellView.h）：
+// getCurrentMessageWrap 是取 wrap 的正路（wrap 不在 ivar 里，KVC 找不到）；
+// operationMenuItems 是长按菜单项的来源，菜单里 14 项就是它造的。
+@interface TextMessageCellView : UIView
+- (id)getCurrentMessageWrap;
 - (NSString *)getTextString;
+- (id)getRichTextView;
+- (id)operationMenuItems;
+- (void)onReuseMenuItem:(id)sender;
 @end
 
+// 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
+@interface RichTextView : UIView
+- (NSString *)textToCopy;
+- (NSString *)getTextString;
+- (NSString *)getContent;
+@end
+
+// 菜单项（头文件 MMMenuItem.h）：继承 UIMenuItem，initWithTitle: / actionBlock 齐全。
+@interface MMMenuItem : UIMenuItem
+- (id)initWithTitle:(NSString *)title;
+- (void)setActionBlock:(id)block;
+@end
+
+// 菜单数据（头文件 MMMenuItemData.h）
+@interface MMMenuItemData : NSObject
+- (NSArray *)itemRows;
+- (void)setItemRows:(NSArray *)rows;
+@end
+
+// 菜单内容视图（头文件 MMMenuContentView.h）
 @interface MMMenuContentView : UIView
 - (void)updateWithData:(id)data animated:(BOOL)animated;
 @end
@@ -42,6 +67,39 @@
 @property (nonatomic, weak) id delegate;
 - (void)onItemButtonClick:(id)sender;
 @end
+
+// 菜单控制器（头文件 MMMenuController.h）：单例 + 关菜单入口
+@interface MMMenuController : UIViewController
++ (id)sharedMenuController;
+- (void)setMenuVisible:(BOOL)visible animated:(BOOL)animated;
+@end
+
+// 设置页（头文件 NewSettingViewController.h / WCTableView*.h）：
+// 开关行用 WCTableViewCellManager 的 switchCellForSel:target:title:on: 造，
+// 挂到 WCTableViewSectionManager 的新分组里。
+@interface NewSettingViewController : UIViewController
+- (void)reloadTableData;
+- (void)reuseSwitchChanged:(id)sender;
+@end
+
+@interface WCTableViewManager : NSObject
+- (void)addSection:(id)section;
+- (id)getAllSections;
+- (void)reloadTableView;
+@end
+
+@interface WCTableViewSectionManager : NSObject
++ (id)sectionWithHeader:(id)header;
+- (void)addCell:(id)cell;
+- (id)headerTitle;
+@end
+
+@interface WCTableViewCellManager : NSObject
++ (id)switchCellForSel:(SEL)sel target:(id)target title:(id)title on:(BOOL)on;
+@end
+
+// 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
+static BOOL ReuseSwitchEnabled(void);
 
 // ---------- 工具 ----------
 
@@ -87,6 +145,69 @@ static NSString *ReuseTextFromWrap(CMessageWrap *wrap) {
         @try { text = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
     }
     return text;
+}
+
+// v10 头文件正路：从消息 cellView 上取文本。
+// 顺序：getCurrentMessageWrap -> m_nsContent（图片/语音/表情包这里是空，
+// 自然就不显示「复用」）-> cellView.getTextString -> RichTextView.textToCopy
+// （「复制」用的就是它）-> getTextString -> getContent。
+static NSString *ReuseTextFromCellView(id cellView) {
+    if (!cellView) return nil;
+    if ([cellView respondsToSelector:@selector(getCurrentMessageWrap)]) {
+        CMessageWrap *wrap = nil;
+        @try { wrap = [cellView getCurrentMessageWrap]; } @catch (__unused NSException *e) {}
+        NSString *t = ReuseTextFromWrap(wrap);
+        unsigned int type = 0;
+        @try { type = wrap.m_uiMessageType; } @catch (__unused NSException *e) {}
+        if (t.length) return t;
+        (void)type;
+    }
+    if ([cellView respondsToSelector:@selector(getTextString)]) {
+        NSString *s = nil;
+        @try { s = [(TextMessageCellView *)cellView getTextString]; } @catch (__unused NSException *e) {}
+        if ([s isKindOfClass:[NSString class]] && s.length) return s;
+    }
+    id rich = nil;
+    @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {}
+    if (!rich && [cellView respondsToSelector:@selector(getRichTextView)]) {
+        @try { rich = [(TextMessageCellView *)cellView getRichTextView]; } @catch (__unused NSException *e) {}
+    }
+    if (rich) {
+        if ([rich respondsToSelector:@selector(textToCopy)]) {
+            NSString *s = nil;
+            @try { s = [(RichTextView *)rich textToCopy]; } @catch (__unused NSException *e) {}
+            if ([s isKindOfClass:[NSString class]] && s.length) return s;
+        }
+        if ([rich respondsToSelector:@selector(getTextString)]) {
+            NSString *s = nil;
+            @try { s = [(RichTextView *)rich getTextString]; } @catch (__unused NSException *e) {}
+            if ([s isKindOfClass:[NSString class]] && s.length) return s;
+        }
+        if ([rich respondsToSelector:@selector(getContent)]) {
+            NSString *s = nil;
+            @try { s = [(RichTextView *)rich getContent]; } @catch (__unused NSException *e) {}
+            if ([s isKindOfClass:[NSString class]] && s.length) return s;
+        }
+    }
+    return nil;
+}
+
+// 关菜单：头文件正路是 MMMenuController 单例 setMenuVisible:NO，
+// 再兜底把 MMMenuWindow 藏起来。
+static void ReuseHideMenu(void) {
+    @try {
+        id mc = [%c(MMMenuController) sharedMenuController];
+        if ([mc respondsToSelector:@selector(setMenuVisible:animated:)]) {
+            [mc setMenuVisible:NO animated:YES];
+            return;
+        }
+    } @catch (__unused NSException *e) {}
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) w.hidden = YES;
+        }
+    }
 }
 
 // 递归找输入框：聊天页底部那个 UITextView
@@ -559,8 +680,15 @@ static NSString *ReuseCurrentLongPressedText(void) {
         if (hlCell) {
             id cellView = nil;
             @try { cellView = [hlCell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
+            // v10 头文件正路：先走 getCurrentMessageWrap，命中就不用再翻 RichTextView。
+            NSString *hdrText = ReuseTextFromCellView(cellView);
+            if (hdrText.length) {
+                ReuseHookLog([NSString stringWithFormat:@"headerText len=%lu", (unsigned long)hdrText.length]);
+                bestText = hdrText;
+                bestScore = -20000;
+            }
             id rich = nil;
-            if (cellView) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
+            if (!bestText.length && cellView) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
             if (rich) {
                 ReuseHookLog([NSString stringWithFormat:@"richTextView class=%@", NSStringFromClass([rich class])]);
                 ReuseDiagDumpMethods(object_getClass(rich), gReuseHookLog);
@@ -625,7 +753,7 @@ static NSString *ReuseCurrentLongPressedText(void) {
                         }
                     }
                 }
-            } else {
+            } else if (!bestText.length) {
                 ReuseHookLog(@"richTextView NOT FOUND");
             }
         }
@@ -756,14 +884,112 @@ static void ReuseDiagStartTimer(void) {
     });
 }
 
-// ---------- 真功能：往 MMMenuContentView 里加「复用」 ----------
+// ---------- 真功能 v10：按头文件，在菜单项的源头加「复用」 ----------
+// 头文件结论：长按菜单的 14 项是 TextMessageCellView.operationMenuItems 造出来的
+// MMMenuItem，菜单控制器再拿去显示。所以最正的插入点就是这个方法：
+// %orig 拿回原数组，开关开、且本条消息有文本（getCurrentMessageWrap.m_nsContent
+// 非空）时，追加一个 initWithTitle:@"复用" 的 MMMenuItem，点按走 actionBlock。
+// 图片/语音/表情包的 cell 不是 TextMessageCellView，本来就不会走到这里，
+// 天然只对纯文本消息生效。
+// updateWithData: 的追加逻辑保留作兜底（已做去重，同一菜单不会出现两个「复用」）。
+
+%hook TextMessageCellView
+- (id)operationMenuItems {
+    id origItems = %orig;
+    @try {
+        if (!ReuseSwitchEnabled()) return origItems;
+        NSString *text = ReuseTextFromCellView(self);
+        NSUInteger count = [origItems respondsToSelector:@selector(count)] ? [origItems count] : 0;
+        ReuseHookLog([NSString stringWithFormat:@"operationMenuItems: items=%lu textLen=%lu", (unsigned long)count, (unsigned long)text.length]);
+        if (!text.length) return origItems;
+        for (id it in origItems) {
+            NSString *t = nil;
+            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([t isEqualToString:@"复用"]) return origItems;
+        }
+        MMMenuItem *reuseItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
+        NSString *reuseText = [text copy];
+        [reuseItem setActionBlock:^(id item) {
+            ReuseHideMenu();
+            ReuseFillInputBox(reuseText);
+        }];
+        // 兜底：万一点按不走 actionBlock 而是走 target/action 分发，
+        // 下面 onReuseMenuItem: 会接住。
+        [reuseItem setTarget:self];
+        reuseItem.action = @selector(onReuseMenuItem:);
+        NSMutableArray *arr = nil;
+        if ([origItems isKindOfClass:[NSMutableArray class]]) arr = origItems;
+        else if ([origItems isKindOfClass:[NSArray class]]) arr = [origItems mutableCopy];
+        if (!arr) arr = [NSMutableArray array];
+        [arr addObject:reuseItem];
+        ReuseHookLog(@"operationMenuItems: appended 复用");
+        return arr;
+    } @catch (NSException *e) {
+        ReuseHookLog([NSString stringWithFormat:@"operationMenuItems EXCEPTION: %@", e]);
+        return origItems;
+    }
+}
+
+// 兜底回调：菜单点按走 target/action 分发时调用。
+- (void)onReuseMenuItem:(id)sender {
+    NSString *text = ReuseTextFromCellView(self);
+    if (!text.length) return;
+    ReuseHideMenu();
+    ReuseFillInputBox(text);
+}
+%end
+
+// ---------- 设置页开关 v10：按头文件，在设置里加一行「消息复用」 ----------
+// 头文件结论：设置页是 NewSettingViewController + WCTableViewManager，
+// 开关行有现成工厂 WCTableViewCellManager.switchCellForSel:target:title:on:。
+// 做法：hook reloadTableData，%orig 建好表之后，追加一个「插件设置」分组，
+// 里面放一行开关，状态读写 NSUserDefaults 的 WeChatReuseEnabled（默认开）。
+// 用分组标题去重，reloadTableData 多次调用也不会重复加。
+
+%hook NewSettingViewController
+- (void)reloadTableData {
+    %orig;
+    @try {
+        id mgr = [self valueForKey:@"m_tableViewMgr"];
+        if (!mgr) { ReuseHookLog(@"settings: tableViewMgr NOT FOUND"); return; }
+        BOOL exists = NO;
+        NSArray *sections = nil;
+        @try { sections = [mgr getAllSections]; } @catch (__unused NSException *e) {}
+        for (id sec in sections) {
+            NSString *h = nil;
+            @try { h = [sec headerTitle]; } @catch (__unused NSException *e) {}
+            if ([h isEqualToString:@"插件设置"]) { exists = YES; break; }
+        }
+        ReuseHookLog([NSString stringWithFormat:@"settings: sections=%lu exists=%d", (unsigned long)sections.count, exists]);
+        if (!exists) {
+            id cellMgr = [%c(WCTableViewCellManager) switchCellForSel:@selector(reuseSwitchChanged:) target:self title:@"消息复用" on:ReuseSwitchEnabled()];
+            id sec = [%c(WCTableViewSectionManager) sectionWithHeader:@"插件设置"];
+            [sec addCell:cellMgr];
+            [mgr addSection:sec];
+            [mgr reloadTableView];
+            ReuseHookLog(@"settings: reuse switch row added");
+        }
+    } @catch (NSException *e) {
+        ReuseHookLog([NSString stringWithFormat:@"settings EXCEPTION: %@", e]);
+    }
+}
+
+- (void)reuseSwitchChanged:(id)sender {
+    BOOL on = ReuseSwitchEnabled();
+    if ([sender isKindOfClass:[UISwitch class]]) on = ((UISwitch *)sender).isOn;
+    else on = !on;
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"WeChatReuseEnabled"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    ReuseHookLog([NSString stringWithFormat:@"settings: switch -> %@", on ? @"ON" : @"OFF"]);
+}
+%end
+
+// ---------- 真功能：往 MMMenuContentView 里加「复用」（兜底） ----------
 // v3 诊断结论：长按菜单是 MMMenuWindow -> MMMenuContentView -> MMMenuItemView，
 // 内容由 MMMenuItemData.itemRows（行数组）驱动，updateWithData:animated: 是渲染入口。
-// 做法：hook updateWithData:animated:，在渲染前往 itemRows 最后一行追加一个
-// 与其它项同类的 item、标题设为「复用」；点中它时 hook onItemButtonClick: 拦截，
-// 把长按的那条消息文本填入输入框，不走微信自己的分发。
-// 开关：NSUserDefaults 的 WeChatReuseEnabled，默认开；设置页入口下一版再加
-// （v4 定时器会顺带抓设置页结构）。
+// v10 起主插入点改到 operationMenuItems，这里只保留兜底：万一菜单不是从
+// operationMenuItems 来的，渲染前仍能追加一个「复用」（已做去重检查）。
+// 开关：NSUserDefaults 的 WeChatReuseEnabled，默认开；设置页入口见上面 v10。
 
 static NSString *gReusePendingText = nil;
 
@@ -805,13 +1031,17 @@ static BOOL ReuseSwitchEnabled(void) {
                 }
                 ReuseHookLog([NSString stringWithFormat:@"  firstItem=%@ hasReuse=%d", NSStringFromClass([firstItem class]), hasReuse]);
                 if (firstItem && !hasReuse) {
-                    id newItem = [[[firstItem class] alloc] init];
-                    if ([newItem respondsToSelector:@selector(setTitle:)]) {
-                        [newItem performSelector:@selector(setTitle:) withObject:@"复用"];
-                    } else {
-                        // MMMenuItem 未必有 setTitle:，用 KVC 兜底
+                    // v10 头文件：MMMenuItem 有 initWithTitle:，点按走 actionBlock。
+                    MMMenuItem *newItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
+                    if (!newItem) {
+                        newItem = [[[firstItem class] alloc] init];
                         @try { [newItem setValue:@"复用" forKey:@"title"]; } @catch (__unused NSException *e) {}
                     }
+                    NSString *reuseText = [text copy];
+                    [newItem setActionBlock:^(id item) {
+                        ReuseHideMenu();
+                        ReuseFillInputBox(reuseText);
+                    }];
                     NSString *nt = nil;
                     @try { nt = [newItem valueForKey:@"title"]; } @catch (__unused NSException *e) {}
                     ReuseHookLog([NSString stringWithFormat:@"  newItem=%@ title=%@", NSStringFromClass([newItem class]), nt ?: @"(nil)"]);
@@ -857,17 +1087,8 @@ static BOOL ReuseSwitchEnabled(void) {
     if ([title isEqualToString:@"复用"] && gReusePendingText.length) {
         NSString *text = gReusePendingText;
         gReusePendingText = nil;
-        // 关掉菜单：先试 delegate 的 hideMenu，再藏起 MMMenuWindow
-        @try {
-            id del = [self valueForKey:@"delegate"];
-            if ([del respondsToSelector:@selector(hideMenu)]) [del performSelector:@selector(hideMenu)];
-        } @catch (__unused NSException *e) {}
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) w.hidden = YES;
-            }
-        }
+        // 关掉菜单（头文件正路：MMMenuController 单例）
+        ReuseHideMenu();
         ReuseFillInputBox(text);
         return;
     }
