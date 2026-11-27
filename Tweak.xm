@@ -43,15 +43,12 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v32：用户反馈——现在只有纯中文改后不显示，其他的偶尔会失效；
-//      另外小丑输入框太低，要再高两行。
-//      ① 显示问题从头再理：之前 v22–v31 都是原地改旧 view model 的缓存，
-//      再指望它重算——但重算那步对纯中文一直不对，别的偶尔也失效。
-//      改成新建一个 view model 替换旧的：init 会按新文本把样式/尺寸
-//      全部重新解析一遍，中文也一样（消息第一次加载时就是这么解析的）；
-//      换不成再退回原地改的那条路。可见的 RichTextView 也优先用
-//      新 view model 里解析好的样式直接设。
-//      ② 输入框改成自定义页里的多行 UITextView（3 行高，比原来单行高两行）。
+// v33：用户反馈 v32 全部有效了（小丑纯中文也显示了），但自定义编辑页
+//      不跟键盘走，键盘一弹就把保存按钮盖住了。
+//      改回系统 UIAlertController，输入框只加高：给 textField 加一条
+//      90pt 的高度约束（3 行高，比原来单行高两行），弹窗跟着变高；
+//      UIAlertController 键盘弹起时会自动上移，保存按钮不会被盖住。
+//      显示那套（新建 view model 替换）保持 v32 不动。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -129,16 +126,6 @@
 @interface BaseMessageViewModel : BaseChatViewModel
 + (id)createMessageViewModelWithMessageWrap:(id)wrap contact:(id)contact chatContact:(id)chatContact;
 - (id)contact;
-@end
-
-// 小丑编辑页（v32）：UIAlertController 的输入框只有一行，太矮。
-// 这里改成自定义页，里面是个多行 UITextView（3 行高，比原来高两行），
-// 方便改长一点的文本。样式仿系统弹窗：居中圆角卡片 + 半透明遮罩。
-@interface ReuseClownEditViewController : UIViewController
-@property (nonatomic, strong) CMessageWrap *clownWrap;
-@property (nonatomic, copy) NSString *clownCurrentText;
-@property (nonatomic, strong) id clownRichView;
-@property (nonatomic, strong) UITextView *clownTextView;
 @end
 
 // 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
@@ -1034,102 +1021,35 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     ReuseRefreshChatTableForClown(richView, newText, clownNode);
 }
 
-@implementation ReuseClownEditViewController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.4];
-    CGFloat cardW = 300;
-    CGFloat cardH = 300;
-    CGFloat cardX = (self.view.bounds.size.width - cardW) / 2;
-    CGFloat cardY = (self.view.bounds.size.height - cardH) / 2;
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(cardX, cardY, cardW, cardH)];
-    card.backgroundColor = [UIColor systemBackgroundColor];
-    card.layer.cornerRadius = 14;
-    card.layer.masksToBounds = YES;
-    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [self.view addSubview:card];
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 16, cardW, 22)];
-    titleLabel.text = @"小丑改消息";
-    titleLabel.font = [UIFont boldSystemFontOfSize:17];
-    titleLabel.textAlignment = NSTextAlignmentCenter;
-    [card addSubview:titleLabel];
-    UILabel *msgLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 44, cardW - 32, 40)];
-    msgLabel.text = @"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。";
-    msgLabel.font = [UIFont systemFontOfSize:13];
-    msgLabel.textColor = [UIColor secondaryLabelColor];
-    msgLabel.numberOfLines = 0;
-    msgLabel.textAlignment = NSTextAlignmentCenter;
-    [card addSubview:msgLabel];
-    // 多行输入框（3 行高，比原来单行高两行）。
-    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(16, 92, cardW - 32, 90)];
-    tv.text = self.clownCurrentText;
-    tv.font = [UIFont systemFontOfSize:16];
-    tv.layer.borderColor = [UIColor separatorColor].CGColor;
-    tv.layer.borderWidth = 0.5;
-    tv.layer.cornerRadius = 8;
-    tv.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
-    [card addSubview:tv];
-    self.clownTextView = tv;
-    [tv becomeFirstResponder];
-    // 按钮行。
-    CGFloat btnY = cardH - 52;
-    UIView *sepH = [[UIView alloc] initWithFrame:CGRectMake(0, btnY, cardW, 0.5)];
-    sepH.backgroundColor = [UIColor separatorColor];
-    [card addSubview:sepH];
-    UIView *sepV = [[UIView alloc] initWithFrame:CGRectMake(cardW / 2, btnY, 0.5, 52)];
-    sepV.backgroundColor = [UIColor separatorColor];
-    [card addSubview:sepV];
-    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    cancelBtn.frame = CGRectMake(0, btnY, cardW / 2, 52);
-    [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
-    [cancelBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-    [cancelBtn addTarget:self action:@selector(onClownEditCancel) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:cancelBtn];
-    UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    saveBtn.frame = CGRectMake(cardW / 2, btnY, cardW / 2, 52);
-    [saveBtn setTitle:@"保存" forState:UIControlStateNormal];
-    [saveBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-    saveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
-    [saveBtn addTarget:self action:@selector(onClownEditSave) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:saveBtn];
-}
-
-- (void)onClownEditCancel {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)onClownEditSave {
-    NSString *newText = self.clownTextView.text ?: @"";
-    CMessageWrap *wrap = self.clownWrap;
-    NSString *currentText = self.clownCurrentText;
-    id richView = self.clownRichView;
-    [self dismissViewControllerAnimated:YES completion:nil];
-    if (!newText.length) return;
-    ReuseClownDoSave(wrap, currentText, newText, richView);
-}
-
-@end
-
 // 小丑编辑框：预填当前文本，保存就把 wrap 的 m_nsContent 改成新文本再刷新。
 // 只改本机内存里的 wrap，不发给对方、不改对方看到的内容。
 // 注意：头文件里 CMessageWrap 只有 m_nsContent 的 getter，没有 setter，
 // 所以用 KVC 直接写 ivar（setValue:forKey: 找不到 setter 时会写 ivar）。
 // richView 是点按那一刻抓住的 RichTextView（调用方点按时传进来）：
 // 保存时高亮已经没了，必须靠点按时抓住的这个引用直接改显示。
-// v32：输入框改成自定义页里的多行 UITextView（3 行高，比原来单行高两行）。
+// v33：改回系统 UIAlertController——v32 的自定义页不跟键盘走，
+// 键盘一弹就把保存按钮盖住了。输入框只加高：给 textField 加一条
+// 90pt 的高度约束（3 行高，比原来单行高两行），弹窗跟着变高；
+// UIAlertController 键盘弹起时会自动上移，保存按钮不会被键盘盖住。
 static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id node);
 static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) {
     if (!wrap || !currentText.length) return;
     UIViewController *vc = ReuseTopmostViewController();
     if (!vc) return;
-    ReuseClownEditViewController *editVC = [[ReuseClownEditViewController alloc] init];
-    editVC.clownWrap = wrap;
-    editVC.clownCurrentText = currentText;
-    editVC.clownRichView = richView;
-    editVC.modalPresentationStyle = UIModalPresentationOverFullScreen;
-    editVC.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    [vc presentViewController:editVC animated:YES completion:nil];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"小丑改消息" message:@"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = currentText;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        // 输入框加高到 3 行（90pt），比原来单行高两行。
+        [tf.heightAnchor constraintEqualToConstant:90].active = YES;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *newText = alert.textFields.firstObject.text ?: @"";
+        if (!newText.length) return;
+        ReuseClownDoSave(wrap, currentText, newText, richView);
+    }]];
+    [vc presentViewController:alert animated:YES completion:nil];
 }
 
 // 小丑保存后刷新聊天表。
