@@ -43,17 +43,15 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v31：用户说“是不是绑定不全，重新整理全部思路”。
-//      从头重理：之前 v29/v30 一直用 RichTextView 的
-//      getParserString: + setContent:TargetParserString: +
-//      getParsedStyles 解析样式，那套对纯文本可能悄悄返回旧样式，
-//      等于样式根本没换。现在改走 view model 自己的
-//      sizeForContent:layoutDelegate:outArrStyles:
-//      （view model 原生算样式的入口，算尺寸时要先解析文本，
-//      样式从 out 参数出来），样式和尺寸一起写回 view model，
-//      可见的 RichTextView 也用这套样式直接设。
-//      另外 ReuseUpdateClownViewModel 改成返回找到的 view model，
-//      调用方拿它给 RichTextView 算样式，不再各处自己找。
+// v32：用户反馈——现在只有纯中文改后不显示，其他的偶尔会失效；
+//      另外小丑输入框太低，要再高两行。
+//      ① 显示问题从头再理：之前 v22–v31 都是原地改旧 view model 的缓存，
+//      再指望它重算——但重算那步对纯中文一直不对，别的偶尔也失效。
+//      改成新建一个 view model 替换旧的：init 会按新文本把样式/尺寸
+//      全部重新解析一遍，中文也一样（消息第一次加载时就是这么解析的）；
+//      换不成再退回原地改的那条路。可见的 RichTextView 也优先用
+//      新 view model 里解析好的样式直接设。
+//      ② 输入框改成自定义页里的多行 UITextView（3 行高，比原来单行高两行）。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -113,11 +111,34 @@
 // 调 resetLayoutCache 清掉缓存的尺寸/样式，再调 calculateContentTextSize 按新文本重算。
 @interface TextMessageViewModel : NSObject
 - (NSString *)contentText;
+- (id)contentTextStyles;
 - (void)resetLayoutCache;
 - (CGSize)calculateContentTextSize;
 - (void)setContentTextStyles:(id)styles;
 - (void)setContentTextSize:(CGSize)size;
 - (CGSize)sizeForContent:(id)content layoutDelegate:(id)delegate outArrStyles:(id *)outStyles;
+@end
+
+// view model 的基类（头文件 BaseMessageViewModel.h / BaseChatViewModel.h）：
+// BaseMessageViewModel : BaseChatViewModel，存着发送者 contact（+0x28）
+// 和会话 chatContact（+0x8，父类 BaseChatViewModel 的）。
+// 工厂方法按 wrap 的类型造对子类（文本消息就是 TextMessageViewModel）。
+@interface BaseChatViewModel : NSObject
+- (id)chatContact;
+@end
+@interface BaseMessageViewModel : BaseChatViewModel
++ (id)createMessageViewModelWithMessageWrap:(id)wrap contact:(id)contact chatContact:(id)chatContact;
+- (id)contact;
+@end
+
+// 小丑编辑页（v32）：UIAlertController 的输入框只有一行，太矮。
+// 这里改成自定义页，里面是个多行 UITextView（3 行高，比原来高两行），
+// 方便改长一点的文本。样式仿系统弹窗：居中圆角卡片 + 半透明遮罩。
+@interface ReuseClownEditViewController : UIViewController
+@property (nonatomic, strong) CMessageWrap *clownWrap;
+@property (nonatomic, copy) NSString *clownCurrentText;
+@property (nonatomic, strong) id clownRichView;
+@property (nonatomic, strong) UITextView *clownTextView;
 @end
 
 // 富文本（头文件 RichTextView.h）：textToCopy 就是「复制」用的文本。
@@ -768,10 +789,15 @@ static void ReuseSetClownTextOnRichView(id richView, NSString *newText, id node)
     if (!newText) return;
     if (richView && [richView respondsToSelector:@selector(setContent:)]) {
         @try {
-            // 样式用 view model 原生算出来的（不是 RichTextView 解析那套），
-            // 样式+内容一起设给可见的 RichTextView，再强制同步显示。
-            // 光 setContent: 不重解析样式，纯文本改完还是旧显示。
-            id styles = ReuseClownStylesForNode(node, newText, NULL);
+            // 样式优先用新 view model 里 init 时就解析好的（最准），
+            // 拿不到再用 sizeForContent 现算。样式+内容一起设给可见的
+            // RichTextView，再强制同步显示。光 setContent: 不重解析样式，
+            // 纯文本改完还是旧显示。
+            id styles = nil;
+            if (node && [node respondsToSelector:@selector(contentTextStyles)]) {
+                styles = [node contentTextStyles];
+            }
+            if (!styles) styles = ReuseClownStylesForNode(node, newText, NULL);
             if (styles && [richView respondsToSelector:@selector(setArrStyles:withContent:)]) {
                 [richView setArrStyles:styles withContent:newText];
             } else {
@@ -914,40 +940,193 @@ static id ReuseUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSStr
     return nil;
 }
 
+// 用更新过的 wrap 新建一个 view model，把数组里旧的那个换掉。
+// v32：之前 v22–v31 都是原地改旧 view model 的缓存（m_contentText、
+// 样式、尺寸），再指望它重算——但重算那步对纯中文一直不对，
+// 别的偶尔也失效（reload 时机一变就打回旧显示）。
+// 新建就绕开这一整套：init 会按新文本把样式/尺寸全部重新解析一遍，
+// 中文也一样（消息第一次加载时就是这么解析的，不会错）。
+// 工厂方法按 wrap 的类型造对子类（文本消息就是 TextMessageViewModel），
+// contact/chatContact 从旧 node 上拿（BaseMessageViewModel 有 contact，
+// BaseChatViewModel 有 chatContact，TextMessageViewModel 两边都继承了）。
+// 找不到旧 node、或新建失败时返回 nil，调用方退回原地改的那条路。
+static id ReuseReplaceClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
+    if (!wrap || !oldText.length || !newText.length) return nil;
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return nil;
+    NSMutableArray *nodes = nil;
+    @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
+    if (![nodes isKindOfClass:[NSMutableArray class]]) return nil;
+    unsigned int targetLocalID = ReuseWrapLocalID(wrap);
+    NSMutableArray *contentMatches = [NSMutableArray array];
+    NSMutableArray *contentMatchIndexes = [NSMutableArray array];
+    id foundNode = nil;
+    NSUInteger foundIndex = NSNotFound;
+    for (NSUInteger i = 0; i < nodes.count; i++) {
+        id node = nodes[i];
+        CMessageWrap *w = ReuseWrapFromObject(node);
+        if (!w) continue;
+        if (w == wrap) { foundNode = node; foundIndex = i; break; }
+        if (targetLocalID && ReuseWrapLocalID(w) == targetLocalID) { foundNode = node; foundIndex = i; break; }
+        NSString *t = nil;
+        @try { if ([node respondsToSelector:@selector(contentText)]) t = [node contentText]; } @catch (__unused NSException *e) {}
+        if (!t.length) { @try { t = [node valueForKey:@"m_contentText"]; } @catch (__unused NSException *e) {} }
+        if ([t isEqualToString:oldText]) { [contentMatches addObject:node]; [contentMatchIndexes addObject:@(i)]; }
+    }
+    if (!foundNode && contentMatches.count == 1) {
+        foundNode = contentMatches[0];
+        foundIndex = [contentMatchIndexes[0] unsignedIntegerValue];
+    }
+    if (!foundNode || foundIndex == NSNotFound) return nil;
+    // 从旧 node 拿 contact（发送者）和 chatContact（会话），造新的。
+    id contact = nil, chatContact = nil;
+    @try { if ([foundNode respondsToSelector:@selector(contact)]) contact = [foundNode contact]; } @catch (__unused NSException *e) {}
+    if (!contact) { @try { contact = [foundNode valueForKey:@"m_contact"]; } @catch (__unused NSException *e) {} }
+    @try { if ([foundNode respondsToSelector:@selector(chatContact)]) chatContact = [foundNode chatContact]; } @catch (__unused NSException *e) {}
+    if (!chatContact) { @try { chatContact = [foundNode valueForKey:@"m_chatContact"]; } @catch (__unused NSException *e) {} }
+    id newNode = nil;
+    @try {
+        Class vmClass = NSClassFromString(@"BaseMessageViewModel");
+        if (vmClass && [vmClass respondsToSelector:@selector(createMessageViewModelWithMessageWrap:contact:chatContact:)]) {
+            // 转成 id 再调类方法，避免编译器对 Class 类型的方法查找告警（-Werror）。
+            newNode = [(id)vmClass createMessageViewModelWithMessageWrap:wrap contact:contact chatContact:chatContact];
+        }
+    } @catch (__unused NSException *e) {}
+    if (!newNode) return nil;
+    // 把数组里旧的换成新的。
+    @try { [nodes replaceObjectAtIndex:foundIndex withObject:newNode]; } @catch (__unused NSException *e) { return nil; }
+    // m_newArrMessageNodeData 里如果也有这条，同样换掉。
+    @try {
+        NSMutableArray *newNodes = [chatVC valueForKey:@"m_newArrMessageNodeData"];
+        if ([newNodes isKindOfClass:[NSMutableArray class]]) {
+            NSUInteger idx = [newNodes indexOfObjectIdenticalTo:foundNode];
+            if (idx != NSNotFound) [newNodes replaceObjectAtIndex:idx withObject:newNode];
+        }
+    } @catch (__unused NSException *e) {}
+    return newNode;
+}
+
+// 小丑保存的真正干活：改 wrap、节点数据里的 wrap、换 view model、
+// 直接改可见的 RichTextView、刷新聊天表。编辑页的保存按钮调它。
+static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString *newText, id richView) {
+    if (!wrap || !currentText.length || !newText.length) return;
+    // 1. 改 cell 的 wrap（v21 的路）。写失败也不 return——显示还要继续改。
+    @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+    // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
+    ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
+    // 2b. 换 view model（v32：新建一个按新文本解析好的，替换旧的；
+    // 换不成再退回原地改缓存的那条路）。
+    id clownNode = ReuseReplaceClownViewModel(wrap, currentText, newText);
+    if (!clownNode) clownNode = ReuseUpdateClownViewModel(wrap, currentText, newText);
+    // 3. 直接改点按时抓住的 RichTextView（立即生效，不依赖 reload 和高亮）。
+    ReuseSetClownTextOnRichView(richView, newText, clownNode);
+    // 4. 按更新过的 view model 把 cell 内容重配一遍（新文本），
+    // 刷掉 layout，再补一次直接改。
+    ReuseRefreshChatTableForClown(richView, newText, clownNode);
+}
+
+@implementation ReuseClownEditViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.4];
+    CGFloat cardW = 300;
+    CGFloat cardH = 300;
+    CGFloat cardX = (self.view.bounds.size.width - cardW) / 2;
+    CGFloat cardY = (self.view.bounds.size.height - cardH) / 2;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(cardX, cardY, cardW, cardH)];
+    card.backgroundColor = [UIColor systemBackgroundColor];
+    card.layer.cornerRadius = 14;
+    card.layer.masksToBounds = YES;
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [self.view addSubview:card];
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 16, cardW, 22)];
+    titleLabel.text = @"小丑改消息";
+    titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:titleLabel];
+    UILabel *msgLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 44, cardW - 32, 40)];
+    msgLabel.text = @"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。";
+    msgLabel.font = [UIFont systemFontOfSize:13];
+    msgLabel.textColor = [UIColor secondaryLabelColor];
+    msgLabel.numberOfLines = 0;
+    msgLabel.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:msgLabel];
+    // 多行输入框（3 行高，比原来单行高两行）。
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(16, 92, cardW - 32, 90)];
+    tv.text = self.clownCurrentText;
+    tv.font = [UIFont systemFontOfSize:16];
+    tv.layer.borderColor = [UIColor separatorColor].CGColor;
+    tv.layer.borderWidth = 0.5;
+    tv.layer.cornerRadius = 8;
+    tv.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
+    [card addSubview:tv];
+    self.clownTextView = tv;
+    [tv becomeFirstResponder];
+    // 按钮行。
+    CGFloat btnY = cardH - 52;
+    UIView *sepH = [[UIView alloc] initWithFrame:CGRectMake(0, btnY, cardW, 0.5)];
+    sepH.backgroundColor = [UIColor separatorColor];
+    [card addSubview:sepH];
+    UIView *sepV = [[UIView alloc] initWithFrame:CGRectMake(cardW / 2, btnY, 0.5, 52)];
+    sepV.backgroundColor = [UIColor separatorColor];
+    [card addSubview:sepV];
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.frame = CGRectMake(0, btnY, cardW / 2, 52);
+    [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    [cancelBtn addTarget:self action:@selector(onClownEditCancel) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:cancelBtn];
+    UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    saveBtn.frame = CGRectMake(cardW / 2, btnY, cardW / 2, 52);
+    [saveBtn setTitle:@"保存" forState:UIControlStateNormal];
+    [saveBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    saveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    [saveBtn addTarget:self action:@selector(onClownEditSave) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:saveBtn];
+}
+
+- (void)onClownEditCancel {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)onClownEditSave {
+    NSString *newText = self.clownTextView.text ?: @"";
+    CMessageWrap *wrap = self.clownWrap;
+    NSString *currentText = self.clownCurrentText;
+    id richView = self.clownRichView;
+    [self dismissViewControllerAnimated:YES completion:nil];
+    if (!newText.length) return;
+    ReuseClownDoSave(wrap, currentText, newText, richView);
+}
+
+@end
+
 // 小丑编辑框：预填当前文本，保存就把 wrap 的 m_nsContent 改成新文本再刷新。
 // 只改本机内存里的 wrap，不发给对方、不改对方看到的内容。
 // 注意：头文件里 CMessageWrap 只有 m_nsContent 的 getter，没有 setter，
 // 所以用 KVC 直接写 ivar（setValue:forKey: 找不到 setter 时会写 ivar）。
 // richView 是点按那一刻抓住的 RichTextView（调用方点按时传进来）：
 // 保存时高亮已经没了，必须靠点按时抓住的这个引用直接改显示。
+// v32：输入框改成自定义页里的多行 UITextView（3 行高，比原来单行高两行）。
 static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id node);
 static void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) {
     if (!wrap || !currentText.length) return;
     UIViewController *vc = ReuseTopmostViewController();
     if (!vc) return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"小丑改消息" message:@"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。" preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.text = currentText;
-        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSString *newText = alert.textFields.firstObject.text ?: @"";
-        if (!newText.length) return;
-        // 1. 改 cell 的 wrap（v21 的路）。写失败也不 return——显示还要继续改。
-        @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
-        // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
-        ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
-        // 2b. 改 view model 缓存的显示文本和样式（v26 的根因——cell 的显示读这里）。
-        // 返回找到的 view model，拿它给可见的 RichTextView 算样式。
-        id clownNode = ReuseUpdateClownViewModel(wrap, currentText, newText);
-        // 3. 直接改点按时抓住的 RichTextView（立即生效，不依赖 reload 和高亮）。
-        ReuseSetClownTextOnRichView(richView, newText, clownNode);
-        // 4. 按更新过的 view model 把 cell 内容重配一遍（新文本），
-        // 刷掉 layout，再补一次直接改。
-        ReuseRefreshChatTableForClown(richView, newText, clownNode);
-    }]];
-    [vc presentViewController:alert animated:YES completion:nil];
+    ReuseClownEditViewController *editVC = [[ReuseClownEditViewController alloc] init];
+    editVC.clownWrap = wrap;
+    editVC.clownCurrentText = currentText;
+    editVC.clownRichView = richView;
+    editVC.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    editVC.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [vc presentViewController:editVC animated:YES completion:nil];
 }
 
 // 小丑保存后刷新聊天表。
