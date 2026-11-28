@@ -74,6 +74,21 @@
 //      （黑），而菜单面板是深色的、别的图标实际显示是靠 tint 染成的白色。
 //      近黑采样在浅色模式也当模板图处理，改用现场图标真正的显示色来染
 //      （菜单排版时从第一个图标读到的 tint），没有就用白色。
+// v53：v52 的三处修法有两处没生效，用户反馈继续。① 图标依旧不够亮——
+//      截图看得清楚：微信原生图标是实心粗体（填满的形状），我方 SF Symbol
+//      是 Regular 细描边，颜色已经是白的了，暗是因为笔画太细。改成 Black
+//      粗体，小丑优先用实心版 theatermasks.fill，颜色逻辑抽成
+//      ReuseMenuIconColorForItem 复用。② 图片白角——v52 的清底色是错的，
+//      白不是底色：照片是 YYAsyncImageView，内容是后台画好的缓存位图，
+//      改底色不触发重画，烤着白角的旧位图一直留在屏幕上；气泡背景的白
+//      是图片内容（白气泡图），清底色对它无效。改成底色清掉后强制重画
+//      （setNeedsDisplay），气泡背景图置空 + 藏掉，背后磨砂也藏掉，
+//      m_imageMaskView 还是不要碰。③ 输入框描边——v52 的内阴影理论也是错的，
+//      真凶很可能是 _backgroundView 自己的 layer：setBackgroundImageCornerRadius:
+//      只重生成图片（填充），不挪 layer 的边框/圆角，边框还留在旧圆角上。
+//      直接把 _backgroundView 的 layer 圆角也改成新值，内阴影搜索再从工具栏根
+//      上扫一遍（它可能挂在工具栏上，不在 MMGrowTextView 子树里）；
+//      不要 borderWidth = 0（会让输入框整个没边框），不要藏假背景。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -343,7 +358,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v52";
+static NSString * const kReusePluginVersion = @"v53";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -1648,7 +1663,7 @@ static UIImage *ReuseSymbolImageWithColor(NSString *name, UIColor *color) {
     if (!name || !color) return nil;
     UIImage *symbol = nil;
     if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightBlack];
         symbol = [UIImage systemImageNamed:name withConfiguration:cfg];
     }
     if (!symbol) return nil;
@@ -1665,24 +1680,18 @@ static UIImage *ReuseSymbolImageWithColor(NSString *name, UIColor *color) {
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-// 菜单图标：按给定的 SF Symbol 名字渲染，
-// 颜色跟「复制」那一项在屏幕上的实际显示色取齐：
-// 先采样复制图标的主色；采出来是纯黑/纯白（模板图的位图本来就是黑的，
-// 真实颜色靠 tint）或采不到时，按当前深色/浅色模式取 labelColor。
-// 画不出来才回退到直接用「复制」的图标。
-// 复用用上下双箭头（arrow.up.arrow.down），小丑用戏剧面具（theatermasks）。
-static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
+// 菜单图标的颜色：跟「复制」那一项在屏幕上的实际显示色取齐。
+// 先采样复制图标的主色；模板图的位图本来就是黑的，真实颜色靠 tint，
+// 所以近黑采样（亮度 < 0.15）在浅色/深色模式都不可信，当模板图处理。
+// 优先用现场图标真正的显示色（菜单排版时从第一个图标读到的 tint），
+// 没有就用白色——面板是深色的，白色就是别的图标那个亮度。
+// v13 的教训别反过来：近白采样是可信的（位图本身就是白的），不要换掉。
+static UIColor *ReuseMenuIconColorForItem(id copyItem) {
     UIColor *color = nil;
     @try {
         id icon = [copyItem valueForKey:@"iconImage"];
         if ([icon isKindOfClass:[UIImage class]]) color = ReuseDominantColorOfImage(icon);
     } @catch (__unused NSException *e) {}
-    // v52：近黑采样在浅色模式也不可信——复制图标的位图是模板图（黑），
-    // 真实显示色靠 tint；菜单面板是深色的，其他图标实际显示是白色，
-    // 所以近黑就当模板图处理。优先用现场图标真正的显示色
-    // （菜单排版时从第一个图标读到的 tint，见 ReuseStyleMenuContentView），
-    // 没有就用白色——面板是深色的，白色就是别的图标那个亮度。
-    // v13 的教训别反过来：近白采样是可信的（位图本身就是白的），不要换掉。
     BOOL suspicious = NO;
     if (color) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
@@ -1698,6 +1707,16 @@ static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
     if (suspicious) {
         color = gReuseMenuIconColor ? gReuseMenuIconColor : [UIColor whiteColor];
     }
+    return color ?: [UIColor whiteColor];
+}
+
+// 菜单图标：按给定的 SF Symbol 名字渲染，画不出来才回退到直接用「复制」的图标。
+// 复用用上下双箭头（arrow.up.arrow.down），小丑用戏剧面具（theatermasks）。
+// v53：微信的菜单图标是实心粗体（填满的形状），SF Symbol 默认的 Regular
+// 细描边看着就暗一截——改成 Black 粗体（见 ReuseSymbolImageWithColor），
+// 小丑再优先用实心版 theatermasks.fill，跟别的图标一个质感。
+static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
+    UIColor *color = ReuseMenuIconColorForItem(copyItem);
     UIImage *img = ReuseSymbolImageWithColor(symbolName, color);
     if (img) {
         ReuseHookLog(@"reuse icon: symbol rendered with matched color");
@@ -1715,6 +1734,10 @@ static UIImage *ReuseReuseMenuIcon(id copyItem) {
 }
 
 static UIImage *ReuseClownMenuIcon(id copyItem) {
+    // 先试实心版 theatermasks.fill，没有（老系统没有这个符号）再试描边版 theatermasks。
+    UIColor *color = ReuseMenuIconColorForItem(copyItem);
+    UIImage *img = ReuseSymbolImageWithColor(@"theatermasks.fill", color);
+    if (img) return img;
     return ReuseMatchedSymbolIcon(@"theatermasks", copyItem);
 }
 
@@ -2845,6 +2868,26 @@ static char kReusePlusSwipeKey;
             fake.layer.cornerRadius = r;
             fake.layer.masksToBounds = YES;
         }
+        // v53：内阴影视图如果不是挂在 MMGrowTextView 里面，而是直接挂在
+        // 工具栏上（头文件全树只有它自己的头文件提到它，挂在哪一层没有证据），
+        // 只从 MMGrowTextView 递归找就永远找不到；从工具栏根上再扫一遍。
+        ReuseSyncInputInnerShadow(self, r);
+        // v53：工具栏这边也把输入框背景图的 layer 圆角对齐（与 MMGrowTextView
+        // 那个 hook 做同一件事，两边都跑就不怕某一边没排版到）。
+        @try {
+            id grow = nil;
+            if ([self respondsToSelector:@selector(textView)]) grow = [self textView];
+            if (!grow && [self respondsToSelector:@selector(getGrowTextView)]) grow = [self getGrowTextView];
+            if (!grow) { @try { grow = [self valueForKey:@"_textView"]; } @catch (__unused NSException *e) {} }
+            if ([grow isKindOfClass:[UIView class]]) {
+                UIView *bg2 = nil;
+                @try { bg2 = [(UIView *)grow valueForKey:@"_backgroundView"]; } @catch (__unused NSException *e) {}
+                if (bg2) {
+                    bg2.layer.cornerRadius = r;
+                    bg2.layer.masksToBounds = YES;
+                }
+            }
+        } @catch (__unused NSException *e) {}
     } @catch (__unused NSException *e) {}
 }
 - (void)onAttachmentModeChangeButtonClicked:(id)sender {
@@ -3601,18 +3644,36 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         CGFloat r = ReuseImageCornerRadius();
         UIView *imgView = [self valueForKey:@"m_imageView"];
         if (imgView) {
-            // v52：白角——图片是预裁好的气泡图，四个角本身就是透明的；
-            // 圆角调得比原生小之后，透明角透出了图片视图自身的白色底。
-            // 底色清掉 + 保证位图带 alpha，透出来的就是聊天背景。
+            // v53：白角——v52 的清底色是错的，白不是底色。
+            // 照片是 YYAsyncImageView，内容是后台画好的缓存位图；
+            // 改底色 / opaque 不会让位图重画，烤着白角的旧位图一直留在屏幕上。
+            // 底色清掉后强制重画，位图才按新的透明设置重新烤。
             imgView.backgroundColor = [UIColor clearColor];
             imgView.layer.opaque = NO;
             imgView.layer.cornerRadius = r;
             imgView.layer.masksToBounds = YES;
+            [imgView setNeedsDisplay];
+            [imgView.layer setNeedsDisplay];
         }
-        // 背后垫底的那几层（气泡背景、遮罩图、加载占位、纯色背景）
-        // 若是白的，也会从透明角透出来，按同一个半径一起裁圆、底色清掉。
+        // 气泡背景的白是图片内容（白气泡图），不是底色——清底色对它无效，
+        // 给它套圆角反而把白色图片精确裁成圆角矩形，白角更贴合。
+        // 照片本身就是气泡（小尾巴已烤在预裁图里），不需要背后这张白气泡图，
+        // 图片置空 + 藏掉双保险；每次 layoutContentView 都会再处理一次。
+        UIView *bgView = nil;
+        @try { bgView = [self valueForKey:@"m_bgImageView"]; } @catch (__unused NSException *e) {}
+        if (bgView) {
+            if ([bgView isKindOfClass:[UIImageView class]]) ((UIImageView *)bgView).image = nil;
+            bgView.hidden = YES;
+        }
+        // 气泡背后的磨砂在透明角会透出白色光晕，一并藏掉。
+        // 照片盖住了气泡区，磨砂平时不可见，藏掉不影响显示。
+        UIView *blurView = nil;
+        @try { blurView = [self valueForKey:@"bgBlurView"]; } @catch (__unused NSException *e) {}
+        if (blurView) blurView.hidden = YES;
+        // 其余垫底视图的清底色 + 同半径裁圆保留（v52 的，无害）。
+        // m_bgImageView 已从这个循环里拿掉，不要再给它套圆角。
         // m_imageMaskView 是遮罩本身，不要碰。
-        for (NSString *key in @[@"m_bgImageView", @"m_maskImageView", @"m_imageLoadingBackgroundView", @"plainBgView"]) {
+        for (NSString *key in @[@"m_maskImageView", @"m_imageLoadingBackgroundView", @"plainBgView"]) {
             UIView *v = nil;
             @try { v = [self valueForKey:key]; } @catch (__unused NSException *e) {}
             if (v) {
@@ -3670,8 +3731,20 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     @try {
         CGFloat r = ReuseInputBoxCornerRadius();
         [self setBackgroundImageCornerRadius:(double)r];
-        // v52：内阴影视图可能嵌在里面的 MMTextView 里，只扫直接子视图找不到，
-        // 递归找 + 强制重画，旧圆角的描边才不会留在那里。
+        // v53：真正留下的那圈描边很可能就是 _backgroundView 自己的 layer——
+        // setBackgroundImageCornerRadius: 只重生成图片（填充），不挪 layer 的
+        // 边框/圆角；layer 边框还留在旧圆角上。直接把 layer 的圆角也改成新值
+        // （边框跟过去），并把图片内容裁到新圆角，旧圆角的描边就没地方露了。
+        // 不要 borderWidth = 0：若 layer 边框是输入框唯一的边框，清掉它会让
+        // 输入框整个没边框、变“裸白块”。
+        UIView *bgView = nil;
+        @try { bgView = [self valueForKey:@"_backgroundView"]; } @catch (__unused NSException *e) {}
+        if (bgView) {
+            bgView.layer.cornerRadius = r;
+            bgView.layer.masksToBounds = YES;
+            bgView.backgroundColor = [UIColor clearColor];
+        }
+        // v52 的递归同步保留（内阴影若在子树里，它就是对的）。
         ReuseSyncInputInnerShadow(self, r);
     } @catch (__unused NSException *e) {}
 }
