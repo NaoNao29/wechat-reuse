@@ -263,7 +263,6 @@ static BOOL ReuseSmoothCursorEnabled(void);
 static void ReuseSetupSmoothCursorFromToolView(id toolView);
 static UITextView *ReuseFindChatInputTextView(void);
 static void ReuseSmoothCursorSetup(UITextView *tv);
-static void ReuseSmoothCursorTeardown(UITextView *tv);
 // v44：通用装光标——任何能打字的 UITextView / UITextField 都能装；
 // 注册表用来在开关关闭时一次性拆掉所有窗口的光标。
 static void ReuseSmoothCursorSetupForInputView(UIView *view);
@@ -2319,14 +2318,6 @@ static void ReuseSmoothCursorSetup(UITextView *tv) {
     ReuseSmoothCursorSetupForInputView(tv);
 }
 
-static void ReuseSmoothCursorTeardown(UITextView *tv) {
-    if (!tv) return;
-    ReuseSmoothCursorManager *mgr = objc_getAssociatedObject(tv, &kReuseSmoothCursorManagerKey);
-    if (!mgr) return;
-    [mgr stop];
-    objc_setAssociatedObject(tv, &kReuseSmoothCursorManagerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [gReuseSmoothCursorInputs removeObject:tv];
-}
 
 // 开关关闭时一次性拆掉所有窗口的光标（聊天、朋友圈、搜索、评论……都在内）。
 static void ReuseSmoothCursorTeardownAll(void) {
