@@ -145,6 +145,10 @@
 //      数据已经排好了，新加的项拿不到正确的 frame。改到数据层加：
 //      MMMenuItemData.initWithItemRows（v18 隐藏过滤同一路），过滤已跑完、
 //      布局还没算，微信按含小丑的数据算位置，按钮就在正确的格子里。
+// v68：v67 按钮出来了但改的是上面那条文本消息——数据层认 wrap 靠高亮 cell，
+//      上面那条文本高亮还留在那，就会先被认到。改回 operationMenuItems：
+//      self 就是被长按的图片 cell，wrap 一定对；再 hook filteredMenuItems
+//      把被白名单滤掉的小丑捞回来；数据层那路删掉，不再认错消息。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -219,6 +223,12 @@
 @interface ImageMessageViewModel : NSObject
 - (id)maskedThumbImage;
 - (id)messageWrap;
+@end
+
+// 消息 cell 的基类（头文件 BaseMessageCellView.h）：
+// filteredMenuItems 是生成菜单时过滤项的地方，白名单/黑名单在里面跑。
+@interface BaseMessageCellView : UIView
+- (id)filteredMenuItems:(id)items;
 @end
 
 // 文本消息的 view model（头文件 TextMessageViewModel.h）：
@@ -432,7 +442,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v67";
+static NSString * const kReusePluginVersion = @"v68";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -2132,7 +2142,58 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
 // v66：operationMenuItems 那路删掉——它加的项会被微信过滤，还会跟 updateWithData
 // 的兜底叠加出两个位置错乱的按钮（左上角一个点不到的，第二行一个文字错乱的）。
 // 只留 updateWithData 渲染时追加这一路，跟文字小丑完全一样。
+// v67：改到数据层加（initWithItemRows），updateWithData 那路删掉。
+// v68：数据层那路拿到的 wrap 是错的——ReuseHighlightedMessageCell 只认
+// 「第一个高亮 cell」，上面那条文本消息高亮还留在那，就会先被认到，
+// 小丑改到的就是上面那条文本。改回 operationMenuItems：self 就是被长按
+// 的那条图片 cell，viewModel.messageWrap 一定是对的；再 hook
+// filteredMenuItems 把被白名单滤掉的小丑捞回来。
 %hook ImageMessageCellView
+- (id)operationMenuItems {
+    id origItems = %orig;
+    @try {
+        if (!ReuseClownImageEnabled()) return origItems;
+        NSMutableArray *arr = nil;
+        if ([origItems isKindOfClass:[NSMutableArray class]]) arr = origItems;
+        else if ([origItems isKindOfClass:[NSArray class]]) arr = [origItems mutableCopy];
+        if (!arr) arr = [NSMutableArray array];
+        BOOL hasClown = NO;
+        for (id it in arr) {
+            NSString *t = nil;
+            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([t isEqualToString:@"小丑"]) hasClown = YES;
+        }
+        if (hasClown) return arr;
+        NSSet *hidden = ReuseHiddenMenuTitles();
+        if ([hidden containsObject:@"小丑"]) return arr;
+        // self 就是被长按的那条图片 cell，wrap 一定是对的（不走高亮/菜单位置猜）。
+        CMessageWrap *wrap = nil;
+        @try {
+            id vm = nil;
+            if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
+            if (vm && [vm respondsToSelector:@selector(messageWrap)]) wrap = [vm messageWrap];
+        } @catch (__unused NSException *e) {}
+        if (!wrap) wrap = ReuseWrapFromObject(self);
+        if (!wrap) return arr;
+        id refItem = arr.count ? arr[0] : nil;
+        MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
+        UIImage *clownIcon = ReuseClownMenuIcon(refItem);
+        if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
+        CMessageWrap *targetWrap = wrap;
+        [clownItem setActionBlock:^(id item) {
+            ReuseHideMenu();
+            UIImage *tpl = ReuseClownImageTemplateForWrap(targetWrap);
+            ReuseShowClownImagePicker(targetWrap, tpl);
+        }];
+        [clownItem setTarget:self];
+        clownItem.action = @selector(onClownImageMenuItem:);
+        [arr addObject:clownItem];
+        return arr;
+    } @catch (NSException *e) {
+        return origItems;
+    }
+}
+
 // 兜底回调：菜单点按走 target/action 分发时调用，弹系统相册。
 - (void)onClownImageMenuItem:(id)sender {
     CMessageWrap *wrap = nil;
@@ -2174,6 +2235,43 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
         }
     } @catch (NSException *e) {}
     return %orig;
+}
+%end
+
+// v68：把被白名单滤掉的图片小丑捞回来——operationMenuItems 加的小丑，
+// 生成菜单时会被 BaseMessageCellView 的过滤（filteredMenuItems / 白名单）
+// 拿掉。这里在过滤完之后检查：输入里有「小丑」但输出里没了，就补回去。
+// 只对图片 cell 动手，文字菜单原样不动。
+%hook BaseMessageCellView
+- (id)filteredMenuItems:(id)items {
+    id result = %orig(items);
+    @try {
+        if (![self isKindOfClass:%c(ImageMessageCellView)]) return result;
+        if (!ReuseClownImageEnabled()) return result;
+        BOOL inputHasClown = NO;
+        id clownItem = nil;
+        for (id it in (NSArray *)items) {
+            NSString *t = nil;
+            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([t isEqualToString:@"小丑"]) { inputHasClown = YES; clownItem = it; break; }
+        }
+        if (!inputHasClown || !clownItem) return result;
+        BOOL outputHasClown = NO;
+        for (id it in (NSArray *)result) {
+            NSString *t = nil;
+            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([t isEqualToString:@"小丑"]) { outputHasClown = YES; break; }
+        }
+        if (outputHasClown) return result;
+        NSMutableArray *arr = nil;
+        if ([result isKindOfClass:[NSMutableArray class]]) arr = result;
+        else if ([result isKindOfClass:[NSArray class]]) arr = [result mutableCopy];
+        if (!arr) arr = [NSMutableArray array];
+        [arr addObject:clownItem];
+        return arr;
+    } @catch (__unused NSException *e) {
+        return result;
+    }
 }
 %end
 
@@ -3551,88 +3649,9 @@ static UITextView *ReuseFindChatInputTextView(void) {
             }
         }
     } @catch (__unused NSException *e) {}
-    // v67：小丑改图片——在数据出生时就把「小丑」加进去（v18 隐藏过滤同一路）。
-    // updateWithData 渲染时追加那路位置是错的（左上角一个点不到的按钮）：
-    // 渲染时数据已经排好了，新加的项拿不到正确的 frame。数据层加才对——
-    // 过滤（白名单）已经跑完了，布局还没算，微信按含小丑的数据算尺寸和位置，
-    // 按钮自然就在正确的格子里。只对图片长按菜单动手。
-    @try {
-        if (ReuseClownImageEnabled() && [useRows isKindOfClass:[NSArray class]]) {
-            NSSet *hidden2 = ReuseHiddenMenuTitles();
-            if (![hidden2 containsObject:@"小丑"]) {
-                BOOL isLongPressMenu = NO;
-                BOOL hasClown = NO;
-                id firstItem = nil;
-                for (NSArray *row in (NSArray *)useRows) {
-                    if (![row isKindOfClass:[NSArray class]]) continue;
-                    if (row.count && !firstItem) firstItem = row[0];
-                    for (id it in row) {
-                        NSString *t = nil;
-                        @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-                        if ([t isEqualToString:@"复制"] || [t isEqualToString:@"转发"]) isLongPressMenu = YES;
-                        if ([t isEqualToString:@"小丑"]) hasClown = YES;
-                    }
-                }
-                if (isLongPressMenu && !hasClown && firstItem) {
-                    CMessageWrap *imgWrap = nil;
-                    id imgViewModel = nil;
-                    @try {
-                        UITableViewCell *hlCell = ReuseHighlightedMessageCell();
-                        id cellView = nil;
-                        if (hlCell) { @try { cellView = [hlCell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {} }
-                        if (cellView && [cellView respondsToSelector:@selector(viewModel)]) {
-                            id vm = [cellView viewModel];
-                            if (vm && [vm respondsToSelector:@selector(messageWrap)]) {
-                                imgWrap = [vm messageWrap];
-                                imgViewModel = vm;
-                            }
-                        }
-                    } @catch (__unused NSException *e) {}
-                    if (!imgWrap) imgWrap = ReuseCurrentLongPressedWrap();
-                    BOOL isImage = NO;
-                    if (imgWrap) {
-                        unsigned int mt = 0;
-                        @try { if ([imgWrap respondsToSelector:@selector(m_uiMessageType)]) mt = [imgWrap m_uiMessageType]; } @catch (__unused NSException *e) {}
-                        if (!mt) { @try { mt = [[imgWrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {} }
-                        isImage = (mt == 3);
-                        if (!isImage && imgViewModel) {
-                            NSString *vmCls = NSStringFromClass([imgViewModel class]);
-                            if ([vmCls isEqualToString:@"ImageMessageViewModel"]) isImage = YES;
-                        }
-                    }
-                    if (isImage && imgWrap) {
-                        MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
-                        if (!clownItem) {
-                            clownItem = [[[firstItem class] alloc] init];
-                            @try { [clownItem setValue:@"小丑" forKey:@"title"]; } @catch (__unused NSException *e) {}
-                        }
-                        UIImage *clownIcon = ReuseClownMenuIcon(firstItem);
-                        if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
-                        CMessageWrap *targetWrap = imgWrap;
-                        [clownItem setActionBlock:^(id item) {
-                            ReuseHideMenu();
-                            UIImage *tpl = ReuseClownImageTemplateForWrap(targetWrap);
-                            ReuseShowClownImagePicker(targetWrap, tpl);
-                        }];
-                        // 按 maxCountPerLine 重新排成紧凑行（跟隐藏过滤同一路）。
-                        NSMutableArray *flat = [NSMutableArray array];
-                        for (NSArray *row in (NSArray *)useRows) {
-                            if (![row isKindOfClass:[NSArray class]]) continue;
-                            [flat addObjectsFromArray:row];
-                        }
-                        [flat addObject:clownItem];
-                        long long perLine = maxCountPerLine > 0 ? maxCountPerLine : 5;
-                        NSMutableArray *newRows = [NSMutableArray array];
-                        for (NSUInteger i = 0; i < flat.count; i += (NSUInteger)perLine) {
-                            NSRange range = NSMakeRange(i, MIN((NSUInteger)perLine, flat.count - i));
-                            [newRows addObject:[flat subarrayWithRange:range]];
-                        }
-                        useRows = newRows;
-                    }
-                }
-            }
-        }
-    } @catch (__unused NSException *e) {}
+    // v68：图片小丑不在数据层加了——高亮 cell 认到的经常是上面那条文本消息，
+    // 不是被长按的图片，改到的就是上面那条。改回 operationMenuItems（self
+    // 就是被长按的图片 cell，wrap 一定对）+ filteredMenuItems 捞回被过滤的项。
     return %orig(useRows, screenWidth, maxCountPerLine, menuStyle, customHeaderView, minWidth, menuItemInnerGap, menuItemWidth);
 }
 %end
