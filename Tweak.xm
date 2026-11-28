@@ -43,14 +43,14 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v44：两件事。① 光标适配所有打字窗口——不止聊天输入框，
-//      朋友圈、评论、搜索、备注这些能打字的地方都是 UITextView /
-//      UITextField，管理器泛化到两种（都遵守 UITextInput），
-//      再 hook 它们的 didMoveToWindow + becomeFirstResponder，
-//      能编辑的、开关开着就装上；开关关闭时注册表一次性全拆掉。
-//      ② 美化设置页——顶部加蓝圆徽标 + 名字 + 版本的小卡片头，
-//      7 行按功能分成 4 组（功能 / 小丑弹窗 / 输入体验 / 菜单），
-//      每行配一个蓝色 SF Symbol 图标，底部一行小提示。
+// v45：五件事。① 光标再丝滑——轮询提到 60fps，位置动画换成弹簧。
+//      ② 设置页入口改名「神秘入口」，右侧显示插件版本号 v45。
+//      ③ 二级页头部改成账号本人——标题是微信昵称，图标是账号头像
+//      （MMHeadImageView 画圆角头像；拿不到就回退到蓝圆徽标）。
+//      ④ 整个设置页磨砂透明——跟小丑弹窗一样的超薄磨砂，
+//      表格背后一层磨砂，单元格半透明。
+//      ⑤ 长按菜单磨砂透明 + 圆角可调——面板底色清掉、背后贴超薄磨砂，
+//      圆角用设置页「菜单」组里的滑杆调（0～24，默认 12）。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -253,12 +253,39 @@
 + (id)normalCellForSel:(SEL)sel target:(id)target title:(id)title rightValue:(id)rightValue accessoryType:(long long)accessoryType;
 @end
 
+// v45：当前账号（昵称 + 头像）——MMContext.currentContext -> serviceCenter
+// -> getService:CContactMgr -> getSelfContact，昵称/微信号/头像链接都在
+// CBaseContact 上；头像用微信自己的 MMHeadImageView 画（圆角头像）。
+@interface MMContext : NSObject
++ (id)currentContext;
++ (id)currentUserName;
+- (id)serviceCenter;
+@end
+@interface MMServiceCenter : NSObject
+- (id)getService:(Class)serviceClass;
+@end
+@interface CContactMgr : NSObject
+- (id)getSelfContact;
+@end
+@interface CBaseContact : NSObject
+- (id)m_nsUsrName;
+- (id)m_nsNickName;
+- (id)m_nsHeadImgUrl;
+@end
+@interface MMHeadImageView : UIView
+- (id)initWithUsrName:(id)usrName headImgUrl:(id)headImgUrl bAutoUpdate:(BOOL)autoUpdate bRoundCorner:(BOOL)roundCorner;
+@end
+
+// 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
+static NSString * const kReusePluginVersion = @"v45";
+
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
 static BOOL ReusePlusLongPressEnabled(void);
 static BOOL ReusePlusSwipeClearEnabled(void);
 static BOOL ReuseClownEnabled(void);
 static CGFloat ReuseClownPopupOpacity(void);
+static CGFloat ReuseMenuCornerRadius(void);
 static BOOL ReuseSmoothCursorEnabled(void);
 static void ReuseSetupSmoothCursorFromToolView(id toolView);
 static UITextView *ReuseFindChatInputTextView(void);
@@ -268,6 +295,7 @@ static void ReuseSmoothCursorSetup(UITextView *tv);
 static void ReuseSmoothCursorSetupForInputView(UIView *view);
 static void ReuseSmoothCursorTeardownAll(void);
 static char kReuseSmoothCursorManagerKey;
+static char kReuseMenuGlassKey;
 static NSSet *ReuseHiddenMenuTitles(void);
 static NSString *ReuseHiddenMenuSummary(void);
 static BOOL ReuseViewHasLabelText(UIView *view, NSString *text);
@@ -1347,13 +1375,15 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     }];
 }
 
-// 轮询：每 0.05 秒读一次当前光标位置，变了就平滑滑过去。
-// 只在正在编辑时跑，退出编辑就停，不耗电。
+// 轮询：每帧读一次当前光标位置，变了就平滑滑过去。
+// v45：再丝滑一点——轮询从 0.05 秒（20fps）提到 1/60 秒（60fps），
+// 位置动画从 0.15 秒 ease-out 换成弹簧（阻尼 0.82），
+// 光标跟着手指/打字节奏走，不再一格一格跳。
 - (void)startPolling {
     [self stopPolling];
     if (!self.inputView.isFirstResponder) return;
     __weak typeof(self) weakSelf = self;
-    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0) repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf) [strongSelf checkCaretPosition];
     }];
@@ -1374,7 +1404,8 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     // 位置没变就不动，免得反复起动画。
     if (CGRectEqualToRect(target, self.caretView.frame)) return;
     [input bringSubviewToFront:self.caretView];
-    [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+    // v45：弹簧动画——阻尼 0.82，滑过去带一点自然的回稳，比 ease-out 更顺。
+    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         self.caretView.frame = target;
     } completion:nil];
 }
@@ -1391,7 +1422,8 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [input bringSubviewToFront:self.caretView];
     CGRect target = CGRectMake(r.origin.x, r.origin.y, 2.0, r.size.height);
     if (animated) {
-        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        // v45：弹簧动画，比 ease-out 更顺。
+        [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
             self.caretView.frame = target;
         } completion:nil];
     } else {
@@ -1770,6 +1802,50 @@ static NSString *ReuseHiddenMenuSummary(void) {
 // 第 1 行：消息复用开关（标准 UISwitch，直接写 NSUserDefaults）。
 // 第 2 行：隐藏菜单按钮，点一下弹输入框（UIAlertController + UITextField），
 // 输入要隐藏的按钮名字，多个用中文逗号，分隔，点保存写入。
+// v45：取当前登录账号的自己——昵称、微信号、头像链接。
+// 路径：MMContext.currentContext -> serviceCenter -> getService:CContactMgr
+// -> getSelfContact；都包在 @try 里，拿不到就返回 nil，外面用默认值兜底。
+static id ReuseSelfContact(void) {
+    @try {
+        id context = [%c(MMContext) currentContext];
+        if (!context) return nil;
+        id center = [context serviceCenter];
+        if (!center) return nil;
+        id mgr = [center getService:%c(CContactMgr)];
+        if (!mgr) return nil;
+        return [mgr getSelfContact];
+    } @catch (__unused NSException *e) {
+        return nil;
+    }
+}
+
+// 当前账号昵称（拿不到就返回 nil，调用方用「消息复用」兜底）。
+static NSString *ReuseSelfNickName(void) {
+    @try {
+        id contact = ReuseSelfContact();
+        NSString *nick = nil;
+        if (contact && [contact respondsToSelector:@selector(m_nsNickName)]) nick = [contact m_nsNickName];
+        if (nick.length) return nick;
+        // 昵称没取到就用微信号，再没有就返回 nil。
+        NSString *usr = nil;
+        if (contact && [contact respondsToSelector:@selector(m_nsUsrName)]) usr = [contact m_nsUsrName];
+        if (usr.length) return usr;
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+// 当前账号的微信号 + 头像链接（头像 view 用）。
+static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
+    if (usrNameOut) *usrNameOut = nil;
+    if (headImgUrlOut) *headImgUrlOut = nil;
+    @try {
+        id contact = ReuseSelfContact();
+        if (!contact) return;
+        if (usrNameOut && [contact respondsToSelector:@selector(m_nsUsrName)]) *usrNameOut = [contact m_nsUsrName];
+        if (headImgUrlOut && [contact respondsToSelector:@selector(m_nsHeadImgUrl)]) *headImgUrlOut = [contact m_nsHeadImgUrl];
+    } @catch (__unused NSException *e) {}
+}
+
 @interface ReuseSettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
 @end
@@ -1778,33 +1854,62 @@ static NSString *ReuseHiddenMenuSummary(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"消息复用";
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    // v45：整页磨砂透明——跟小丑弹窗一样的超薄磨砂。
+    // 表格背后放一层磨砂，表格本身变透明，单元格用半透明底色，
+    // 磨砂从卡片里透出来。
+    UIVisualEffectView *bgGlass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    bgGlass.frame = self.view.bounds;
+    bgGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:bgGlass];
+    self.view.backgroundColor = [UIColor clearColor];
     UITableView *tv = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tv.backgroundColor = [UIColor clearColor];
     tv.dataSource = self;
     tv.delegate = self;
-    // v44：顶部小卡片头——蓝色圆徽标 + 名字 + 版本，底部一行小提示。
+    // v45：头部改成账号本人——标题是微信昵称，图标是账号头像
+    // （微信自己的 MMHeadImageView 画圆角头像；拿不到就回退到蓝圆徽标）。
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 118)];
     header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    UIView *badge = [[UIView alloc] initWithFrame:CGRectMake(0, 16, 60, 60)];
-    badge.backgroundColor = [UIColor systemBlueColor];
-    badge.layer.cornerRadius = 30;
-    badge.center = CGPointMake(header.bounds.size.width / 2.0, 46);
-    badge.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    UIImageView *badgeIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]];
-    badgeIcon.tintColor = [UIColor whiteColor];
-    badgeIcon.frame = CGRectMake(15, 15, 30, 30);
-    badgeIcon.contentMode = UIViewContentModeScaleAspectFit;
-    [badge addSubview:badgeIcon];
-    [header addSubview:badge];
+    header.backgroundColor = [UIColor clearColor];
+    UIView *avatarView = nil;
+    NSString *usrName = nil, *headImgUrl = nil;
+    ReuseSelfHeadInfo(&usrName, &headImgUrl);
+    if (usrName.length && headImgUrl.length) {
+        @try {
+            Class headCls = %c(MMHeadImageView);
+            if (headCls) avatarView = [[headCls alloc] initWithUsrName:usrName headImgUrl:headImgUrl bAutoUpdate:YES bRoundCorner:YES];
+        } @catch (__unused NSException *e) { avatarView = nil; }
+    }
+    if (avatarView) {
+        avatarView.frame = CGRectMake(0, 16, 60, 60);
+        avatarView.center = CGPointMake(header.bounds.size.width / 2.0, 46);
+        avatarView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        avatarView.layer.cornerRadius = 30;
+        avatarView.layer.masksToBounds = YES;
+        [header addSubview:avatarView];
+    } else {
+        UIView *badge = [[UIView alloc] initWithFrame:CGRectMake(0, 16, 60, 60)];
+        badge.backgroundColor = [UIColor systemBlueColor];
+        badge.layer.cornerRadius = 30;
+        badge.center = CGPointMake(header.bounds.size.width / 2.0, 46);
+        badge.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        UIImageView *badgeIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]];
+        badgeIcon.tintColor = [UIColor whiteColor];
+        badgeIcon.frame = CGRectMake(15, 15, 30, 30);
+        badgeIcon.contentMode = UIViewContentModeScaleAspectFit;
+        [badge addSubview:badgeIcon];
+        [header addSubview:badge];
+    }
     UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 82, header.bounds.size.width, 22)];
-    nameLabel.text = @"消息复用";
+    NSString *nick = ReuseSelfNickName();
+    nameLabel.text = nick.length ? nick : @"消息复用";
     nameLabel.font = [UIFont boldSystemFontOfSize:19];
     nameLabel.textAlignment = NSTextAlignmentCenter;
     nameLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [header addSubview:nameLabel];
     UILabel *verLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 104, header.bounds.size.width, 14)];
-    verLabel.text = @"微信聊天增强 · v44";
+    verLabel.text = [NSString stringWithFormat:@"微信聊天增强 · %@", kReusePluginVersion];
     verLabel.font = [UIFont systemFontOfSize:12];
     verLabel.textColor = [UIColor secondaryLabelColor];
     verLabel.textAlignment = NSTextAlignmentCenter;
@@ -1836,12 +1941,13 @@ static NSString *ReuseHiddenMenuSummary(void) {
 // （0、1、2、3、5），这样 onReuseSettingSwitchFlipped 不用改。
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     if (s == 0) return 4;
+    if (s == 3) return 2;
     return 1;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    // v44：每行配一个 SF Symbol 图标（蓝色），看着像系统设置页。
-    // 隐藏按钮现在是第 3 组第 0 行。
-    if (ip.section == 3) {
+    // v45：菜单组现在 2 行——(3,0) 隐藏按钮，(3,1) 菜单圆角滑杆。
+    // 每行配一个 SF Symbol 图标（蓝色），看着像系统设置页。
+    if (ip.section == 3 && ip.row == 0) {
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"hideRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"hideRow"];
         c.textLabel.text = @"隐藏菜单按钮";
@@ -1849,6 +1955,25 @@ static NSString *ReuseHiddenMenuSummary(void) {
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         c.imageView.image = [UIImage systemImageNamed:@"eye.slash"];
         c.imageView.tintColor = [UIColor systemBlueColor];
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 3) {  // row 1：菜单圆角滑杆，0（方角）～24（很圆），默认 12。
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"menuRadiusRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"menuRadiusRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat r = ReuseMenuCornerRadius();
+        c.textLabel.text = [NSString stringWithFormat:@"菜单圆角 · %d", (int)r];
+        c.imageView.image = [UIImage systemImageNamed:@"rectangle.roundedtop"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0;
+        slider.maximumValue = 24;
+        slider.value = r;
+        slider.tag = 6;
+        [slider addTarget:self action:@selector(onMenuCornerRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
     // v39：小丑弹窗透明度滑杆，现在是第 1 组第 0 行。
@@ -1869,6 +1994,7 @@ static NSString *ReuseHiddenMenuSummary(void) {
         slider.tag = 4;
         [slider addTarget:self action:@selector(onClownOpacitySliderChanged:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
     // 开关行：第 0 组 4 行（tag 0～3），第 2 组 1 行（光标，tag 5）。
@@ -1902,11 +2028,12 @@ static NSString *ReuseHiddenMenuSummary(void) {
     }
     [sw addTarget:self action:@selector(onReuseSettingSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
     c.accessoryView = sw;
+    c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
     return c;
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.section != 3) return;
+    if (ip.section != 3 || ip.row != 0) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"隐藏菜单按钮" message:@"输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseHiddenMenuTitles"] ?: @"";
@@ -1958,6 +2085,18 @@ static NSString *ReuseHiddenMenuSummary(void) {
     NSIndexPath *ip = [NSIndexPath indexPathForRow:0 inSection:1];
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
     cell.textLabel.text = [NSString stringWithFormat:@"小丑弹窗透明度 · %d%%", (int)(op * 100)];
+}
+// v45：菜单圆角滑杆——拖动实时存，标题里的数值跟着变，
+// 下次长按消息弹菜单就用新圆角。
+- (void)onMenuCornerRadiusSliderChanged:(UISlider *)slider {
+    CGFloat r = slider.value;
+    if (r < 0) r = 0;
+    if (r > 24) r = 24;
+    [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseMenuCornerRadius"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:1 inSection:3];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"菜单圆角 · %d", (int)r];
 }
 @end
 
@@ -2023,9 +2162,8 @@ static void ReusePushSettingsPage(UIViewController *fromVC) {
         }
         ReuseHookLog([NSString stringWithFormat:@"settings: sections=%lu found=%d removed=%d", (unsigned long)sections.count, found, removed]);
         if (!found || removed) {
-            // 只有一行「消息复用」，点进去是二级页（开关 + 隐藏菜单按钮都在里面）。
-            NSString *state = ReuseSwitchEnabled() ? @"已开启" : @"已关闭";
-            id cellMgr = [%c(WCTableViewNormalCellManager) normalCellForSel:@selector(onReuseSettingsEdit:) target:self title:@"消息复用" rightValue:state accessoryType:1];
+            // v45：入口改名「神秘入口」，右侧不再是「已开启/已关闭」，改成插件版本号。
+            id cellMgr = [%c(WCTableViewNormalCellManager) normalCellForSel:@selector(onReuseSettingsEdit:) target:self title:@"神秘入口" rightValue:kReusePluginVersion accessoryType:1];
             id sec = [%c(WCTableViewSectionManager) sectionWithHeader:@"插件设置"];
             [sec addCell:cellMgr];
             // v12：放顶部（insertSection:At:0），没有这个方法才回退到追加到底部。
@@ -2065,7 +2203,7 @@ static void ReusePushSettingsPage(UIViewController *fromVC) {
     BOOL isMine = NO;
     @try {
         UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-        isMine = cell && ReuseViewHasLabelText(cell, @"消息复用");
+        isMine = cell && ReuseViewHasLabelText(cell, @"神秘入口");
     } @catch (__unused NSException *e) {}
     %orig;
     if (isMine) {
@@ -2279,6 +2417,16 @@ static CGFloat ReuseClownPopupOpacity(void) {
     return f;
 }
 
+// v45：长按菜单圆角（0～24，默认 12），设置页「菜单」组里滑杆调。
+static CGFloat ReuseMenuCornerRadius(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseMenuCornerRadius"];
+    if (!v) return 12;
+    CGFloat r = [v floatValue];
+    if (r < 0) r = 0;
+    if (r > 24) r = 24;
+    return r;
+}
+
 // v35：平滑光标开关，默认开（没存过就当开，跟其他开关同一路）。
 static BOOL ReuseSmoothCursorEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseSmoothCursorEnabled"];
@@ -2406,10 +2554,45 @@ static UITextView *ReuseFindChatInputTextView(void) {
 }
 %end
 
+// v45：长按菜单磨砂透明 + 圆角可调。
+// 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层超薄磨砂
+// （跟小丑弹窗同款），圆角按设置页的滑杆来；磨砂只建一次，之后只改
+// 尺寸和圆角。箭头不裁——contentView 本身不开 masksToBounds，只裁磨砂层。
+static void ReuseStyleMenuContentView(UIView *contentView) {
+    if (!contentView) return;
+    @try {
+        CGFloat r = ReuseMenuCornerRadius();
+        contentView.layer.cornerRadius = r;
+        contentView.backgroundColor = [UIColor clearColor];
+        if ([contentView respondsToSelector:@selector(setCustomBackgroundColor:)]) {
+            [contentView setCustomBackgroundColor:[UIColor clearColor]];
+        }
+        UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kReuseMenuGlassKey);
+        if (!glass) {
+            glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+            glass.userInteractionEnabled = NO;
+            objc_setAssociatedObject(contentView, &kReuseMenuGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [contentView insertSubview:glass atIndex:0];
+        }
+        glass.frame = contentView.bounds;
+        glass.layer.cornerRadius = r;
+        glass.layer.masksToBounds = YES;
+        // 菜单项容器本身也要透明，不然会把磨砂盖住。
+        UIView *container = nil;
+        if ([contentView respondsToSelector:@selector(menuItemContainerView)]) container = [contentView menuItemContainerView];
+        if (container) container.backgroundColor = [UIColor clearColor];
+    } @catch (__unused NSException *e) {}
+}
+
 %hook MMMenuContentView
 - (id)initWithFrame:(CGRect)frame {
     ReuseHookLog(@"MMMenuContentView initWithFrame");
     return %orig;
+}
+- (void)layoutSubviews {
+    %orig;
+    // v45：每次排版都把磨砂和圆角贴回最新尺寸（菜单尺寸随内容变）。
+    ReuseStyleMenuContentView(self);
 }
 - (void)setMenuData:(id)data {
     ReuseHookLog([NSString stringWithFormat:@"setMenuData: %@", NSStringFromClass([data class])]);
@@ -2572,6 +2755,8 @@ static UITextView *ReuseFindChatInputTextView(void) {
         ReuseHookLog([NSString stringWithFormat:@"updateWithData EXCEPTION: %@", e]);
     }
     %orig;
+    // v45：菜单搭好后立刻贴磨砂和圆角（排版时 layoutSubviews 还会再贴一次）。
+    ReuseStyleMenuContentView(self);
 }
 %end
 
