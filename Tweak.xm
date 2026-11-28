@@ -43,14 +43,13 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v45：五件事。① 光标再丝滑——轮询提到 60fps，位置动画换成弹簧。
-//      ② 设置页入口改名「神秘入口」，右侧显示插件版本号 v45。
-//      ③ 二级页头部改成账号本人——标题是微信昵称，图标是账号头像
-//      （MMHeadImageView 画圆角头像；拿不到就回退到蓝圆徽标）。
-//      ④ 整个设置页磨砂透明——跟小丑弹窗一样的超薄磨砂，
-//      表格背后一层磨砂，单元格半透明。
-//      ⑤ 长按菜单磨砂透明 + 圆角可调——面板底色清掉、背后贴超薄磨砂，
-//      圆角用设置页「菜单」组里的滑杆调（0～24，默认 12）。
+// v46：修 v45 的三处回退。① 光标：弹簧撤回——0.28 秒弹簧打字时跟不上，
+//      按键一快光标就拖在后面顿；改回 v44 的 0.15 秒 ease-out（60fps 轮询留着）。
+//      ② 长按菜单：磨砂只在第一次出现，之后变透明——磨砂被微信清掉后没贴回，
+//      现在每次都检查、不在内容视图里就重新贴回去并沉到底；浅色模式太白、
+//      白字按钮看不清——磨砂改深色（UIBlurEffectStyleDark），两边都清楚。
+//      ③ 设置页：磨砂打开一瞬间有、之后变白——表格底色被系统刷回白色盖住了，
+//      改成表格自己的 backgroundView，底色在 viewDidAppear 再确认一次。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -1406,8 +1405,10 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     // 位置没变就不动，免得反复起动画。
     if (CGRectEqualToRect(target, self.caretView.frame)) return;
     [input bringSubviewToFront:self.caretView];
-    // v45：弹簧动画——阻尼 0.82，滑过去带一点自然的回稳，比 ease-out 更顺。
-    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+    // v46：弹簧撤回——v45 的弹簧（0.28 秒）打字时跟不上，按键一快光标就
+    // 拖在后面、一下一下顿。改回 v44 的 0.15 秒 ease-out，短平快，
+    // 打字节奏一到光标就到；60fps 轮询留着，响应更快。
+    [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self.caretView.frame = target;
     } completion:nil];
 }
@@ -1424,8 +1425,8 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [input bringSubviewToFront:self.caretView];
     CGRect target = CGRectMake(r.origin.x, r.origin.y, 2.0, r.size.height);
     if (animated) {
-        // v45：弹簧动画，比 ease-out 更顺。
-        [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        // v46：跟上面一样，弹簧撤回，改回 v44 的 0.22 秒 ease-out。
+        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
             self.caretView.frame = target;
         } completion:nil];
     } else {
@@ -1856,17 +1857,16 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"消息复用";
-    // v45：整页磨砂透明——跟小丑弹窗一样的超薄磨砂。
-    // 表格背后放一层磨砂，表格本身变透明，单元格用半透明底色，
-    // 磨砂从卡片里透出来。
-    UIVisualEffectView *bgGlass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
-    bgGlass.frame = self.view.bounds;
-    bgGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:bgGlass];
+    // v46：整页磨砂透明——跟小丑弹窗一样的超薄磨砂。
+    // v45 是把磨砂贴在表格背后（self.view 的子视图），打开一瞬间有、
+    // 之后表格底色被系统刷回白色就盖住了。改成表格自己的 backgroundView，
+    // 磨砂长在表格里，不会被底色盖；底色在 viewDidAppear 再确认一次。
     self.view.backgroundColor = [UIColor clearColor];
     UITableView *tv = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     tv.backgroundColor = [UIColor clearColor];
+    UIVisualEffectView *bgGlass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    tv.backgroundView = bgGlass;
     tv.dataSource = self;
     tv.delegate = self;
     // v45：头部改成账号本人——标题是微信昵称，图标是账号头像
@@ -1927,6 +1927,11 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
     tv.tableFooterView = footer;
     [self.view addSubview:tv];
     self.tableView = tv;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    // v46：底色再确认一次——表格有时会在显示后把底色刷回白色，盖住磨砂。
+    self.tableView.backgroundColor = [UIColor clearColor];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
@@ -2556,10 +2561,14 @@ static UITextView *ReuseFindChatInputTextView(void) {
 }
 %end
 
-// v45：长按菜单磨砂透明 + 圆角可调。
-// 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层超薄磨砂
-// （跟小丑弹窗同款），圆角按设置页的滑杆来；磨砂只建一次，之后只改
-// 尺寸和圆角。箭头不裁——contentView 本身不开 masksToBounds，只裁磨砂层。
+// v46：长按菜单磨砂透明 + 圆角可调。
+// 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层磨砂，
+// 圆角按设置页的滑杆来；磨砂只建一次，之后只改尺寸和圆角。
+// 箭头不裁——contentView 本身不开 masksToBounds，只裁磨砂层。
+// 磨砂用深色（UIBlurEffectStyleDark）：菜单按钮是白字白图标，
+// 浅色磨砂在浅色模式下太白、按钮看不清，深色磨砂两边都清楚。
+// 磨砂被微信清掉过一次（第一次有、之后变透明）：每次都检查，
+// 不在内容视图里就重新贴回去，并沉到底。
 static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     if (!contentView) return;
     @try {
@@ -2571,11 +2580,12 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         }
         UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kReuseMenuGlassKey);
         if (!glass) {
-            glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+            glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
             glass.userInteractionEnabled = NO;
             objc_setAssociatedObject(contentView, &kReuseMenuGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [contentView insertSubview:glass atIndex:0];
         }
+        if (glass.superview != contentView) [contentView insertSubview:glass atIndex:0];
+        else [contentView sendSubviewToBack:glass];
         glass.frame = contentView.bounds;
         glass.layer.cornerRadius = r;
         glass.layer.masksToBounds = YES;
