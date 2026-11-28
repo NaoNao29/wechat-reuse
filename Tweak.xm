@@ -43,14 +43,15 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v49：两件事。① 设置页背景改成输入法键盘那种奶白磨砂质感——
-//      v48 的渐变+光晕颜色还是太实，改淡一点（粉彩渐变+淡淡的光晕），
-//      再盖一层奶白（浅色 0.42、深色 0.18），把颜色压淡、压匀，
-//      就是输入法键盘那个隔着毛玻璃看的味。
-//      ② 菜单高度还是多一截——v48 只把小三角透明度清零还不够，
-//      磨砂和黑层盖了整个内容视图（含小三角那截），面板看着就高；
-//      现在磨砂和黑层只盖面板区，到小三角的边为止（小三角在底部，
-//      面板到它顶部；在顶部，面板从它底部开始），恢复到原版高度。
+// v50：两件事。① 菜单面板自适应高度——v49 抠小三角那招没管用，
+//      原因找着了：长按上面的消息，菜单在消息下面、多的那截在上面；
+//      长按下面的消息，菜单在消息上面、多的那截在下面。
+//      多的那截总在小三角那头，说明面板高度是按固定值算的，
+//      没跟着按钮走。改成按按钮算：取所有可见按钮的外接矩形，
+//      上下左右各留一点边就是面板，有多少按钮就多高；
+//      按钮还没排好位时回退到抠小三角的算法。
+//      ② 设置页背景里的蓝、紫、粉三团光晕移除——只留渐变 + 奶白，
+//      干净的输入法磨砂。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -210,6 +211,7 @@
 - (void)setCustomBackgroundColor:(id)color;
 - (id)menuItemContainerView;
 - (id)arrowImageView;
+- (id)menuItemViews;
 @end
 
 @interface MMMenuItemView : UIView
@@ -280,7 +282,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v49";
+static NSString * const kReusePluginVersion = @"v50";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -1867,7 +1869,6 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
 @interface ReuseSettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) CAGradientLayer *reuseBgGradient;
-@property (nonatomic, strong) NSMutableArray<CAGradientLayer *> *reuseBgGlows;
 @property (nonatomic, strong) UIView *reuseBgMilk;
 @end
 
@@ -1893,35 +1894,10 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
             (id)[UIColor colorWithRed:0.97 green:0.83 blue:0.90 alpha:1].CGColor,
         ];
     }
-    NSArray<UIColor *> *glowColors = isDark
-        ? @[[UIColor colorWithRed:0.30 green:0.55 blue:1.0 alpha:0.40],
-            [UIColor colorWithRed:0.65 green:0.40 blue:1.0 alpha:0.35],
-            [UIColor colorWithRed:1.0 green:0.45 blue:0.70 alpha:0.30]]
-        : @[[UIColor colorWithRed:0.50 green:0.75 blue:1.0 alpha:0.35],
-            [UIColor colorWithRed:0.75 green:0.60 blue:1.0 alpha:0.30],
-            [UIColor colorWithRed:1.0 green:0.65 blue:0.80 alpha:0.28]];
-    for (NSUInteger i = 0; i < vc.reuseBgGlows.count && i < glowColors.count; i++) {
-        CAGradientLayer *g = vc.reuseBgGlows[i];
-        UIColor *c = glowColors[i];
-        g.colors = @[(id)[c CGColor], (id)[[UIColor clearColor] CGColor]];
-    }
+    // v50：光晕移除了，颜色也不用换了。
     // 奶白层：浅色盖得多一点（0.42），深色盖得少一点（0.18），
     // 颜色压淡、压匀，就是输入法键盘那个磨砂质感。
     if (vc.reuseBgMilk) vc.reuseBgMilk.alpha = isDark ? 0.18 : 0.42;
-}
-// 一团光晕：圆形径向渐变，中间是颜色、边缘透明，放在背景上飘着。
-static UIView *ReuseMakeGlow(CGRect frame) {
-    UIView *v = [[UIView alloc] initWithFrame:frame];
-    v.userInteractionEnabled = NO;
-    CAGradientLayer *g = [CAGradientLayer layer];
-    g.frame = v.bounds;
-    g.type = kCAGradientLayerRadial;
-    g.startPoint = CGPointMake(0.5, 0.5);
-    g.endPoint = CGPointMake(1, 0.5);
-    g.colors = @[(id)[[UIColor whiteColor] CGColor], (id)[[UIColor clearColor] CGColor]];
-    [v.layer addSublayer:g];
-    v.layer.masksToBounds = YES;
-    return v;
 }
 
 @implementation ReuseSettingsViewController
@@ -1943,19 +1919,8 @@ static UIView *ReuseMakeGlow(CGRect frame) {
     grad.endPoint = CGPointMake(1, 1);
     [bgView.layer addSublayer:grad];
     self.reuseBgGradient = grad;
-    self.reuseBgGlows = [NSMutableArray array];
-    NSArray<NSValue *> *glowFrames = @[
-        [NSValue valueWithCGRect:CGRectMake(-60, 30, 260, 260)],
-        [NSValue valueWithCGRect:CGRectMake(tv.bounds.size.width - 200, 210, 280, 280)],
-        [NSValue valueWithCGRect:CGRectMake(-40, tv.bounds.size.height - 320, 240, 240)],
-    ];
-    for (NSValue *fv in glowFrames) {
-        UIView *glow = ReuseMakeGlow([fv CGRectValue]);
-        [bgView addSubview:glow];
-        CAGradientLayer *gl = (CAGradientLayer *)glow.layer.sublayers.firstObject;
-        if (gl) [self.reuseBgGlows addObject:gl];
-    }
-    // 奶白层：盖在渐变和光晕上，把颜色压淡、压匀，输入法键盘那个磨砂味就有了。
+    // v50：蓝、紫、粉三团光晕移除了——只留渐变 + 奶白，干净的输入法磨砂。
+    // 奶白层：盖在渐变上，把颜色压淡、压匀，输入法键盘那个磨砂味就有了。
     UIView *milk = [[UIView alloc] initWithFrame:bgView.bounds];
     milk.backgroundColor = [UIColor whiteColor];
     milk.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -2957,12 +2922,12 @@ static UITextView *ReuseFindChatInputTextView(void) {
 }
 %end
 
-// v49：长按菜单磨砂透明 + 圆角可调 + 背景深浅可调 + 去小三角。
+// v50：长按菜单磨砂透明 + 圆角可调 + 背景深浅可调 + 去小三角。
 // 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层深色磨砂，
 // 再盖一层用户选的颜色（深浅按模式分开调），圆角按设置页的滑杆来；
 // 磨砂和黑层只建一次，之后只改尺寸、圆角和透明度。
 // 小三角（arrowImageView）只清透明度、不改 hidden，还占着位置。
-// 磨砂和黑层只盖面板区——小三角那截抠掉，不然面板比原版高出一截。
+// 面板自适应高度——按按钮的外接矩形算，有多少按钮就多高；
 // contentView 本身不开 masksToBounds，只裁磨砂和黑层。
 // 磨砂/黑层被微信清掉过就重新贴回。
 static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
@@ -2980,20 +2945,35 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
             UIView *arrow = [contentView arrowImageView];
             if (arrow) arrow.alpha = 0;
         }
-        // 面板区域：只盖菜单项那块，把小三角那截抠掉。
-        // v48 的教训——磨砂和黑层盖了整个内容视图（含小三角那截），
-        // 面板看着就比原版高出一截。面板到小三角的边为止：
-        // 小三角在底部，面板到它顶部；小三角在顶部，面板从它底部开始。
+        // 面板区域：自适应高度——按按钮多少算，不用固定高度。
+        // 取所有可见按钮的外接矩形，上下左右各留一点边，就是面板；
+        // 有多少按钮就多高，不多一截、不少一截。
+        // 小三角那截本来就不在按钮框里，自然被抠掉。
+        // 按钮还没排好位（frame 还是空的）时回退到抠小三角的算法。
         CGRect panelRect = contentView.bounds;
-        UIView *arrowView = nil;
-        if ([contentView respondsToSelector:@selector(arrowImageView)]) arrowView = [contentView arrowImageView];
-        if (arrowView && !CGRectIsEmpty(arrowView.frame)) {
-            CGRect af = arrowView.frame;
-            if (af.origin.y + af.size.height >= contentView.bounds.size.height - 1) {
-                panelRect = CGRectMake(0, 0, contentView.bounds.size.width, af.origin.y);
-            } else if (af.origin.y <= 1) {
-                CGFloat top = af.origin.y + af.size.height;
-                panelRect = CGRectMake(0, top, contentView.bounds.size.width, contentView.bounds.size.height - top);
+        NSArray *itemViews = nil;
+        if ([contentView respondsToSelector:@selector(menuItemViews)]) itemViews = [contentView menuItemViews];
+        CGRect box = CGRectNull;
+        for (UIView *iv in itemViews) {
+            if (!iv || iv.hidden) continue;
+            CGRect f = [iv convertRect:iv.bounds toView:contentView];
+            if (CGRectIsEmpty(f)) continue;
+            box = CGRectIsNull(box) ? f : CGRectUnion(box, f);
+        }
+        if (!CGRectIsNull(box) && box.size.height > 0) {
+            panelRect = CGRectInset(box, -10, -12);
+            panelRect = CGRectIntersection(panelRect, contentView.bounds);
+        } else {
+            UIView *arrowView = nil;
+            if ([contentView respondsToSelector:@selector(arrowImageView)]) arrowView = [contentView arrowImageView];
+            if (arrowView && !CGRectIsEmpty(arrowView.frame)) {
+                CGRect af = arrowView.frame;
+                if (af.origin.y + af.size.height >= contentView.bounds.size.height - 1) {
+                    panelRect = CGRectMake(0, 0, contentView.bounds.size.width, af.origin.y);
+                } else if (af.origin.y <= 1) {
+                    CGFloat top = af.origin.y + af.size.height;
+                    panelRect = CGRectMake(0, top, contentView.bounds.size.width, contentView.bounds.size.height - top);
+                }
             }
         }
         UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kReuseMenuGlassKey);
