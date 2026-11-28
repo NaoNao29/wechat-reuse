@@ -112,6 +112,13 @@
 //      直接把裁好的图贴回去即可（只是赋值，不画图）；另外 layoutSubviews
 //      那处 hook 也去掉了（滚动时跑得太勤），只留 layoutContentView 和
 //      updateStatus。白角若还在，下一步单独探 m_imageMaskView。
+// v56：消息图片圆角整项删了——白角四版都没修好（v52 清底色、v53 强制重画、
+//      v54 重裁 + 中和、v55 修缓存），还把聊天页滑动拖卡了。按用户要求，
+//      图片圆角相关的代码全删：ImageMessageCellView 的 hook（layoutContentView /
+//      updateStatus）、三个 helper（中和、重裁、气泡裁剪）、ReuseImageCornerRadius、
+//      设置页里那行滑杆（聊天页面组只剩表情包圆角和输入框圆角两行）、
+//      ImageMessageViewModel / isSender / viewModel / updateStatus 的声明。
+//      表情包圆角和输入框圆角不动（它们不卡、没白角）；其他功能一律不动。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -195,11 +202,6 @@
 @interface BaseMessageViewModel : BaseChatViewModel
 + (id)createMessageViewModelWithMessageWrap:(id)wrap contact:(id)contact chatContact:(id)chatContact;
 - (id)contact;
-- (BOOL)isSender;
-@end
-// v54：图片重裁要取未遮罩的原缩略图（ImageMessageViewModel.h:17 thumbImage）。
-@interface ImageMessageViewModel : BaseMessageViewModel
-- (id)thumbImage;
 @end
 
 // 小丑编辑页（v37）：系统 UIAlertController 只支持单行 UITextField，
@@ -289,13 +291,7 @@
 - (void)onNeedReload;
 @end
 
-// v51：消息图片、表情包、输入框（头文件 ImageMessageCellView.h、
-// EmoticonMessageCellView.h、MMGrowTextView.h、MMInputTextViewInnerShadowView.h）
-@interface ImageMessageCellView : UIView
-- (void)layoutContentView;
-- (void)updateStatus;
-- (id)viewModel;
-@end
+// v51：表情包、输入框（头文件 EmoticonMessageCellView.h、
 @interface EmoticonMessageCellView : UIView
 - (void)layoutContentView;
 @end
@@ -388,7 +384,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v55";
+static NSString * const kReusePluginVersion = @"v56";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -408,9 +404,8 @@ static CGFloat ReuseCursorPollInterval(void);
 static CGFloat ReuseCursorAnimDuration(void);
 static CGFloat ReuseCursorWidth(void);
 static CGFloat ReuseCursorBlinkInterval(void);
-// v51：置顶折叠阈值、消息图片圆角、表情包圆角、输入框圆角。
+// v51：置顶折叠阈值、表情包圆角、输入框圆角。
 static long long ReuseFoldTopCount(void);
-static CGFloat ReuseImageCornerRadius(void);
 static CGFloat ReuseEmoticonCornerRadius(void);
 static CGFloat ReuseInputBoxCornerRadius(void);
 static void ReuseSetupSmoothCursorFromToolView(id toolView);
@@ -2218,7 +2213,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (s == 0) return 4;
     if (s == 2) return 5;
     if (s == 3) return 5;
-    if (s == 5) return 3;
+    if (s == 5) return 2;
     return 1;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -2320,26 +2315,9 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
-    // v51：聊天页面组——消息图片圆角、表情包圆角、输入框圆角，分开调。
-    if (ip.section == 5 && ip.row == 0) {  // 消息图片圆角，0（方角）～30（很圆），默认 8。
-        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"imageRadiusRow"];
-        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"imageRadiusRow"];
-        c.selectionStyle = UITableViewCellSelectionStyleNone;
-        CGFloat r = ReuseImageCornerRadius();
-        c.textLabel.text = [NSString stringWithFormat:@"消息图片圆角 · %d", (int)r];
-        c.imageView.image = [UIImage systemImageNamed:@"photo"];
-        c.imageView.tintColor = [UIColor systemBlueColor];
-        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
-        slider.minimumValue = 0;
-        slider.maximumValue = 30;
-        slider.value = r;
-        slider.tag = 14;
-        [slider addTarget:self action:@selector(onImageRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
-        c.accessoryView = slider;
-        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
-        return c;
-    }
-    if (ip.section == 5 && ip.row == 1) {  // 表情包圆角，0～30，默认 8。
+    // v51：聊天页面组——表情包圆角、输入框圆角，分开调。
+    // v56：消息图片圆角整项删了（白角修不好还拖慢滑动），这一组只剩两行。
+    if (ip.section == 5 && ip.row == 0) {  // 表情包圆角，0～30，默认 8。
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"emoticonRadiusRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"emoticonRadiusRow"];
         c.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -2357,7 +2335,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
-    if (ip.section == 5 && ip.row == 2) {  // 输入框圆角，0（方角）～30（很圆），默认 10。
+    if (ip.section == 5 && ip.row == 1) {  // 输入框圆角，0（方角）～30（很圆），默认 10。
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"inputBoxRadiusRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"inputBoxRadiusRow"];
         c.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -2594,18 +2572,6 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     } @catch (__unused NSException *e) {}
 }
 
-// v51：消息图片圆角——圆角是每次排版时现取的，拖完滑杆，进聊天页就有。
-- (void)onImageRadiusSliderChanged:(UISlider *)slider {
-    CGFloat r = slider.value;
-    if (r < 0) r = 0;
-    if (r > 30) r = 30;
-    [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseImageCornerRadius"];
-    [[NSUserDefaults standardUserDefaults] synchronize];
-    NSIndexPath *ip = [NSIndexPath indexPathForRow:0 inSection:5];
-    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
-    cell.textLabel.text = [NSString stringWithFormat:@"消息图片圆角 · %d", (int)r];
-}
-
 // v51：表情包圆角。
 - (void)onEmoticonRadiusSliderChanged:(UISlider *)slider {
     CGFloat r = slider.value;
@@ -2613,7 +2579,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (r > 30) r = 30;
     [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseEmoticonCornerRadius"];
     [[NSUserDefaults standardUserDefaults] synchronize];
-    NSIndexPath *ip = [NSIndexPath indexPathForRow:1 inSection:5];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:0 inSection:5];
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
     cell.textLabel.text = [NSString stringWithFormat:@"表情包圆角 · %d", (int)r];
 }
@@ -2625,7 +2591,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (r > 30) r = 30;
     [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseInputBoxCornerRadius"];
     [[NSUserDefaults standardUserDefaults] synchronize];
-    NSIndexPath *ip = [NSIndexPath indexPathForRow:2 inSection:5];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:1 inSection:5];
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
     cell.textLabel.text = [NSString stringWithFormat:@"输入框圆角 · %d", (int)r];
 }
@@ -3175,16 +3141,6 @@ static long long ReuseFoldTopCount(void) {
     return n;
 }
 
-// v51：消息图片圆角，默认 8，范围 0～30。
-static CGFloat ReuseImageCornerRadius(void) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseImageCornerRadius"];
-    if (!v) return 8;
-    CGFloat r = [v floatValue];
-    if (r < 0) r = 0;
-    if (r > 30) r = 30;
-    return r;
-}
-
 // v51：表情包圆角，默认 8，范围 0～30（大部分表情包是透明底 PNG，
 // 圆角只在方形表情包上看得出来，这是正常的）。
 static CGFloat ReuseEmoticonCornerRadius(void) {
@@ -3664,166 +3620,6 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
 %hook MainSessionMgr
 - (long long)minTopCountToFold {
     return ReuseFoldTopCount();
-}
-%end
-
-// v51：消息图片圆角——图片在 ImageMessageCellView 的 m_imageView 里
-// （YYAsyncImageView，UIImageView 子类，头文件里没有 getter，走 KVC）。
-// 注意：图片本身还被微信的气泡遮罩裁着，圆角调大可能被遮罩盖住，
-// 调小一定有效；先按这个来，遮罩那层不动（动它会改气泡形状）。
-// v54：把白角来源的中和抽成 helper，layoutContentView 和 updateStatus 两处
-// 都调它。v53 只在 layoutContentView 里做，微信自己的排版/状态刷新
-// （updateBgImageView: / updateStatus，发图完成时 updateStatus 会跑一次）
-// 会在它之后把白底视图恢复原状，所以白角没掉。
-// v55：layoutSubviews 那处去掉了——滚动时它跑得太勤，每次都扫一遍 KVC
-// 加可能整张重裁，是聊天页变卡的元凶；只留 layoutContentView（配 cell 时）
-// 和 updateStatus（发图状态变时）就够了。只在照片已显示时才藏/清，加载中、加载失败时不动，
-// 免得把占位图也藏了。
-static void ReuseNeutralizeImageCellWhiteViews(UIView *cell, CGFloat r) {
-    if (!cell) return;
-    UIView *imgView = nil;
-    @try { imgView = [cell valueForKey:@"m_imageView"]; } @catch (__unused NSException *e) {}
-    BOOL hasImage = NO;
-    if ([imgView isKindOfClass:[UIImageView class]]) hasImage = ((UIImageView *)imgView).image != nil;
-    if (!hasImage) return;
-    // 气泡背景图：白是图片内容，清底色没用，图片置空 + 藏掉。
-    UIView *bgView = nil;
-    @try { bgView = [cell valueForKey:@"m_bgImageView"]; } @catch (__unused NSException *e) {}
-    if (bgView) {
-        if ([bgView isKindOfClass:[UIImageView class]]) ((UIImageView *)bgView).image = nil;
-        bgView.hidden = YES;
-    }
-    // 气泡背后的磨砂。
-    UIView *blurView = nil;
-    @try { blurView = [cell valueForKey:@"bgBlurView"]; } @catch (__unused NSException *e) {}
-    if (blurView) blurView.hidden = YES;
-    // 其余垫底视图：白可能是图片内容（不只是底色）——加载占位图的图也置空；
-    // m_maskImageView 只清底色 + 裁圆，不要置空它的图（它若是 mask 来源，
-    // 置空会毁掉气泡形状；而 v53 清它底色后照片完好，证明清底色是安全的）。
-    for (NSString *key in @[@"m_maskImageView", @"m_imageLoadingBackgroundView", @"plainBgView"]) {
-        UIView *v = nil;
-        @try { v = [cell valueForKey:key]; } @catch (__unused NSException *e) {}
-        if (v) {
-            if ([v isKindOfClass:[UIImageView class]] && ![key isEqualToString:@"m_maskImageView"]) ((UIImageView *)v).image = nil;
-            v.backgroundColor = [UIColor clearColor];
-            v.layer.cornerRadius = r;
-            v.layer.masksToBounds = YES;
-        }
-    }
-    // m_imageMaskView 这次还是不要碰。
-}
-
-// v54：按滑杆半径把未遮罩的原缩略图重裁成气泡图（圆角 r + 小尾巴）。
-// 白角无论是烤在预裁图里还是背后视图透出来的，都会被这张新图盖掉：
-// 新图在 r 气泡范围内是不透明的照片内容，气泡外是透明，再叠加 layer 的
-// 圆角裁剪，可见区域内没有白能露出来。
-// 尾巴几何是近似值（高约 5pt、底边宽约 10pt），真机验收时重点看尾巴像不像原生。
-static UIImage *ReuseBubbleMaskedThumb(UIImage *thumb, CGFloat r, BOOL sender, CGSize size) {
-    if (!thumb || size.width <= 0 || size.height <= 0) return nil;
-    CGFloat W = size.width, H = size.height;
-    CGFloat th = 5.0;
-    CGFloat tw = 10.0;
-    CGFloat rectH = H - th;
-    if (rectH <= 0) return nil;
-    CGFloat rr = MIN(r, MIN(W, rectH) / 2.0);
-    if (rr < 0) rr = 0;
-    CGFloat tailLeft, tailRight;
-    if (sender) {
-        tailRight = MIN(W - 8, W - rr - 2);
-        tailLeft = tailRight - tw;
-    } else {
-        tailLeft = MAX(8, rr + 2);
-        tailRight = tailLeft + tw;
-    }
-    BOOL hasTail = (tailLeft >= rr && tailRight <= W - rr && tailRight > tailLeft);
-    CGFloat tipX = sender ? (tailRight - 1) : (tailLeft + 1);
-    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, W, rectH) cornerRadius:rr];
-    if (hasTail) {
-        UIBezierPath *tail = [UIBezierPath bezierPath];
-        [tail moveToPoint:CGPointMake(tailLeft, rectH)];
-        [tail addLineToPoint:CGPointMake(tailRight, rectH)];
-        [tail addLineToPoint:CGPointMake(tipX, H)];
-        [tail closePath];
-        [path appendPath:tail];
-    }
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
-    UIImage *out = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [path addClip];
-        [thumb drawInRect:CGRectMake(0, 0, W, H)];
-    }];
-    return out;
-}
-
-// v54：用 view model 的未遮罩缩略图（thumbImage）重裁照片。
-// 不要用 maskedThumbImage 当源头——它就是那张可能烤着白角的预裁图。
-// 只在原图/半径变了时才重裁（associated object 缓存），避免每次排版都重画；
-// 微信重设图片（下载完成）后也会触发重裁。
-// thumbImage 取不到时直接返回（不重裁、不改图），退回层 A 的行为，不会把图弄坏。
-static void ReuseRemaskImageCellPhoto(UIView *cell, CGFloat r) {
-    if (!cell) return;
-    UIView *imgView = nil;
-    @try { imgView = [cell valueForKey:@"m_imageView"]; } @catch (__unused NSException *e) {}
-    if (![imgView isKindOfClass:[UIImageView class]]) return;
-    id vm = nil;
-    if ([cell respondsToSelector:@selector(viewModel)]) vm = [(ImageMessageCellView *)cell viewModel];
-    UIImage *thumb = nil;
-    if (vm && [vm respondsToSelector:@selector(thumbImage)]) thumb = [(ImageMessageViewModel *)vm thumbImage];
-    if (![thumb isKindOfClass:[UIImage class]]) return;
-    BOOL sender = NO;
-    if (vm && [vm respondsToSelector:@selector(isSender)]) sender = [(BaseMessageViewModel *)vm isSender];
-    CGSize size = ((UIImageView *)imgView).bounds.size;
-    if (size.width <= 0 || size.height <= 0) size = thumb.size;
-    if (size.width <= 0 || size.height <= 0) return;
-    static char kReuseRemaskThumbKey, kReuseRemaskRadiusKey, kReuseRemaskImageKey;
-    UIImage *lastThumb = objc_getAssociatedObject(imgView, &kReuseRemaskThumbKey);
-    NSNumber *lastR = objc_getAssociatedObject(imgView, &kReuseRemaskRadiusKey);
-    UIImage *lastImg = objc_getAssociatedObject(imgView, &kReuseRemaskImageKey);
-    UIImage *cur = ((UIImageView *)imgView).image;
-    // v55：缓存修掉——原来要求当前图片必须等于裁好的图才跳过，cell 复用或微信
-    // 重设图片时当前图变回原图，条件一破就整张重裁；滚动时 cell 不断复用，
-    // 整张重裁不断跑，聊天页就卡了。改成原图和半径没变就不用重裁，
-    // 微信若把图片重置回了原图，直接把裁好的图贴回去即可（只是赋值，不画图）。
-    if (thumb == lastThumb && lastR && [lastR floatValue] == r && lastImg) {
-        if (cur != lastImg) ((UIImageView *)imgView).image = lastImg;
-        return;
-    }
-    UIImage *masked = ReuseBubbleMaskedThumb(thumb, r, sender, size);
-    if (!masked) return;
-    ((UIImageView *)imgView).image = masked;
-    objc_setAssociatedObject(imgView, &kReuseRemaskThumbKey, thumb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(imgView, &kReuseRemaskRadiusKey, @(r), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(imgView, &kReuseRemaskImageKey, masked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-%hook ImageMessageCellView
-- (void)layoutContentView {
-    %orig;
-    @try {
-        CGFloat r = ReuseImageCornerRadius();
-        UIView *imgView = [self valueForKey:@"m_imageView"];
-        if (imgView) {
-            // v52/v53 的清底色 + 圆角裁剪保留（无害）；v53 的强制重画也留着。
-            // 白角真正靠下面两个 helper 解决：中和（层 A）+ 重裁（层 B）。
-            imgView.backgroundColor = [UIColor clearColor];
-            imgView.layer.opaque = NO;
-            imgView.layer.cornerRadius = r;
-            imgView.layer.masksToBounds = YES;
-            [imgView setNeedsDisplay];
-            [imgView.layer setNeedsDisplay];
-        }
-        ReuseNeutralizeImageCellWhiteViews(self, r);
-        ReuseRemaskImageCellPhoto(self, r);
-    } @catch (__unused NSException *e) {}
-}
-- (void)updateStatus {
-    %orig;
-    @try {
-        // 发图完成时状态变迁的入口——专门针对“发出去的图”那一侧，
-        // 微信会在这里把白底视图恢复原状，所以要再中和 + 重裁一次。
-        CGFloat r = ReuseImageCornerRadius();
-        ReuseNeutralizeImageCellWhiteViews(self, r);
-        ReuseRemaskImageCellPhoto(self, r);
-    } @catch (__unused NSException *e) {}
 }
 %end
 
