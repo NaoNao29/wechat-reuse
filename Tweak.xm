@@ -105,6 +105,13 @@
 //      updateStatus 三处都调（跑得比微信晚，就盖不掉）；再用未遮罩的原缩略图
 //      thumbImage 按滑杆半径重裁一张气泡图（圆角 r + 小尾巴），白无论烤在图里
 //      还是背后透出来，都被新图盖掉。m_imageMaskView 还是不要碰。
+// v55：图片圆角依旧有白角，而且 v54 把聊天页滑动弄卡了。卡的原因：
+//      重裁的缓存要求当前图片必须等于裁好的图才跳过，cell 复用或微信重设图片
+//      时当前图变回原图，条件一破就整张重裁；滚动时 cell 不断复用，整张重裁
+//      不断跑，就卡了。改成原图和半径没变就不用重裁，微信若把图片重置回原图，
+//      直接把裁好的图贴回去即可（只是赋值，不画图）；另外 layoutSubviews
+//      那处 hook 也去掉了（滚动时跑得太勤），只留 layoutContentView 和
+//      updateStatus。白角若还在，下一步单独探 m_imageMaskView。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -286,7 +293,6 @@
 // EmoticonMessageCellView.h、MMGrowTextView.h、MMInputTextViewInnerShadowView.h）
 @interface ImageMessageCellView : UIView
 - (void)layoutContentView;
-- (void)layoutSubviews;
 - (void)updateStatus;
 - (id)viewModel;
 @end
@@ -382,7 +388,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v54";
+static NSString * const kReusePluginVersion = @"v55";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -3665,11 +3671,13 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
 // （YYAsyncImageView，UIImageView 子类，头文件里没有 getter，走 KVC）。
 // 注意：图片本身还被微信的气泡遮罩裁着，圆角调大可能被遮罩盖住，
 // 调小一定有效；先按这个来，遮罩那层不动（动它会改气泡形状）。
-// v54：把白角来源的中和抽成 helper，三处 hook（layoutContentView /
-// layoutSubviews / updateStatus）都调它。v53 只在 layoutContentView 里做，
-// 微信自己的排版/状态刷新（updateBgImageView: / updateStatus，
-// 发图完成时 updateStatus 会跑一次）会在它之后把白底视图恢复原状，
-// 所以白角没掉。只在照片已显示时才藏/清，加载中、加载失败时不动，
+// v54：把白角来源的中和抽成 helper，layoutContentView 和 updateStatus 两处
+// 都调它。v53 只在 layoutContentView 里做，微信自己的排版/状态刷新
+// （updateBgImageView: / updateStatus，发图完成时 updateStatus 会跑一次）
+// 会在它之后把白底视图恢复原状，所以白角没掉。
+// v55：layoutSubviews 那处去掉了——滚动时它跑得太勤，每次都扫一遍 KVC
+// 加可能整张重裁，是聊天页变卡的元凶；只留 layoutContentView（配 cell 时）
+// 和 updateStatus（发图状态变时）就够了。只在照片已显示时才藏/清，加载中、加载失败时不动，
 // 免得把占位图也藏了。
 static void ReuseNeutralizeImageCellWhiteViews(UIView *cell, CGFloat r) {
     if (!cell) return;
@@ -3771,7 +3779,14 @@ static void ReuseRemaskImageCellPhoto(UIView *cell, CGFloat r) {
     NSNumber *lastR = objc_getAssociatedObject(imgView, &kReuseRemaskRadiusKey);
     UIImage *lastImg = objc_getAssociatedObject(imgView, &kReuseRemaskImageKey);
     UIImage *cur = ((UIImageView *)imgView).image;
-    if (thumb == lastThumb && lastR && [lastR floatValue] == r && cur == lastImg) return;
+    // v55：缓存修掉——原来要求当前图片必须等于裁好的图才跳过，cell 复用或微信
+    // 重设图片时当前图变回原图，条件一破就整张重裁；滚动时 cell 不断复用，
+    // 整张重裁不断跑，聊天页就卡了。改成原图和半径没变就不用重裁，
+    // 微信若把图片重置回了原图，直接把裁好的图贴回去即可（只是赋值，不画图）。
+    if (thumb == lastThumb && lastR && [lastR floatValue] == r && lastImg) {
+        if (cur != lastImg) ((UIImageView *)imgView).image = lastImg;
+        return;
+    }
     UIImage *masked = ReuseBubbleMaskedThumb(thumb, r, sender, size);
     if (!masked) return;
     ((UIImageView *)imgView).image = masked;
@@ -3796,14 +3811,6 @@ static void ReuseRemaskImageCellPhoto(UIView *cell, CGFloat r) {
             [imgView setNeedsDisplay];
             [imgView.layer setNeedsDisplay];
         }
-        ReuseNeutralizeImageCellWhiteViews(self, r);
-        ReuseRemaskImageCellPhoto(self, r);
-    } @catch (__unused NSException *e) {}
-}
-- (void)layoutSubviews {
-    %orig;
-    @try {
-        CGFloat r = ReuseImageCornerRadius();
         ReuseNeutralizeImageCellWhiteViews(self, r);
         ReuseRemaskImageCellPhoto(self, r);
     } @catch (__unused NSException *e) {}
