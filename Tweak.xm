@@ -303,6 +303,9 @@
 @end
 @interface CContactMgr : NSObject
 - (id)getSelfContact;
+- (id)getContactByName:(id)name;
+- (id)getContactByNameFromCache:(id)name;
+- (id)getContactByNameFromDB:(id)name;
 @end
 @interface CBaseContact : NSObject
 - (id)m_nsUsrName;
