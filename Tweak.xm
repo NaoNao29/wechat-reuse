@@ -127,6 +127,8 @@
 //      新 helper ReuseClearDictationIconBackground 把图标自身底色、遮罩底色
 //      清掉、遮罩图清掉（图标本身在父类里，不受影响）；在图标自己的排版
 //      后清（updateMask 会重设遮罩），输入框排版时也再清一次。
+// v61：直接藏掉搜索框那圈黑框——MMUISearchBar 的假光标 _innerCursor，
+//      生成 / 动效 / 排版时都藏，不碰我们自己的平滑光标。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -313,6 +315,11 @@
 @interface MMGrowDictationIconView : UIView
 - (void)layoutSubviews;
 @end
+// v61：搜索栏——MMUISearchBar 自带的假光标 _innerCursor（那圈黑框）。
+@interface MMUISearchBar : UISearchBar
+- (id)genFakeCursor;
+- (void)animateFakeCursor;
+@end
 @interface MMInputTextViewInnerShadowView : UIView
 - (void)setInnerShadowCornerRadius:(double)arg1;
 @end
@@ -396,7 +403,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v57";
+static NSString * const kReusePluginVersion = @"v61";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -3749,6 +3756,35 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     @try {
         ReuseClearDictationIconBackground(self);
     } @catch (__unused NSException *e) {}
+}
+%end
+
+// v61：直接藏掉搜索框那圈黑框。黑框是微信搜索栏 MMUISearchBar 自带的
+//      假光标 _innerCursor（genFakeCursor 造出来的），它按占位文字那片
+//      区域画了个框。生成时、动效时、排版时都藏一次，不让它露出来；
+//      不碰 tintColor、不碰系统光标、不动我们自己的平滑光标，
+//      搜索框里只剩我们那条绿的，聊天输入框完全不受影响。
+static void ReuseHideSearchInnerCursor(UIView *bar) {
+    if (!bar) return;
+    @try {
+        UIView *inner = [bar valueForKey:@"_innerCursor"];
+        if (inner) inner.hidden = YES;
+    } @catch (__unused NSException *e) {}
+}
+
+%hook MMUISearchBar
+- (id)genFakeCursor {
+    id cursor = %orig;
+    if ([cursor isKindOfClass:[UIView class]]) ((UIView *)cursor).hidden = YES;
+    return cursor;
+}
+- (void)animateFakeCursor {
+    %orig;
+    ReuseHideSearchInnerCursor(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    ReuseHideSearchInnerCursor(self);
 }
 %end
 
