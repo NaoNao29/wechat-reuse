@@ -127,6 +127,9 @@
 //      新 helper ReuseClearDictationIconBackground 把图标自身底色、遮罩底色
 //      清掉、遮罩图清掉（图标本身在父类里，不受影响）；在图标自己的排版
 //      后清（updateMask 会重设遮罩），输入框排版时也再清一次。
+// v60：搜索框不装平滑光标——搜索页的输入框是 UISearchBar 里的 UITextField，
+//      平滑光标装上去会在框里多出一圈圆角描边（框住占位文字的细框），
+//      搜索框是单行、光标不用滑，直接跳过，走系统光标。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -396,7 +399,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v57";
+static NSString * const kReusePluginVersion = @"v60";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -3209,8 +3212,22 @@ static CGFloat ReuseInputBoxCornerRadius(void) {
 // 注册表（弱引用）记下所有装过光标的输入框，开关关闭时一次性全拆掉。
 static NSHashTable *gReuseSmoothCursorInputs = nil;
 
+// v60：搜索框不装平滑光标——搜索页的输入框是 UISearchBar 里的 UITextField，
+// 平滑光标装上去会在框里多出一圈圆角描边（截图里那个框住占位文字的细框），
+// 还把系统光标藏了只剩自己那条绿的。搜索框是单行、光标不用滑，
+// 直接跳过，让它走系统光标，原样显示。
+static BOOL ReuseIsInSearchBar(UIView *view) {
+    UIView *v = view;
+    while (v) {
+        if ([v isKindOfClass:[UISearchBar class]]) return YES;
+        v = v.superview;
+    }
+    return NO;
+}
+
 static void ReuseSmoothCursorSetupForInputView(UIView *view) {
     if (!view || !ReuseSmoothCursorEnabled()) return;
+    if (ReuseIsInSearchBar(view)) return;
     // 只给真正能打字的装：UITextView 要 editable，UITextField 要 enabled；
     // 只读展示用的文本框不装，免得白白挂管理器。
     if ([view isKindOfClass:[UITextView class]]) {
