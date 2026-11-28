@@ -43,18 +43,14 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v48：四件事。① 菜单底部回原位——v47 用 hidden 藏小三角，面板底部比
-//      原版高了一截；改成只把透明度清零，小三角还占着位置，面板就回去了。
-//      菜单背景颜色也能选了——设置页「菜单」组里点「菜单背景颜色」弹出
-//      12 种预设（黑、石墨、深蓝、深绿、深紫、酒红、白、浅灰、天蓝、
-//      薄荷、粉、橙），浅色 0% 也不够亮的话直接选白色/浅灰。
-//      ② 光标四个参数进设置页「输入体验」组：轮询间隔（0.02～0.2 秒）、
-//      滑动时长（0.05～0.5 秒）、光标宽度（1～4pt）、闪烁间隔
-//      （0.3～1.0 秒），拖了立刻存，下次打字就用新的。
-//      ③ 设置页背景彻底重做——磨砂不要了（它糊的是背后那页白色的微信
-//      设置页，糊完还是白，怎么修都白）；改成自己画的底色：柔和渐变
-//      + 三团彩色光晕，浅色粉彩、深色深空，跟着深浅模式换。
-//      ④ 菜单圆角范围 0～24 扩大到 0～40。
+// v49：两件事。① 设置页背景改成输入法键盘那种奶白磨砂质感——
+//      v48 的渐变+光晕颜色还是太实，改淡一点（粉彩渐变+淡淡的光晕），
+//      再盖一层奶白（浅色 0.42、深色 0.18），把颜色压淡、压匀，
+//      就是输入法键盘那个隔着毛玻璃看的味。
+//      ② 菜单高度还是多一截——v48 只把小三角透明度清零还不够，
+//      磨砂和黑层盖了整个内容视图（含小三角那截），面板看着就高；
+//      现在磨砂和黑层只盖面板区，到小三角的边为止（小三角在底部，
+//      面板到它顶部；在顶部，面板从它底部开始），恢复到原版高度。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -284,7 +280,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v48";
+static NSString * const kReusePluginVersion = @"v49";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -1872,41 +1868,46 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) CAGradientLayer *reuseBgGradient;
 @property (nonatomic, strong) NSMutableArray<CAGradientLayer *> *reuseBgGlows;
+@property (nonatomic, strong) UIView *reuseBgMilk;
 @end
 
-// v48：设置页背景彻底重做——不用磨砂了（磨砂一直在刷白，
-// 因为它糊的是背后那页白色的微信设置页，糊完还是白）。
-// 改成自己画的底色：底下一层柔和渐变，上面飘三团彩色光晕，
-// 单元格半透明，底色从卡片里透出来。浅色是粉彩、深色是深空，
-// 跟着系统深浅模式换。
+// v49：设置页背景改成输入法那种奶白磨砂质感。
+// 输入法键盘的底色是糊了一层奶白的粉彩——浅蓝、淡紫、浅粉混在一起，
+// 颜色很淡、很匀，像隔着毛玻璃看。做法：底下一层柔和粉彩渐变，
+// 上面飘三团淡淡的光晕，再盖一层奶白（浅色 0.42、深色 0.18），
+// 把颜色压淡、压匀，就是输入法那个味。单元格还是半透明，
+// 底色从卡片里透出来。
 static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (!vc.reuseBgGradient) return;
     BOOL isDark = (vc.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     if (isDark) {
         vc.reuseBgGradient.colors = @[
-            (id)[UIColor colorWithRed:0.07 green:0.10 blue:0.24 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.16 green:0.10 blue:0.30 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.26 green:0.10 blue:0.24 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.10 green:0.13 blue:0.28 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.18 green:0.13 blue:0.32 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.28 green:0.13 blue:0.26 alpha:1].CGColor,
         ];
     } else {
         vc.reuseBgGradient.colors = @[
-            (id)[UIColor colorWithRed:0.88 green:0.94 blue:1.0 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.95 green:0.91 blue:1.0 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:1.0 green:0.91 blue:0.95 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.78 green:0.88 blue:0.97 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.88 green:0.83 blue:0.97 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.97 green:0.83 blue:0.90 alpha:1].CGColor,
         ];
     }
     NSArray<UIColor *> *glowColors = isDark
-        ? @[[UIColor colorWithRed:0.25 green:0.5 blue:1.0 alpha:0.55],
-            [UIColor colorWithRed:0.6 green:0.35 blue:1.0 alpha:0.5],
-            [UIColor colorWithRed:1.0 green:0.4 blue:0.65 alpha:0.45]]
-        : @[[UIColor colorWithRed:0.45 green:0.7 blue:1.0 alpha:0.5],
-            [UIColor colorWithRed:0.7 green:0.55 blue:1.0 alpha:0.45],
-            [UIColor colorWithRed:1.0 green:0.6 blue:0.75 alpha:0.4]];
+        ? @[[UIColor colorWithRed:0.30 green:0.55 blue:1.0 alpha:0.40],
+            [UIColor colorWithRed:0.65 green:0.40 blue:1.0 alpha:0.35],
+            [UIColor colorWithRed:1.0 green:0.45 blue:0.70 alpha:0.30]]
+        : @[[UIColor colorWithRed:0.50 green:0.75 blue:1.0 alpha:0.35],
+            [UIColor colorWithRed:0.75 green:0.60 blue:1.0 alpha:0.30],
+            [UIColor colorWithRed:1.0 green:0.65 blue:0.80 alpha:0.28]];
     for (NSUInteger i = 0; i < vc.reuseBgGlows.count && i < glowColors.count; i++) {
         CAGradientLayer *g = vc.reuseBgGlows[i];
         UIColor *c = glowColors[i];
         g.colors = @[(id)[c CGColor], (id)[[UIColor clearColor] CGColor]];
     }
+    // 奶白层：浅色盖得多一点（0.42），深色盖得少一点（0.18），
+    // 颜色压淡、压匀，就是输入法键盘那个磨砂质感。
+    if (vc.reuseBgMilk) vc.reuseBgMilk.alpha = isDark ? 0.18 : 0.42;
 }
 // 一团光晕：圆形径向渐变，中间是颜色、边缘透明，放在背景上飘着。
 static UIView *ReuseMakeGlow(CGRect frame) {
@@ -1954,6 +1955,13 @@ static UIView *ReuseMakeGlow(CGRect frame) {
         CAGradientLayer *gl = (CAGradientLayer *)glow.layer.sublayers.firstObject;
         if (gl) [self.reuseBgGlows addObject:gl];
     }
+    // 奶白层：盖在渐变和光晕上，把颜色压淡、压匀，输入法键盘那个磨砂味就有了。
+    UIView *milk = [[UIView alloc] initWithFrame:bgView.bounds];
+    milk.backgroundColor = [UIColor whiteColor];
+    milk.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    milk.userInteractionEnabled = NO;
+    [bgView addSubview:milk];
+    self.reuseBgMilk = milk;
     tv.backgroundView = bgView;
     ReuseRefreshSettingsBackground(self);
     tv.dataSource = self;
@@ -2949,12 +2957,14 @@ static UITextView *ReuseFindChatInputTextView(void) {
 }
 %end
 
-// v47：长按菜单磨砂透明 + 圆角可调 + 背景深浅可调 + 去小三角。
+// v49：长按菜单磨砂透明 + 圆角可调 + 背景深浅可调 + 去小三角。
 // 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层深色磨砂，
-// 再盖一层黑色（深浅按模式分开调：浅色默认 0.5，深色默认 0.2），
-// 圆角按设置页的滑杆来；磨砂和黑层只建一次，之后只改尺寸、圆角和透明度。
-// 小三角（arrowImageView）直接藏掉。contentView 本身不开 masksToBounds，
-// 只裁磨砂和黑层。磨砂/黑层被微信清掉过就重新贴回。
+// 再盖一层用户选的颜色（深浅按模式分开调），圆角按设置页的滑杆来；
+// 磨砂和黑层只建一次，之后只改尺寸、圆角和透明度。
+// 小三角（arrowImageView）只清透明度、不改 hidden，还占着位置。
+// 磨砂和黑层只盖面板区——小三角那截抠掉，不然面板比原版高出一截。
+// contentView 本身不开 masksToBounds，只裁磨砂和黑层。
+// 磨砂/黑层被微信清掉过就重新贴回。
 static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     if (!contentView) return;
     @try {
@@ -2970,6 +2980,22 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
             UIView *arrow = [contentView arrowImageView];
             if (arrow) arrow.alpha = 0;
         }
+        // 面板区域：只盖菜单项那块，把小三角那截抠掉。
+        // v48 的教训——磨砂和黑层盖了整个内容视图（含小三角那截），
+        // 面板看着就比原版高出一截。面板到小三角的边为止：
+        // 小三角在底部，面板到它顶部；小三角在顶部，面板从它底部开始。
+        CGRect panelRect = contentView.bounds;
+        UIView *arrowView = nil;
+        if ([contentView respondsToSelector:@selector(arrowImageView)]) arrowView = [contentView arrowImageView];
+        if (arrowView && !CGRectIsEmpty(arrowView.frame)) {
+            CGRect af = arrowView.frame;
+            if (af.origin.y + af.size.height >= contentView.bounds.size.height - 1) {
+                panelRect = CGRectMake(0, 0, contentView.bounds.size.width, af.origin.y);
+            } else if (af.origin.y <= 1) {
+                CGFloat top = af.origin.y + af.size.height;
+                panelRect = CGRectMake(0, top, contentView.bounds.size.width, contentView.bounds.size.height - top);
+            }
+        }
         UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kReuseMenuGlassKey);
         if (!glass) {
             glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
@@ -2978,7 +3004,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         }
         if (glass.superview != contentView) [contentView insertSubview:glass atIndex:0];
         else [contentView sendSubviewToBack:glass];
-        glass.frame = contentView.bounds;
+        glass.frame = panelRect;
         glass.layer.cornerRadius = r;
         glass.layer.masksToBounds = YES;
         // 黑层：盖在磨砂上，调菜单背景深浅；颜色用户自己选，深浅按模式分开记。
@@ -2989,7 +3015,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
             objc_setAssociatedObject(contentView, &kReuseMenuTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (tint.superview != contentView) [contentView insertSubview:tint atIndex:1];
-        tint.frame = contentView.bounds;
+        tint.frame = panelRect;
         tint.layer.cornerRadius = r;
         tint.layer.masksToBounds = YES;
         BOOL isDark = (contentView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
