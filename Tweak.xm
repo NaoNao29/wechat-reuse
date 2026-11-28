@@ -43,12 +43,14 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v43：用户反馈——键盘开着时长按右下角「+」进设置页、返回后，
-//      输入框上方会多出一节空白（表格底部多出一节输入栏高度）。
-//      原因是键盘开着时推设置页，返回时键盘/输入栏的布局没算对。
-//      修法：推设置页前先收起键盘（输入栏回到键盘收起的状态再推），
-//      返回聊天页时再把键盘弹回来——布局是干净的，键盘状态也保住了。
-//      （viewDidAppear 只在长按+进过设置页时才动，其他时候原样放行。）
+// v44：两件事。① 光标适配所有打字窗口——不止聊天输入框，
+//      朋友圈、评论、搜索、备注这些能打字的地方都是 UITextView /
+//      UITextField，管理器泛化到两种（都遵守 UITextInput），
+//      再 hook 它们的 didMoveToWindow + becomeFirstResponder，
+//      能编辑的、开关开着就装上；开关关闭时注册表一次性全拆掉。
+//      ② 美化设置页——顶部加蓝圆徽标 + 名字 + 版本的小卡片头，
+//      7 行按功能分成 4 组（功能 / 小丑弹窗 / 输入体验 / 菜单），
+//      每行配一个蓝色 SF Symbol 图标，底部一行小提示。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -158,13 +160,16 @@
 // 系统光标是瞬间跳过去的，这里藏起系统光标，自己画一个细竖条当光标，
 // 光标位置变了就用 UIView 动画平滑滑过去，再让它像系统光标一样闪烁。
 // 挂在输入框（UITextView）上，输入框销毁时管理器跟着销毁，自动取消监听。
+// v44：泛化到所有打字窗口——inputView 可以是 UITextView 也可以是 UITextField，
+// 两个都是 UIView 且都遵守 UITextInput（有 selectedTextRange / caretRectForPosition:），
+// 所以光标逻辑不用改，只要类型放宽、通知两种都监听。
 @interface ReuseSmoothCursorManager : NSObject
-@property (nonatomic, weak) UITextView *textView;
+@property (nonatomic, weak) UIView<UITextInput> *inputView;
 @property (nonatomic, strong) UIView *caretView;
 @property (nonatomic, strong) UIColor *origTintColor;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, strong) NSTimer *blinkResumeTimer;
-- (instancetype)initWithTextView:(UITextView *)tv;
+- (instancetype)initWithInputView:(UIView<UITextInput> *)input;
 - (void)start;
 - (void)stop;
 @end
@@ -259,6 +264,10 @@ static void ReuseSetupSmoothCursorFromToolView(id toolView);
 static UITextView *ReuseFindChatInputTextView(void);
 static void ReuseSmoothCursorSetup(UITextView *tv);
 static void ReuseSmoothCursorTeardown(UITextView *tv);
+// v44：通用装光标——任何能打字的 UITextView / UITextField 都能装；
+// 注册表用来在开关关闭时一次性拆掉所有窗口的光标。
+static void ReuseSmoothCursorSetupForInputView(UIView *view);
+static void ReuseSmoothCursorTeardownAll(void);
 static char kReuseSmoothCursorManagerKey;
 static NSSet *ReuseHiddenMenuTitles(void);
 static NSString *ReuseHiddenMenuSummary(void);
@@ -1259,26 +1268,26 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 
 @implementation ReuseSmoothCursorManager
 
-- (instancetype)initWithTextView:(UITextView *)tv {
+- (instancetype)initWithInputView:(UIView<UITextInput> *)input {
     self = [super init];
     if (self) {
-        _textView = tv;
-        _origTintColor = tv.tintColor ?: [UIColor systemBlueColor];
+        _inputView = input;
+        _origTintColor = input.tintColor ?: [UIColor systemBlueColor];
         _caretView = [[UIView alloc] initWithFrame:CGRectZero];
         _caretView.backgroundColor = _origTintColor;
         _caretView.layer.cornerRadius = 1.0;
         _caretView.userInteractionEnabled = NO;
-        [tv addSubview:_caretView];
+        [input addSubview:_caretView];
     }
     return self;
 }
 
 - (void)start {
-    UITextView *tv = self.textView;
-    if (!tv) return;
+    UIView<UITextInput> *input = self.inputView;
+    if (!input) return;
     // 藏起系统光标（tintColor 透明），只留自己画的这条。
-    tv.tintColor = [UIColor clearColor];
-    self.caretView.hidden = !tv.isFirstResponder;
+    input.tintColor = [UIColor clearColor];
+    self.caretView.hidden = !input.isFirstResponder;
     [self moveCaretAnimated:NO];
     [self startBlinking];
     // v37：选区变化改走轮询——KVO 不触发，hook setSelectedTextRange: 也不触发
@@ -1286,11 +1295,16 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     // 不依赖任何通知、KVO 或 hook，只要光标动了就一定能抓到。
     // 只在正在编辑时轮询，省电；开始/结束编辑时启停。
     [self startPolling];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextViewTextDidBeginEditingNotification object:tv];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextViewTextDidEndEditingNotification object:tv];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextViewTextDidBeginEditingNotification object:input];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextViewTextDidEndEditingNotification object:input];
     // v38：打字时光标不闪烁——文本一变（打字/粘贴/删除）就停掉闪烁、保持常亮，
     // 停下 0.8 秒没再打字，才恢复闪烁。
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothTextDidChange:) name:UITextViewTextDidChangeNotification object:tv];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothTextDidChange:) name:UITextViewTextDidChangeNotification object:input];
+    // v44：UITextField 用另一套通知名（Begin/End/DidChange 各一套），都注册上，
+    // 只跟 object 是这个输入框的才会触发，跟它是 UITextView 还是 UITextField 无关。
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextFieldTextDidBeginEditingNotification object:input];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextFieldTextDidEndEditingNotification object:input];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothTextDidChange:) name:UITextFieldTextDidChangeNotification object:input];
 }
 
 - (void)stop {
@@ -1299,8 +1313,8 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [self.blinkResumeTimer invalidate];
     self.blinkResumeTimer = nil;
     [self stopBlinking];
-    UITextView *tv = self.textView;
-    if (tv) tv.tintColor = self.origTintColor;
+    UIView<UITextInput> *input = self.inputView;
+    if (input) input.tintColor = self.origTintColor;
     [self.caretView removeFromSuperview];
 }
 
@@ -1330,7 +1344,7 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     __weak typeof(self) weakSelf = self;
     self.blinkResumeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8 repeats:NO block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (strongSelf && strongSelf.textView.isFirstResponder) [strongSelf startBlinking];
+        if (strongSelf && strongSelf.inputView.isFirstResponder) [strongSelf startBlinking];
     }];
 }
 
@@ -1338,7 +1352,7 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 // 只在正在编辑时跑，退出编辑就停，不耗电。
 - (void)startPolling {
     [self stopPolling];
-    if (!self.textView.isFirstResponder) return;
+    if (!self.inputView.isFirstResponder) return;
     __weak typeof(self) weakSelf = self;
     self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -1352,15 +1366,15 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 }
 
 - (void)checkCaretPosition {
-    UITextView *tv = self.textView;
-    if (!tv || !tv.isFirstResponder || !tv.selectedTextRange) return;
+    UIView<UITextInput> *input = self.inputView;
+    if (!input || !input.isFirstResponder || !input.selectedTextRange) return;
     CGRect r = CGRectZero;
-    @try { r = [tv caretRectForPosition:tv.selectedTextRange.start]; } @catch (__unused NSException *e) {}
+    @try { r = [input caretRectForPosition:input.selectedTextRange.start]; } @catch (__unused NSException *e) {}
     if (CGRectIsEmpty(r) || r.size.height <= 0) return;
     CGRect target = CGRectMake(r.origin.x, r.origin.y, 2.0, r.size.height);
     // 位置没变就不动，免得反复起动画。
     if (CGRectEqualToRect(target, self.caretView.frame)) return;
-    [tv bringSubviewToFront:self.caretView];
+    [input bringSubviewToFront:self.caretView];
     [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self.caretView.frame = target;
     } completion:nil];
@@ -1368,14 +1382,14 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
 
 // 把自定义光标移到当前光标位置；animated=YES 时平滑滑动过去。
 - (void)moveCaretAnimated:(BOOL)animated {
-    UITextView *tv = self.textView;
-    if (!tv || !tv.selectedTextRange) return;
+    UIView<UITextInput> *input = self.inputView;
+    if (!input || !input.selectedTextRange) return;
     CGRect r = CGRectZero;
-    @try { r = [tv caretRectForPosition:tv.selectedTextRange.start]; } @catch (__unused NSException *e) {}
+    @try { r = [input caretRectForPosition:input.selectedTextRange.start]; } @catch (__unused NSException *e) {}
     if (CGRectIsEmpty(r) || r.size.height <= 0) return;
     // 光标条：2pt 宽，高度跟行高走；位置就是系统光标的位置。
     // 提到最前面，免得被输入框里的其他子视图盖住。
-    [tv bringSubviewToFront:self.caretView];
+    [input bringSubviewToFront:self.caretView];
     CGRect target = CGRectMake(r.origin.x, r.origin.y, 2.0, r.size.height);
     if (animated) {
         [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
@@ -1770,34 +1784,85 @@ static NSString *ReuseHiddenMenuSummary(void) {
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     tv.dataSource = self;
     tv.delegate = self;
+    // v44：顶部小卡片头——蓝色圆徽标 + 名字 + 版本，底部一行小提示。
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 118)];
+    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UIView *badge = [[UIView alloc] initWithFrame:CGRectMake(0, 16, 60, 60)];
+    badge.backgroundColor = [UIColor systemBlueColor];
+    badge.layer.cornerRadius = 30;
+    badge.center = CGPointMake(header.bounds.size.width / 2.0, 46);
+    badge.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    UIImageView *badgeIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]];
+    badgeIcon.tintColor = [UIColor whiteColor];
+    badgeIcon.frame = CGRectMake(15, 15, 30, 30);
+    badgeIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [badge addSubview:badgeIcon];
+    [header addSubview:badge];
+    UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 82, header.bounds.size.width, 22)];
+    nameLabel.text = @"消息复用";
+    nameLabel.font = [UIFont boldSystemFontOfSize:19];
+    nameLabel.textAlignment = NSTextAlignmentCenter;
+    nameLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [header addSubview:nameLabel];
+    UILabel *verLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 104, header.bounds.size.width, 14)];
+    verLabel.text = @"微信聊天增强 · v44";
+    verLabel.font = [UIFont systemFontOfSize:12];
+    verLabel.textColor = [UIColor secondaryLabelColor];
+    verLabel.textAlignment = NSTextAlignmentCenter;
+    verLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [header addSubview:verLabel];
+    tv.tableHeaderView = header;
+    UILabel *footer = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 30)];
+    footer.text = @"所有设置即改即生效，无需重启微信";
+    footer.font = [UIFont systemFontOfSize:12];
+    footer.textColor = [UIColor secondaryLabelColor];
+    footer.textAlignment = NSTextAlignmentCenter;
+    footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    tv.tableFooterView = footer;
     [self.view addSubview:tv];
     self.tableView = tv;
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
-// v21：二级页一共 5 行——4 个开关 + 1 行「隐藏菜单按钮」。
-// v35：再加 1 个开关「光标平滑滑动」，一共 6 行——5 个开关 + 1 行「隐藏菜单按钮」。
-// v39：小丑开关下面再加 1 行「小丑弹窗透明度」（滑杆），一共 7 行——
-// 5 个开关 + 1 行透明度滑杆 + 1 行「隐藏菜单按钮」。
-// 开关按行号认（tag = 行号），都收在这个二级页里，不另起入口。
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 7; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    switch (s) {
+        case 0: return @"功能";
+        case 1: return @"小丑弹窗";
+        case 2: return @"输入体验";
+        case 3: return @"菜单";
+        default: return nil;
+    }
+}
+// v44：7 行按功能分成 4 组——功能（4 个开关）、小丑弹窗（透明度滑杆）、
+// 输入体验（光标开关）、菜单（隐藏按钮）。开关的 tag 沿用原来的行号
+// （0、1、2、3、5），这样 onReuseSettingSwitchFlipped 不用改。
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    if (s == 0) return 4;
+    return 1;
+}
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    if (ip.row == 6) {
+    // v44：每行配一个 SF Symbol 图标（蓝色），看着像系统设置页。
+    // 隐藏按钮现在是第 3 组第 0 行。
+    if (ip.section == 3) {
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"hideRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"hideRow"];
         c.textLabel.text = @"隐藏菜单按钮";
         c.detailTextLabel.text = ReuseHiddenMenuSummary();
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        c.imageView.image = [UIImage systemImageNamed:@"eye.slash"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
         return c;
     }
-    // v39：小丑弹窗透明度滑杆，紧挨着小丑开关（第 4 行）。
+    // v39：小丑弹窗透明度滑杆，现在是第 1 组第 0 行。
     // 磨砂透明可调：滑杆 0.2（最透）～1.0（最不透），默认 0.7；
     // 拖动时实时存，标题里的百分比跟着变。
-    if (ip.row == 4) {
+    if (ip.section == 1) {
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"opacityRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"opacityRow"];
         c.selectionStyle = UITableViewCellSelectionStyleNone;
         CGFloat op = ReuseClownPopupOpacity();
         c.textLabel.text = [NSString stringWithFormat:@"小丑弹窗透明度 · %d%%", (int)(op * 100)];
+        c.imageView.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
         slider.minimumValue = 0.2;
         slider.maximumValue = 1.0;
@@ -1807,17 +1872,28 @@ static NSString *ReuseHiddenMenuSummary(void) {
         c.accessoryView = slider;
         return c;
     }
-    NSArray *titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息", @"光标平滑滑动"];
-    // 注意：titles 只含 5 个开关的标题，行号 4 是透明度滑杆、行号 6 是隐藏按钮，
-    // 所以开关的行号是 0、1、2、3、5，取标题时行号 5 要映射到 titles[4]。
-    NSInteger titleIdx = (ip.row == 5) ? 4 : ip.row;
+    // 开关行：第 0 组 4 行（tag 0～3），第 2 组 1 行（光标，tag 5）。
+    NSArray *titles = nil;
+    NSArray *icons = nil;
+    NSInteger tag = 0;
+    if (ip.section == 0) {
+        titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息"];
+        icons = @[@"arrow.up.arrow.down", @"plus.circle", @"delete.left", @"theatermasks"];
+        tag = ip.row;
+    } else {  // section 2
+        titles = @[@"光标平滑滑动"];
+        icons = @[@"text.cursor"];
+        tag = 5;
+    }
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"switchRow"];
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"switchRow"];
-    c.textLabel.text = titles[titleIdx];
+    c.textLabel.text = titles[ip.row];
+    c.imageView.image = [UIImage systemImageNamed:icons[ip.row]];
+    c.imageView.tintColor = [UIColor systemBlueColor];
     c.selectionStyle = UITableViewCellSelectionStyleNone;
     UISwitch *sw = [[UISwitch alloc] init];
-    sw.tag = ip.row;
-    switch (ip.row) {
+    sw.tag = tag;
+    switch (tag) {
         case 0: sw.on = ReuseSwitchEnabled(); break;
         case 1: sw.on = ReusePlusLongPressEnabled(); break;
         case 2: sw.on = ReusePlusSwipeClearEnabled(); break;
@@ -1831,7 +1907,7 @@ static NSString *ReuseHiddenMenuSummary(void) {
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    if (ip.row != 6) return;
+    if (ip.section != 3) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"隐藏菜单按钮" message:@"输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseHiddenMenuTitles"] ?: @"";
@@ -1861,11 +1937,14 @@ static NSString *ReuseHiddenMenuSummary(void) {
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
     [[NSUserDefaults standardUserDefaults] synchronize];
     // 平滑光标开关：切了立刻生效，不用等下次进聊天页。
+    // 关：一次性拆掉所有窗口的光标（聊天、朋友圈、搜索、评论……）；
+    // 开：聊天输入框立刻装上，其他窗口点进去打字时由通用 hook 装。
     if (sw.tag == 5) {
-        UITextView *tv = ReuseFindChatInputTextView();
-        if (tv) {
-            if (sw.isOn) ReuseSmoothCursorSetup(tv);
-            else ReuseSmoothCursorTeardown(tv);
+        if (sw.isOn) {
+            UITextView *tv = ReuseFindChatInputTextView();
+            if (tv) ReuseSmoothCursorSetup(tv);
+        } else {
+            ReuseSmoothCursorTeardownAll();
         }
     }
 }
@@ -1877,7 +1956,7 @@ static NSString *ReuseHiddenMenuSummary(void) {
     if (op > 1.0) op = 1.0;
     [[NSUserDefaults standardUserDefaults] setFloat:op forKey:@"WeChatReuseClownPopupOpacity"];
     [[NSUserDefaults standardUserDefaults] synchronize];
-    NSIndexPath *ip = [NSIndexPath indexPathForRow:4 inSection:0];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:0 inSection:1];
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
     cell.textLabel.text = [NSString stringWithFormat:@"小丑弹窗透明度 · %d%%", (int)(op * 100)];
 }
@@ -2122,6 +2201,44 @@ static char kReusePlusSwipeKey;
 }
 %end
 
+// v44：光标适配所有打字窗口——不止聊天输入框。
+// 任何 UITextView / UITextField 进窗口、或点进去开始打字时，
+// 只要是能编辑的、开关开着，就装上平滑光标（去重靠 associated object，
+// 同一个输入框反复进出窗口也不会重复装）。
+// 聊天输入框那条老路（MMInputToolView 的 didMoveToWindow）留着，
+// 两条路装的是同一个管理器，不会冲突。
+%hook UITextView
+- (void)didMoveToWindow {
+    %orig;
+    @try {
+        if (self.window) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+}
+- (BOOL)becomeFirstResponder {
+    BOOL r = %orig;
+    @try {
+        if (r) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+
+%hook UITextField
+- (void)didMoveToWindow {
+    %orig;
+    @try {
+        if (self.window) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+}
+- (BOOL)becomeFirstResponder {
+    BOOL r = %orig;
+    @try {
+        if (r) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+
 // ---------- 真功能：往 MMMenuContentView 里加「复用」（兜底） ----------
 // v3 诊断结论：长按菜单是 MMMenuWindow -> MMMenuContentView -> MMMenuItemView，
 // 内容由 MMMenuItemData.itemRows（行数组）驱动，updateWithData:animated: 是渲染入口。
@@ -2174,12 +2291,32 @@ static BOOL ReuseSmoothCursorEnabled(void) {
 // 给聊天输入框装平滑光标：管理器挂在输入框上（associated object），
 // 输入框销毁时管理器跟着销毁，自动取消监听、恢复系统光标。
 // （kReuseSmoothCursorManagerKey 的前置声明在文件顶部，%hook 里要用。）
-static void ReuseSmoothCursorSetup(UITextView *tv) {
-    if (!tv) return;
-    if (objc_getAssociatedObject(tv, &kReuseSmoothCursorManagerKey)) return;
-    ReuseSmoothCursorManager *mgr = [[ReuseSmoothCursorManager alloc] initWithTextView:tv];
-    objc_setAssociatedObject(tv, &kReuseSmoothCursorManagerKey, mgr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+// v44：泛化到所有打字窗口——不止聊天输入框，朋友圈、评论、搜索、
+// 备注这些能打字的地方都是 UITextView / UITextField，都走同一个通用入口。
+// 注册表（弱引用）记下所有装过光标的输入框，开关关闭时一次性全拆掉。
+static NSHashTable *gReuseSmoothCursorInputs = nil;
+
+static void ReuseSmoothCursorSetupForInputView(UIView *view) {
+    if (!view || !ReuseSmoothCursorEnabled()) return;
+    // 只给真正能打字的装：UITextView 要 editable，UITextField 要 enabled；
+    // 只读展示用的文本框不装，免得白白挂管理器。
+    if ([view isKindOfClass:[UITextView class]]) {
+        if (!((UITextView *)view).editable) return;
+    } else if ([view isKindOfClass:[UITextField class]]) {
+        if (!((UITextField *)view).enabled) return;
+    } else {
+        return;
+    }
+    if (objc_getAssociatedObject(view, &kReuseSmoothCursorManagerKey)) return;
+    ReuseSmoothCursorManager *mgr = [[ReuseSmoothCursorManager alloc] initWithInputView:(UIView<UITextInput> *)view];
+    objc_setAssociatedObject(view, &kReuseSmoothCursorManagerKey, mgr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!gReuseSmoothCursorInputs) gReuseSmoothCursorInputs = [NSHashTable weakObjectsHashTable];
+    [gReuseSmoothCursorInputs addObject:view];
     [mgr start];
+}
+
+static void ReuseSmoothCursorSetup(UITextView *tv) {
+    ReuseSmoothCursorSetupForInputView(tv);
 }
 
 static void ReuseSmoothCursorTeardown(UITextView *tv) {
@@ -2188,6 +2325,20 @@ static void ReuseSmoothCursorTeardown(UITextView *tv) {
     if (!mgr) return;
     [mgr stop];
     objc_setAssociatedObject(tv, &kReuseSmoothCursorManagerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [gReuseSmoothCursorInputs removeObject:tv];
+}
+
+// 开关关闭时一次性拆掉所有窗口的光标（聊天、朋友圈、搜索、评论……都在内）。
+static void ReuseSmoothCursorTeardownAll(void) {
+    if (!gReuseSmoothCursorInputs) return;
+    NSArray *all = [gReuseSmoothCursorInputs allObjects];
+    for (UIView *view in all) {
+        ReuseSmoothCursorManager *mgr = objc_getAssociatedObject(view, &kReuseSmoothCursorManagerKey);
+        if (!mgr) continue;
+        [mgr stop];
+        objc_setAssociatedObject(view, &kReuseSmoothCursorManagerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [gReuseSmoothCursorInputs removeAllObjects];
 }
 
 // 从输入栏（MMInputToolView）挖出里面真正的 UITextView（MMTextView），
