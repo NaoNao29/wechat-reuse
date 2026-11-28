@@ -127,23 +127,6 @@
 //      新 helper ReuseClearDictationIconBackground 把图标自身底色、遮罩底色
 //      清掉、遮罩图清掉（图标本身在父类里，不受影响）；在图标自己的排版
 //      后清（updateMask 会重设遮罩），输入框排版时也再清一次。
-// v58：聊天页顶部（导航栏）和底部（输入工具栏）做成图二那种渐变——
-//      颜色按图二顶部实测：浅色左上 #EDEDED → 右下 #FCFCFC（近白、很淡的
-//      冷灰渐变）；深色 #1A1A1C → #2A2A2E。顶部：进聊天页时把渐变图设成
-//      导航栏背景图（4:1，跟导航栏比例一致，拉伸不变形），离开时还原
-//      （导航栏是整个导航栈共用的）；底部：工具栏图层最底层插一层
-//      CAGradientLayer（子图层画在图层自身底色之上，不用动工具栏底色，
-//      开关关了拿掉渐变层就还原），键盘背景那层若有实色先存下再清掉。
-//      开关收在设置页聊天页面组，叫「聊天页顶部底部渐变」，默认开。
-// v59：v58 两个回归：① 底部渐变层把消息全盖住了（一片空白）；
-//      ② 导航栏渐变漏到主页。原因：① 渐变层没有裁剪，工具栏 bounds 一旦
-//      不对（刚建好还没排版完、键盘面板撑大时），图层就溢出盖住整个
-//      消息区；② viewWillAppear 可能连调两次（不经过 viewWillDisappear），
-//      第二次把渐变图当成“原图”存了，离开时就还原不回去。
-//      修法：① 只在 bounds 看着像工具栏时才贴（高 40～250、宽 ≥100），
-//      贴的时候把工具栏 clipsToBounds 打开、关的时候还回去；
-//      ② 只在还没存过原图时存，用 [NSNull null] 当“已存空图”的标记，
-//      另在 viewDidDisappear 再还原一次兜底。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -413,7 +396,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v59";
+static NSString * const kReusePluginVersion = @"v57";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -991,112 +974,6 @@ static void ReuseClearDictationIconBackground(UIView *icon) {
             maskImageView.backgroundColor = [UIColor clearColor];
         }
     } @catch (__unused NSException *e) {}
-}
-
-// v58：聊天页顶部/底部渐变——颜色取自图二（Muse 聊天页顶部）：
-// 浅色左上 #EDEDED → 右下 #FCFCFC（近白、很淡的冷灰渐变，左上略深、
-// 右下近白，上下也由深到浅）；深色 #1A1A1C → #2A2A2E（同款深色渐变）。
-// 开关 key：WeChatReuseChatGradientEnabled，默认开。
-static BOOL ReuseChatGradientEnabled(void) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseChatGradientEnabled"];
-    if (!v) return YES;
-    return [v boolValue];
-}
-static void ReuseChatGradientColors(BOOL dark, UIColor **c1, UIColor **c2) {
-    if (dark) {
-        if (c1) *c1 = [UIColor colorWithRed:0x1A/255.0 green:0x1A/255.0 blue:0x1C/255.0 alpha:1];
-        if (c2) *c2 = [UIColor colorWithRed:0x2A/255.0 green:0x2A/255.0 blue:0x2E/255.0 alpha:1];
-    } else {
-        if (c1) *c1 = [UIColor colorWithRed:0xED/255.0 green:0xED/255.0 blue:0xED/255.0 alpha:1];
-        if (c2) *c2 = [UIColor colorWithRed:0xFC/255.0 green:0xFC/255.0 blue:0xFC/255.0 alpha:1];
-    }
-}
-// v58：画一张渐变图（左上→右下），给导航栏当背景图。
-// 尺寸 4:1，跟导航栏比例一致，拉伸不变形。
-static UIImage *ReuseChatGradientImage(BOOL dark) {
-    CGSize size = CGSizeMake(100, 25);
-    UIColor *c1 = nil, *c2 = nil;
-    ReuseChatGradientColors(dark, &c1, &c2);
-    CAGradientLayer *g = [CAGradientLayer layer];
-    g.frame = CGRectMake(0, 0, size.width, size.height);
-    g.colors = @[(id)c1.CGColor, (id)c2.CGColor];
-    g.startPoint = CGPointMake(0, 0);
-    g.endPoint = CGPointMake(1, 1);
-    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (ctx) [g renderInContext:ctx];
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return img;
-}
-static char kReuseNavBarOrigBgKey;
-// v59：把导航栏背景图还回去（[NSNull null] 表示原图就是空）。
-static void ReuseRestoreNavBarBackground(UINavigationBar *bar) {
-    if (!bar) return;
-    id saved = objc_getAssociatedObject(bar, &kReuseNavBarOrigBgKey);
-    if (!saved) return;
-    UIImage *orig = (saved == (id)[NSNull null]) ? nil : (UIImage *)saved;
-    [bar setBackgroundImage:orig forBarMetrics:UIBarMetricsDefault];
-    objc_setAssociatedObject(bar, &kReuseNavBarOrigBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-static char kReuseChatToolbarGradientKey;
-static char kReuseToolbarKbBgOrigColorKey;
-static char kReuseToolbarClipsOrigKey;
-// v58：底部工具栏渐变——跟顶部导航栏同一套颜色，上下呼应。
-// 渐变层插到工具栏图层最底层（子图层画在图层自身底色之上，
-// 所以不用动工具栏自己的 backgroundColor，开关关了拿掉渐变层就还原）。
-// 键盘背景那层（m_keyboardBackgroundView）如果是实色子视图会盖住渐变，
-// 第一次先存下它的底色再清掉，开关关了再还回去。
-// v59：v58 把消息全盖住了——渐变层没有裁剪，工具栏 bounds 一旦不对
-// （刚建好还没排版完、键盘面板撑大时），图层就会溢出盖住整个消息区。
-// 修法：① 只在 bounds 看着像工具栏时才贴（高 40～250、宽 ≥100，
-// 否则不贴、把已贴的拿掉）；② 贴的时候把工具栏 clipsToBounds 打开，
-// 溢出也只留在工具栏里，关的时候还回去。
-static void ReuseApplyChatToolbarGradient(UIView *toolView) {
-    if (!toolView) return;
-    CAGradientLayer *g = objc_getAssociatedObject(toolView, &kReuseChatToolbarGradientKey);
-    BOOL boundsSane = (toolView.bounds.size.width >= 100 && toolView.bounds.size.height >= 40 && toolView.bounds.size.height <= 250);
-    if (!ReuseChatGradientEnabled() || !boundsSane) {
-        if (g) [g removeFromSuperlayer];
-        objc_setAssociatedObject(toolView, &kReuseChatToolbarGradientKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        NSNumber *origClips = objc_getAssociatedObject(toolView, &kReuseToolbarClipsOrigKey);
-        if (origClips) {
-            toolView.clipsToBounds = [origClips boolValue];
-            objc_setAssociatedObject(toolView, &kReuseToolbarClipsOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        UIColor *origKbBg = objc_getAssociatedObject(toolView, &kReuseToolbarKbBgOrigColorKey);
-        if (origKbBg) {
-            UIView *kbBg = nil;
-            @try { kbBg = [toolView valueForKey:@"m_keyboardBackgroundView"]; } @catch (__unused NSException *e) {}
-            if (kbBg) kbBg.backgroundColor = origKbBg;
-            objc_setAssociatedObject(toolView, &kReuseToolbarKbBgOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return;
-    }
-    if (!g) {
-        g = [CAGradientLayer layer];
-        g.startPoint = CGPointMake(0, 0);
-        g.endPoint = CGPointMake(1, 1);
-        [toolView.layer insertSublayer:g atIndex:0];
-        objc_setAssociatedObject(toolView, &kReuseChatToolbarGradientKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (!objc_getAssociatedObject(toolView, &kReuseToolbarClipsOrigKey)) {
-        objc_setAssociatedObject(toolView, &kReuseToolbarClipsOrigKey, @(toolView.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    toolView.clipsToBounds = YES;
-    BOOL dark = (toolView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    UIColor *c1 = nil, *c2 = nil;
-    ReuseChatGradientColors(dark, &c1, &c2);
-    g.colors = @[(id)c1.CGColor, (id)c2.CGColor];
-    g.frame = toolView.bounds;
-    UIView *kbBg = nil;
-    @try { kbBg = [toolView valueForKey:@"m_keyboardBackgroundView"]; } @catch (__unused NSException *e) {}
-    if (kbBg) {
-        if (!objc_getAssociatedObject(toolView, &kReuseToolbarKbBgOrigColorKey)) {
-            objc_setAssociatedObject(toolView, &kReuseToolbarKbBgOrigColorKey, kbBg.backgroundColor ?: [UIColor clearColor], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        kbBg.backgroundColor = [UIColor clearColor];
-    }
 }
 
 // 点按那一刻（菜单还开着，cell 还高亮）取被长按消息的 RichTextView。
@@ -2374,7 +2251,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (s == 0) return 4;
     if (s == 2) return 5;
     if (s == 3) return 5;
-    if (s == 5) return 3;
+    if (s == 5) return 2;
     return 1;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -2477,7 +2354,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         return c;
     }
     // v51：聊天页面组——表情包圆角、输入框圆角，分开调。
-    // v56：消息图片圆角整项删了；v58：聊天页顶部底部渐变开关加进来，这一组三行。
+    // v56：消息图片圆角整项删了（白角修不好还拖慢滑动），这一组只剩两行。
     if (ip.section == 5 && ip.row == 0) {  // 表情包圆角，0～30，默认 8。
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"emoticonRadiusRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"emoticonRadiusRow"];
@@ -2511,21 +2388,6 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         slider.tag = 16;
         [slider addTarget:self action:@selector(onInputBoxRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = slider;
-        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
-        return c;
-    }
-    if (ip.section == 5 && ip.row == 2) {  // v58：聊天页顶部底部渐变，默认开。
-        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"chatGradientRow"];
-        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"chatGradientRow"];
-        c.selectionStyle = UITableViewCellSelectionStyleNone;
-        c.textLabel.text = @"聊天页顶部底部渐变";
-        c.imageView.image = [UIImage systemImageNamed:@"paintpalette"];
-        c.imageView.tintColor = [UIColor systemBlueColor];
-        UISwitch *sw = [[UISwitch alloc] init];
-        sw.tag = 17;
-        sw.on = ReuseChatGradientEnabled();
-        [sw addTarget:self action:@selector(onReuseSettingSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
-        c.accessoryView = sw;
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
@@ -2689,7 +2551,6 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         case 2: key = @"WeChatReusePlusSwipeClearEnabled"; break;
         case 3: key = @"WeChatReuseClownEnabled"; break;
         case 5: key = @"WeChatReuseSmoothCursorEnabled"; break;
-        case 17: key = @"WeChatReuseChatGradientEnabled"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
@@ -3065,8 +2926,6 @@ static char kReusePlusSwipeKey;
                 }
             }
         } @catch (__unused NSException *e) {}
-        // v58：底部工具栏渐变——跟顶部导航栏同一套颜色，上下呼应。
-        ReuseApplyChatToolbarGradient(self);
     } @catch (__unused NSException *e) {}
 }
 - (void)onAttachmentModeChangeButtonClicked:(id)sender {
@@ -3114,42 +2973,6 @@ static char kReusePlusSwipeKey;
 // 只在长按+进过设置页的情况下才动（gReuseRestoreKeyboard 标记），
 // 其他时候进聊天页一律原样放行；放主队列下一轮再弹，等 pop 动画彻底完了。
 %hook BaseMsgContentViewController
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    @try {
-        // v58：进聊天页，给导航栏换上渐变背景图（颜色取自图二）。
-        // 导航栏是整个导航栈共用的，离开聊天页时在 viewWillDisappear 里还原。
-        if (!ReuseChatGradientEnabled()) return;
-        UINavigationBar *bar = self.navigationController.navigationBar;
-        if (!bar) return;
-        // v59：只在还没存过原图时存。viewWillAppear 可能连调两次
-        // （不经过 viewWillDisappear，例如弹框关掉、回前台），
-        // 第二次若把渐变图当成“原图”存了，离开时就还原不回去，
-        // 导航栏渐变会漏到主页去。用 [NSNull null] 当“已存空图”的标记，
-        // 因为存 nil 会把 associated object 删掉，分不清“没存”和“存了空”。
-        if (!objc_getAssociatedObject(bar, &kReuseNavBarOrigBgKey)) {
-            UIImage *orig = [bar backgroundImageForBarMetrics:UIBarMetricsDefault];
-            objc_setAssociatedObject(bar, &kReuseNavBarOrigBgKey, orig ?: (id)[NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-        UIImage *grad = ReuseChatGradientImage(dark);
-        if (grad) [bar setBackgroundImage:grad forBarMetrics:UIBarMetricsDefault];
-    } @catch (__unused NSException *e) {}
-}
-- (void)viewWillDisappear:(BOOL)animated {
-    %orig;
-    @try {
-        // v58：离开聊天页，把导航栏背景图还回去（不然别的页面也带渐变）。
-        ReuseRestoreNavBarBackground(self.navigationController.navigationBar);
-    } @catch (__unused NSException *e) {}
-}
-- (void)viewDidDisappear:(BOOL)animated {
-    %orig;
-    @try {
-        // v59：再还原一次兜底（防 viewWillDisappear 的还原被覆盖）。
-        ReuseRestoreNavBarBackground(self.navigationController.navigationBar);
-    } @catch (__unused NSException *e) {}
-}
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     if (!gReuseRestoreKeyboard) return;
