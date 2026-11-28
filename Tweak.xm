@@ -149,6 +149,11 @@
 //      上面那条文本高亮还留在那，就会先被认到。改回 operationMenuItems：
 //      self 就是被长按的图片 cell，wrap 一定对；再 hook filteredMenuItems
 //      把被白名单滤掉的小丑捞回来；数据层那路删掉，不再认错消息。
+// v69：v68 按钮还是错位在左上角，不在格子里——operationMenuItems /
+//      filteredMenuItems 那路加的项，布局没给它留格子。改回 updateWithData
+//      渲染时追加（文字小丑就是这路跑通的），两点不同：① wrap 用
+//      ReuseHighlightedImageWrap，只认高亮的图片 cell，不再认上面那条文本；
+//      ② 追加后调 calculateMenuLayout 重算尺寸，让布局给新项留出格子。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -223,12 +228,6 @@
 @interface ImageMessageViewModel : NSObject
 - (id)maskedThumbImage;
 - (id)messageWrap;
-@end
-
-// 消息 cell 的基类（头文件 BaseMessageCellView.h）：
-// filteredMenuItems 是生成菜单时过滤项的地方，白名单/黑名单在里面跑。
-@interface BaseMessageCellView : UIView
-- (id)filteredMenuItems:(id)items;
 @end
 
 // 文本消息的 view model（头文件 TextMessageViewModel.h）：
@@ -324,6 +323,7 @@
 @interface MMMenuItemData : NSObject
 - (NSArray *)itemRows;
 - (void)setItemRows:(NSArray *)rows;
+- (void)calculateMenuLayout;
 - (id)initWithItemRows:(id)rows screenWidth:(double)screenWidth maxCountPerLine:(long long)maxCountPerLine menuStyle:(long long)menuStyle customHeaderView:(id)customHeaderView minWidth:(double)minWidth menuItemInnerGap:(double)menuItemInnerGap menuItemWidth:(double)menuItemWidth;
 @end
 
@@ -442,7 +442,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v68";
+static NSString * const kReusePluginVersion = @"v69";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -962,6 +962,37 @@ static UITableViewCell *ReuseHighlightedMessageCell(void) {
     if (!tv) return nil;
     for (UITableViewCell *cell in tv.visibleCells) {
         if (cell.isHighlighted) return cell;
+    }
+    return nil;
+}
+
+// v69：找被长按的那条图片消息的 wrap——高亮 cell 可能不止一个（上面那条
+// 文本消息的高亮还留在那，第一个高亮 cell 经常是它），所以只认 viewModel
+// 是 ImageMessageViewModel 的高亮 cell；没有就返回 nil，别认错消息。
+static CMessageWrap *ReuseHighlightedImageWrap(void) {
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return nil;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return nil;
+    for (UITableViewCell *cell in tv.visibleCells) {
+        if (!cell.isHighlighted) continue;
+        id cellView = nil;
+        @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
+        if (!cellView || ![cellView respondsToSelector:@selector(viewModel)]) continue;
+        id vm = nil;
+        @try { vm = [cellView viewModel]; } @catch (__unused NSException *e) {}
+        if (!vm) continue;
+        if (![NSStringFromClass([vm class]) isEqualToString:@"ImageMessageViewModel"]) continue;
+        if (![vm respondsToSelector:@selector(messageWrap)]) continue;
+        id wrap = nil;
+        @try { wrap = [vm messageWrap]; } @catch (__unused NSException *e) {}
+        if (wrap) return wrap;
     }
     return nil;
 }
@@ -2139,61 +2170,12 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
 
 // v63：小丑改图片——图片消息长按菜单里加「小丑」，点后弹系统相册，
 // 选一张照片替换这条图片消息的本地显示（只改本机，不发给对方）。
-// v66：operationMenuItems 那路删掉——它加的项会被微信过滤，还会跟 updateWithData
-// 的兜底叠加出两个位置错乱的按钮（左上角一个点不到的，第二行一个文字错乱的）。
-// 只留 updateWithData 渲染时追加这一路，跟文字小丑完全一样。
-// v67：改到数据层加（initWithItemRows），updateWithData 那路删掉。
-// v68：数据层那路拿到的 wrap 是错的——ReuseHighlightedMessageCell 只认
-// 「第一个高亮 cell」，上面那条文本消息高亮还留在那，就会先被认到，
-// 小丑改到的就是上面那条文本。改回 operationMenuItems：self 就是被长按
-// 的那条图片 cell，viewModel.messageWrap 一定是对的；再 hook
-// filteredMenuItems 把被白名单滤掉的小丑捞回来。
+// v68：operationMenuItems + filteredMenuItems 那路按钮还是错位在左上角，
+// 不在格子里。v69 改回 updateWithData 渲染时追加（文字小丑就是这路跑通的），
+// 但这次两点不同：① wrap 用 ReuseHighlightedImageWrap，只认高亮的图片 cell，
+// 不再认到上面那条文本；② 追加后调 calculateMenuLayout 重算尺寸，
+// 让布局给新加的项留出格子，不再把它挤到左上角。
 %hook ImageMessageCellView
-- (id)operationMenuItems {
-    id origItems = %orig;
-    @try {
-        if (!ReuseClownImageEnabled()) return origItems;
-        NSMutableArray *arr = nil;
-        if ([origItems isKindOfClass:[NSMutableArray class]]) arr = origItems;
-        else if ([origItems isKindOfClass:[NSArray class]]) arr = [origItems mutableCopy];
-        if (!arr) arr = [NSMutableArray array];
-        BOOL hasClown = NO;
-        for (id it in arr) {
-            NSString *t = nil;
-            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-            if ([t isEqualToString:@"小丑"]) hasClown = YES;
-        }
-        if (hasClown) return arr;
-        NSSet *hidden = ReuseHiddenMenuTitles();
-        if ([hidden containsObject:@"小丑"]) return arr;
-        // self 就是被长按的那条图片 cell，wrap 一定是对的（不走高亮/菜单位置猜）。
-        CMessageWrap *wrap = nil;
-        @try {
-            id vm = nil;
-            if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
-            if (vm && [vm respondsToSelector:@selector(messageWrap)]) wrap = [vm messageWrap];
-        } @catch (__unused NSException *e) {}
-        if (!wrap) wrap = ReuseWrapFromObject(self);
-        if (!wrap) return arr;
-        id refItem = arr.count ? arr[0] : nil;
-        MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
-        UIImage *clownIcon = ReuseClownMenuIcon(refItem);
-        if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
-        CMessageWrap *targetWrap = wrap;
-        [clownItem setActionBlock:^(id item) {
-            ReuseHideMenu();
-            UIImage *tpl = ReuseClownImageTemplateForWrap(targetWrap);
-            ReuseShowClownImagePicker(targetWrap, tpl);
-        }];
-        [clownItem setTarget:self];
-        clownItem.action = @selector(onClownImageMenuItem:);
-        [arr addObject:clownItem];
-        return arr;
-    } @catch (NSException *e) {
-        return origItems;
-    }
-}
-
 // 兜底回调：菜单点按走 target/action 分发时调用，弹系统相册。
 - (void)onClownImageMenuItem:(id)sender {
     CMessageWrap *wrap = nil;
@@ -2235,43 +2217,6 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
         }
     } @catch (NSException *e) {}
     return %orig;
-}
-%end
-
-// v68：把被白名单滤掉的图片小丑捞回来——operationMenuItems 加的小丑，
-// 生成菜单时会被 BaseMessageCellView 的过滤（filteredMenuItems / 白名单）
-// 拿掉。这里在过滤完之后检查：输入里有「小丑」但输出里没了，就补回去。
-// 只对图片 cell 动手，文字菜单原样不动。
-%hook BaseMessageCellView
-- (id)filteredMenuItems:(id)items {
-    id result = %orig(items);
-    @try {
-        if (![self isKindOfClass:%c(ImageMessageCellView)]) return result;
-        if (!ReuseClownImageEnabled()) return result;
-        BOOL inputHasClown = NO;
-        id clownItem = nil;
-        for (id it in (NSArray *)items) {
-            NSString *t = nil;
-            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-            if ([t isEqualToString:@"小丑"]) { inputHasClown = YES; clownItem = it; break; }
-        }
-        if (!inputHasClown || !clownItem) return result;
-        BOOL outputHasClown = NO;
-        for (id it in (NSArray *)result) {
-            NSString *t = nil;
-            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-            if ([t isEqualToString:@"小丑"]) { outputHasClown = YES; break; }
-        }
-        if (outputHasClown) return result;
-        NSMutableArray *arr = nil;
-        if ([result isKindOfClass:[NSMutableArray class]]) arr = result;
-        else if ([result isKindOfClass:[NSArray class]]) arr = [result mutableCopy];
-        if (!arr) arr = [NSMutableArray array];
-        [arr addObject:clownItem];
-        return arr;
-    } @catch (__unused NSException *e) {
-        return result;
-    }
 }
 %end
 
@@ -3935,9 +3880,72 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         } else {
             ReuseHookLog(@"updateWithData: switch=OFF");
         }
-        // v67：图片小丑不在这里加了——渲染时追加位置是错的（左上角一个点不到的
-        // 按钮），改到 MMMenuItemData.initWithItemRows 数据层加（v18 同一路），
-        // 布局算出来之前就含小丑，位置自然是对的。
+        // v69：小丑改图片——渲染时追加，跟文字小丑同一路。两点跟 v66 不同：
+        // ① wrap 用 ReuseHighlightedImageWrap，只认高亮的图片 cell，不再认到
+        // 上面那条文本消息；② 追加后调 calculateMenuLayout 重算尺寸，让布局
+        // 给新加的项留出格子（v66 没重算，面板尺寸还是按旧项算的，新项没格子，
+        // 就被挤到左上角原点）。只对图片长按菜单动手。
+        if (ReuseClownImageEnabled() && ![hidden containsObject:@"小丑"]) {
+            CMessageWrap *imgWrap = ReuseHighlightedImageWrap();
+            if (!imgWrap) imgWrap = ReuseCurrentLongPressedWrap();
+            BOOL isImage = NO;
+            if (imgWrap) {
+                unsigned int mt = 0;
+                @try { if ([imgWrap respondsToSelector:@selector(m_uiMessageType)]) mt = [imgWrap m_uiMessageType]; } @catch (__unused NSException *e) {}
+                if (!mt) { @try { mt = [[imgWrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {} }
+                isImage = (mt == 3);
+            }
+            if (isImage && imgWrap) {
+                NSArray *rowsNow = nil;
+                @try { rowsNow = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
+                BOOL hasClown = NO;
+                id firstItem = nil;
+                for (NSArray *row in rowsNow) {
+                    if (row.count && !firstItem) firstItem = row[0];
+                    for (id it in row) {
+                        NSString *t = nil;
+                        @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+                        if ([t isEqualToString:@"小丑"]) hasClown = YES;
+                    }
+                }
+                if (!hasClown && firstItem) {
+                    MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
+                    if (!clownItem) {
+                        clownItem = [[[firstItem class] alloc] init];
+                        @try { [clownItem setValue:@"小丑" forKey:@"title"]; } @catch (__unused NSException *e) {}
+                    }
+                    UIImage *clownIcon = ReuseClownMenuIcon(firstItem);
+                    if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
+                    CMessageWrap *targetWrap = imgWrap;
+                    [clownItem setActionBlock:^(id item) {
+                        ReuseHideMenu();
+                        UIImage *tpl = ReuseClownImageTemplateForWrap(targetWrap);
+                        ReuseShowClownImagePicker(targetWrap, tpl);
+                    }];
+                    long long maxPerLine = 5;
+                    @try { id v = [data valueForKey:@"maxCountPerLine"]; if ([v respondsToSelector:@selector(longLongValue)]) maxPerLine = [v longLongValue]; } @catch (__unused NSException *e) {}
+                    NSMutableArray *newRows = [rowsNow mutableCopy];
+                    NSMutableArray *lastRow = nil;
+                    if (newRows.count) lastRow = [[newRows lastObject] mutableCopy];
+                    if (!lastRow) {
+                        lastRow = [NSMutableArray array];
+                        [newRows addObject:lastRow];
+                    } else if ((long long)lastRow.count >= maxPerLine) {
+                        lastRow = [NSMutableArray array];
+                        [newRows addObject:lastRow];
+                    } else {
+                        [newRows replaceObjectAtIndex:newRows.count - 1 withObject:lastRow];
+                    }
+                    [lastRow addObject:clownItem];
+                    if ([data respondsToSelector:@selector(setItemRows:)]) {
+                        [data performSelector:@selector(setItemRows:) withObject:newRows];
+                    }
+                    // 重算尺寸：让布局按含小丑的行数/列数算面板大小和每个格子的位置，
+                    // 新项才有格子，不再被挤到左上角。
+                    @try { if ([data respondsToSelector:@selector(calculateMenuLayout)]) [data calculateMenuLayout]; } @catch (__unused NSException *e) {}
+                }
+            }
+        }
     } @catch (__unused NSException *e) {
         ReuseHookLog([NSString stringWithFormat:@"updateWithData EXCEPTION: %@", e]);
     }
