@@ -43,14 +43,18 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v47：三件事。① 光标整套回到 v44——v46 只改回了动画、轮询还留着 60fps，
-//      动画被反复打断还是顿；轮询也改回 0.05 秒，0.05 秒 + 0.15 秒 ease-out
-//      就是 v44 那个舒服的版本。② 菜单去小三角（arrowImageView 藏掉），
-//      再加背景深浅自定义——浅色/深色分开调（黑层透明度，浅色默认 50%,
-//      深色默认 20%，范围 0～90%），设置页「菜单」组里两行新滑杆。
-//      ③ 设置页磨砂还是闪一下变白——v46 只在 viewDidAppear 确认了一次底色，
-//      不够；磨砂尺寸显式给到表格 bounds，底色在 viewDidLayoutSubviews
-//      每次排版都再确认一次。
+// v48：四件事。① 菜单底部回原位——v47 用 hidden 藏小三角，面板底部比
+//      原版高了一截；改成只把透明度清零，小三角还占着位置，面板就回去了。
+//      菜单背景颜色也能选了——设置页「菜单」组里点「菜单背景颜色」弹出
+//      12 种预设（黑、石墨、深蓝、深绿、深紫、酒红、白、浅灰、天蓝、
+//      薄荷、粉、橙），浅色 0% 也不够亮的话直接选白色/浅灰。
+//      ② 光标四个参数进设置页「输入体验」组：轮询间隔（0.02～0.2 秒）、
+//      滑动时长（0.05～0.5 秒）、光标宽度（1～4pt）、闪烁间隔
+//      （0.3～1.0 秒），拖了立刻存，下次打字就用新的。
+//      ③ 设置页背景彻底重做——磨砂不要了（它糊的是背后那页白色的微信
+//      设置页，糊完还是白，怎么修都白）；改成自己画的底色：柔和渐变
+//      + 三团彩色光晕，浅色粉彩、深色深空，跟着深浅模式换。
+//      ④ 菜单圆角范围 0～24 扩大到 0～40。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -280,7 +284,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v45";
+static NSString * const kReusePluginVersion = @"v48";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -291,7 +295,15 @@ static CGFloat ReuseClownPopupOpacity(void);
 static CGFloat ReuseMenuCornerRadius(void);
 static CGFloat ReuseMenuBgLightAlpha(void);
 static CGFloat ReuseMenuBgDarkAlpha(void);
+static NSArray<NSString *> *ReuseMenuBgColorNames(void);
+static UIColor *ReuseMenuBgColorForName(NSString *name);
+static NSString *ReuseMenuBgColorName(void);
+static UIColor *ReuseMenuBgColor(void);
 static BOOL ReuseSmoothCursorEnabled(void);
+static CGFloat ReuseCursorPollInterval(void);
+static CGFloat ReuseCursorAnimDuration(void);
+static CGFloat ReuseCursorWidth(void);
+static CGFloat ReuseCursorBlinkInterval(void);
 static void ReuseSetupSmoothCursorFromToolView(id toolView);
 static UITextView *ReuseFindChatInputTextView(void);
 static void ReuseSmoothCursorSetup(UITextView *tv);
@@ -1390,7 +1402,7 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [self stopPolling];
     if (!self.inputView.isFirstResponder) return;
     __weak typeof(self) weakSelf = self;
-    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:ReuseCursorPollInterval() repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf) [strongSelf checkCaretPosition];
     }];
@@ -1407,12 +1419,13 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     CGRect r = CGRectZero;
     @try { r = [input caretRectForPosition:input.selectedTextRange.start]; } @catch (__unused NSException *e) {}
     if (CGRectIsEmpty(r) || r.size.height <= 0) return;
-    CGRect target = CGRectMake(r.origin.x, r.origin.y, 2.0, r.size.height);
+    CGRect target = CGRectMake(r.origin.x, r.origin.y, ReuseCursorWidth(), r.size.height);
     // 位置没变就不动，免得反复起动画。
     if (CGRectEqualToRect(target, self.caretView.frame)) return;
     [input bringSubviewToFront:self.caretView];
     // v47：整套回到 v44——0.05 秒轮询 + 0.15 秒 ease-out，打字最舒服。
-    [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+    // v48：轮询间隔、滑动时长、光标宽度都进设置页了，用户自己拖滑杆调。
+    [UIView animateWithDuration:ReuseCursorAnimDuration() delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self.caretView.frame = target;
     } completion:nil];
 }
@@ -1427,10 +1440,12 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     // 光标条：2pt 宽，高度跟行高走；位置就是系统光标的位置。
     // 提到最前面，免得被输入框里的其他子视图盖住。
     [input bringSubviewToFront:self.caretView];
-    CGRect target = CGRectMake(r.origin.x, r.origin.y, 2.0, r.size.height);
+    // 光标条：宽度跟设置页的滑杆走，高度跟行高走；位置就是系统光标的位置。
+    CGRect target = CGRectMake(r.origin.x, r.origin.y, ReuseCursorWidth(), r.size.height);
     if (animated) {
         // v47：跟上面一样，回到 v44 的 0.22 秒 ease-out。
-        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        // v48：时长也跟设置页走。
+        [UIView animateWithDuration:ReuseCursorAnimDuration() delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
             self.caretView.frame = target;
         } completion:nil];
     } else {
@@ -1444,7 +1459,7 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     CABasicAnimation *blink = [CABasicAnimation animationWithKeyPath:@"opacity"];
     blink.fromValue = @(1.0);
     blink.toValue = @(0.0);
-    blink.duration = 0.53;
+    blink.duration = ReuseCursorBlinkInterval();
     blink.autoreverses = YES;
     blink.repeatCount = HUGE_VALF;
     [self.caretView.layer addAnimation:blink forKey:@"reuseBlink"];
@@ -1855,24 +1870,92 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
 
 @interface ReuseSettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) CAGradientLayer *reuseBgGradient;
+@property (nonatomic, strong) NSMutableArray<CAGradientLayer *> *reuseBgGlows;
 @end
+
+// v48：设置页背景彻底重做——不用磨砂了（磨砂一直在刷白，
+// 因为它糊的是背后那页白色的微信设置页，糊完还是白）。
+// 改成自己画的底色：底下一层柔和渐变，上面飘三团彩色光晕，
+// 单元格半透明，底色从卡片里透出来。浅色是粉彩、深色是深空，
+// 跟着系统深浅模式换。
+static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
+    if (!vc.reuseBgGradient) return;
+    BOOL isDark = (vc.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    if (isDark) {
+        vc.reuseBgGradient.colors = @[
+            (id)[UIColor colorWithRed:0.07 green:0.10 blue:0.24 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.16 green:0.10 blue:0.30 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.26 green:0.10 blue:0.24 alpha:1].CGColor,
+        ];
+    } else {
+        vc.reuseBgGradient.colors = @[
+            (id)[UIColor colorWithRed:0.88 green:0.94 blue:1.0 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:0.95 green:0.91 blue:1.0 alpha:1].CGColor,
+            (id)[UIColor colorWithRed:1.0 green:0.91 blue:0.95 alpha:1].CGColor,
+        ];
+    }
+    NSArray<UIColor *> *glowColors = isDark
+        ? @[[UIColor colorWithRed:0.25 green:0.5 blue:1.0 alpha:0.55],
+            [UIColor colorWithRed:0.6 green:0.35 blue:1.0 alpha:0.5],
+            [UIColor colorWithRed:1.0 green:0.4 blue:0.65 alpha:0.45]]
+        : @[[UIColor colorWithRed:0.45 green:0.7 blue:1.0 alpha:0.5],
+            [UIColor colorWithRed:0.7 green:0.55 blue:1.0 alpha:0.45],
+            [UIColor colorWithRed:1.0 green:0.6 blue:0.75 alpha:0.4]];
+    for (NSUInteger i = 0; i < vc.reuseBgGlows.count && i < glowColors.count; i++) {
+        CAGradientLayer *g = vc.reuseBgGlows[i];
+        UIColor *c = glowColors[i];
+        g.colors = @[(id)[c CGColor], (id)[[UIColor clearColor] CGColor]];
+    }
+}
+// 一团光晕：圆形径向渐变，中间是颜色、边缘透明，放在背景上飘着。
+static UIView *ReuseMakeGlow(CGRect frame) {
+    UIView *v = [[UIView alloc] initWithFrame:frame];
+    v.userInteractionEnabled = NO;
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = v.bounds;
+    g.type = kCAGradientLayerRadial;
+    g.startPoint = CGPointMake(0.5, 0.5);
+    g.endPoint = CGPointMake(1, 0.5);
+    g.colors = @[(id)[[UIColor whiteColor] CGColor], (id)[[UIColor clearColor] CGColor]];
+    [v.layer addSublayer:g];
+    v.layer.masksToBounds = YES;
+    return v;
+}
 
 @implementation ReuseSettingsViewController
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"消息复用";
-    // v46：整页磨砂透明——跟小丑弹窗一样的超薄磨砂。
-    // v45 是把磨砂贴在表格背后（self.view 的子视图），打开一瞬间有、
-    // 之后表格底色被系统刷回白色就盖住了。改成表格自己的 backgroundView，
-    // 磨砂长在表格里，不会被底色盖；底色在 viewDidAppear 再确认一次。
+    // v48：背景彻底重做——磨砂不要了，改成自己画的渐变 + 三团彩色光晕。
+    // 磨砂糊的是背后那页白色的微信设置页，糊完还是白，所以怎么修都白；
+    // 自己画的底色不依赖背后是什么，浅色粉彩、深色深空，稳稳地好看。
     self.view.backgroundColor = [UIColor clearColor];
     UITableView *tv = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     tv.backgroundColor = [UIColor clearColor];
-    UIVisualEffectView *bgGlass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
-    bgGlass.frame = tv.bounds;
-    bgGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    tv.backgroundView = bgGlass;
+    UIView *bgView = [[UIView alloc] initWithFrame:tv.bounds];
+    bgView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    CAGradientLayer *grad = [CAGradientLayer layer];
+    grad.frame = bgView.bounds;
+    grad.startPoint = CGPointMake(0, 0);
+    grad.endPoint = CGPointMake(1, 1);
+    [bgView.layer addSublayer:grad];
+    self.reuseBgGradient = grad;
+    self.reuseBgGlows = [NSMutableArray array];
+    NSArray<NSValue *> *glowFrames = @[
+        [NSValue valueWithCGRect:CGRectMake(-60, 30, 260, 260)],
+        [NSValue valueWithCGRect:CGRectMake(tv.bounds.size.width - 200, 210, 280, 280)],
+        [NSValue valueWithCGRect:CGRectMake(-40, tv.bounds.size.height - 320, 240, 240)],
+    ];
+    for (NSValue *fv in glowFrames) {
+        UIView *glow = ReuseMakeGlow([fv CGRectValue]);
+        [bgView addSubview:glow];
+        CAGradientLayer *gl = (CAGradientLayer *)glow.layer.sublayers.firstObject;
+        if (gl) [self.reuseBgGlows addObject:gl];
+    }
+    tv.backgroundView = bgView;
+    ReuseRefreshSettingsBackground(self);
     tv.dataSource = self;
     tv.delegate = self;
     // v45：头部改成账号本人——标题是微信昵称，图标是账号头像
@@ -1934,17 +2017,18 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
     [self.view addSubview:tv];
     self.tableView = tv;
 }
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    // v46：底色再确认一次——表格有时会在显示后把底色刷回白色，盖住磨砂。
-    self.tableView.backgroundColor = [UIColor clearColor];
-}
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    // v47：排版后底色再确认一次——v46 只在 viewDidAppear 确认了一次，
-    // 还是会被刷回白色；排版每次都跑，底色想变白也没机会。
-    self.tableView.backgroundColor = [UIColor clearColor];
-    if (self.tableView.backgroundView) self.tableView.backgroundView.frame = self.tableView.bounds;
+    // v48：底色不用再反复确认了（渐变是自己画的，系统刷不掉）；
+    // 只让渐变层跟上表格大小。
+    if (self.reuseBgGradient) self.reuseBgGradient.frame = self.tableView.backgroundView.bounds;
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    // v48：深浅模式一切换，渐变和光晕的颜色跟着换。
+    if (self.traitCollection.userInterfaceStyle != previousTraitCollection.userInterfaceStyle) {
+        ReuseRefreshSettingsBackground(self);
+    }
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
@@ -1956,17 +2040,19 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
         default: return nil;
     }
 }
-// v44：7 行按功能分成 4 组——功能（4 个开关）、小丑弹窗（透明度滑杆）、
-// 输入体验（光标开关）、菜单（隐藏按钮）。开关的 tag 沿用原来的行号
+// v48：分组——功能（4 个开关）、小丑弹窗（透明度滑杆）、
+// 输入体验（光标开关 + 4 个可调参数滑杆）、菜单（隐藏按钮、圆角、
+// 背景深浅×2、背景颜色）。开关的 tag 沿用原来的行号
 // （0、1、2、3、5），这样 onReuseSettingSwitchFlipped 不用改。
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     if (s == 0) return 4;
-    if (s == 3) return 4;
+    if (s == 2) return 5;
+    if (s == 3) return 5;
     return 1;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    // v47：菜单组现在 4 行——(3,0) 隐藏按钮，(3,1) 菜单圆角，
-    // (3,2) 菜单背景·浅色，(3,3) 菜单背景·深色。
+    // v48：菜单组现在 5 行——(3,0) 隐藏按钮，(3,1) 菜单圆角，
+    // (3,2) 菜单背景·浅色，(3,3) 菜单背景·深色，(3,4) 菜单背景颜色。
     // 每行配一个 SF Symbol 图标（蓝色），看着像系统设置页。
     if (ip.section == 3 && ip.row == 0) {
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"hideRow"];
@@ -1979,7 +2065,7 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
-    if (ip.section == 3 && ip.row == 1) {  // 菜单圆角滑杆，0（方角）～24（很圆），默认 12。
+    if (ip.section == 3 && ip.row == 1) {  // 菜单圆角滑杆，0（方角）～40（很圆），默认 12。
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"menuRadiusRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"menuRadiusRow"];
         c.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -1989,7 +2075,7 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
         c.imageView.tintColor = [UIColor systemBlueColor];
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
         slider.minimumValue = 0;
-        slider.maximumValue = 24;
+        slider.maximumValue = 40;
         slider.value = r;
         slider.tag = 6;
         [slider addTarget:self action:@selector(onMenuCornerRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
@@ -2015,7 +2101,7 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
-    if (ip.section == 3) {  // row 3：菜单背景·深色：黑层透明度 0～90%，默认 20%。
+    if (ip.section == 3 && ip.row == 3) {  // 菜单背景·深色：黑层透明度 0～90%，默认 20%。
         UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"menuBgDarkRow"];
         if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"menuBgDarkRow"];
         c.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -2030,6 +2116,17 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
         slider.tag = 8;
         [slider addTarget:self action:@selector(onMenuBgDarkSliderChanged:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 3) {  // row 4：菜单背景颜色，点进去选（12 种预设）。
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"menuBgColorRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"menuBgColorRow"];
+        c.textLabel.text = @"菜单背景颜色";
+        c.detailTextLabel.text = ReuseMenuBgColorName();
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        c.imageView.image = [UIImage systemImageNamed:@"paintpalette"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
@@ -2050,6 +2147,80 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
         slider.value = op;
         slider.tag = 4;
         [slider addTarget:self action:@selector(onClownOpacitySliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    // v48：光标可调参数——(2,1) 轮询间隔，(2,2) 滑动时长，
+    // (2,3) 光标宽度，(2,4) 闪烁间隔。拖了立刻存，下次打字就用新的。
+    if (ip.section == 2 && ip.row == 1) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"cursorPollRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cursorPollRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat v = ReuseCursorPollInterval();
+        c.textLabel.text = [NSString stringWithFormat:@"光标轮询间隔 · %.2f 秒", v];
+        c.imageView.image = [UIImage systemImageNamed:@"timer"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0.02;
+        slider.maximumValue = 0.2;
+        slider.value = v;
+        slider.tag = 9;
+        [slider addTarget:self action:@selector(onCursorPollSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 2 && ip.row == 2) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"cursorAnimRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cursorAnimRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat v = ReuseCursorAnimDuration();
+        c.textLabel.text = [NSString stringWithFormat:@"光标滑动时长 · %.2f 秒", v];
+        c.imageView.image = [UIImage systemImageNamed:@"move.3d"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0.05;
+        slider.maximumValue = 0.5;
+        slider.value = v;
+        slider.tag = 10;
+        [slider addTarget:self action:@selector(onCursorAnimSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 2 && ip.row == 3) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"cursorWidthRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cursorWidthRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat v = ReuseCursorWidth();
+        c.textLabel.text = [NSString stringWithFormat:@"光标宽度 · %.1f", v];
+        c.imageView.image = [UIImage systemImageNamed:@"rectangle.portrait"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 1;
+        slider.maximumValue = 4;
+        slider.value = v;
+        slider.tag = 11;
+        [slider addTarget:self action:@selector(onCursorWidthSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 2) {  // row 4：光标闪烁间隔。
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"cursorBlinkRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"cursorBlinkRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat v = ReuseCursorBlinkInterval();
+        c.textLabel.text = [NSString stringWithFormat:@"光标闪烁间隔 · %.2f 秒", v];
+        c.imageView.image = [UIImage systemImageNamed:@"lightbulb"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0.3;
+        slider.maximumValue = 1.0;
+        slider.value = v;
+        slider.tag = 12;
+        [slider addTarget:self action:@selector(onCursorBlinkSliderChanged:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = slider;
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
@@ -2090,6 +2261,10 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 3 && ip.row == 4) {  // 菜单背景颜色，点进去选。
+        [self reuseShowMenuBgColorPicker];
+        return;
+    }
     if (ip.section != 3 || ip.row != 0) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"隐藏菜单按钮" message:@"输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡" preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
@@ -2148,7 +2323,7 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
 - (void)onMenuCornerRadiusSliderChanged:(UISlider *)slider {
     CGFloat r = slider.value;
     if (r < 0) r = 0;
-    if (r > 24) r = 24;
+    if (r > 40) r = 40;
     [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseMenuCornerRadius"];
     [[NSUserDefaults standardUserDefaults] synchronize];
     NSIndexPath *ip = [NSIndexPath indexPathForRow:1 inSection:3];
@@ -2175,6 +2350,64 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
     NSIndexPath *ip = [NSIndexPath indexPathForRow:3 inSection:3];
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
     cell.textLabel.text = [NSString stringWithFormat:@"菜单背景 · 深色 %d%%", (int)(a * 100)];
+}
+// v48：菜单背景颜色选择——点 (3,4) 弹出 12 种预设，选了立刻存，
+// 下次长按消息弹菜单就用新颜色（深浅还是上面两个滑杆管）。
+- (void)reuseShowMenuBgColorPicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"菜单背景颜色" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *name in ReuseMenuBgColorNames()) {
+        [alert addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [[NSUserDefaults standardUserDefaults] setObject:name forKey:@"WeChatReuseMenuBgColor"];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            NSIndexPath *ip = [NSIndexPath indexPathForRow:4 inSection:3];
+            UITableViewCell *cell = [weakSelf.tableView cellForRowAtIndexPath:ip];
+            cell.detailTextLabel.text = name;
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// v48：光标四个可调参数——拖了立刻存，下次打字就用新的。
+- (void)onCursorPollSliderChanged:(UISlider *)slider {
+    CGFloat v = slider.value;
+    if (v < 0.02) v = 0.02;
+    if (v > 0.2) v = 0.2;
+    [[NSUserDefaults standardUserDefaults] setFloat:v forKey:@"WeChatReuseCursorPollInterval"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:1 inSection:2];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"光标轮询间隔 · %.2f 秒", v];
+}
+- (void)onCursorAnimSliderChanged:(UISlider *)slider {
+    CGFloat v = slider.value;
+    if (v < 0.05) v = 0.05;
+    if (v > 0.5) v = 0.5;
+    [[NSUserDefaults standardUserDefaults] setFloat:v forKey:@"WeChatReuseCursorAnimDuration"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:2 inSection:2];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"光标滑动时长 · %.2f 秒", v];
+}
+- (void)onCursorWidthSliderChanged:(UISlider *)slider {
+    CGFloat v = slider.value;
+    if (v < 1) v = 1;
+    if (v > 4) v = 4;
+    [[NSUserDefaults standardUserDefaults] setFloat:v forKey:@"WeChatReuseCursorWidth"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:3 inSection:2];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"光标宽度 · %.1f", v];
+}
+- (void)onCursorBlinkSliderChanged:(UISlider *)slider {
+    CGFloat v = slider.value;
+    if (v < 0.3) v = 0.3;
+    if (v > 1.0) v = 1.0;
+    [[NSUserDefaults standardUserDefaults] setFloat:v forKey:@"WeChatReuseCursorBlinkInterval"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:4 inSection:2];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"光标闪烁间隔 · %.2f 秒", v];
 }
 @end
 
@@ -2514,6 +2747,33 @@ static CGFloat ReuseMenuBgDarkAlpha(void) {
     if (f > 0.9) f = 0.9;
     return f;
 }
+// v48：长按菜单背景颜色——用户自己选，不再是死板的黑色。
+// 存在 NSUserDefaults，key 是 WeChatReuseMenuBgColor，存颜色名。
+static NSArray<NSString *> *ReuseMenuBgColorNames(void) {
+    return @[@"黑色", @"石墨", @"深蓝", @"深绿", @"深紫", @"酒红", @"白色", @"浅灰", @"天蓝", @"薄荷", @"粉色", @"橙色"];
+}
+static UIColor *ReuseMenuBgColorForName(NSString *name) {
+    if ([name isEqualToString:@"石墨"]) return [UIColor colorWithRed:0.17 green:0.17 blue:0.18 alpha:1];
+    if ([name isEqualToString:@"深蓝"]) return [UIColor colorWithRed:0.11 green:0.18 blue:0.29 alpha:1];
+    if ([name isEqualToString:@"深绿"]) return [UIColor colorWithRed:0.12 green:0.23 blue:0.18 alpha:1];
+    if ([name isEqualToString:@"深紫"]) return [UIColor colorWithRed:0.18 green:0.12 blue:0.24 alpha:1];
+    if ([name isEqualToString:@"酒红"]) return [UIColor colorWithRed:0.24 green:0.12 blue:0.14 alpha:1];
+    if ([name isEqualToString:@"白色"]) return [UIColor whiteColor];
+    if ([name isEqualToString:@"浅灰"]) return [UIColor colorWithRed:0.82 green:0.82 blue:0.84 alpha:1];
+    if ([name isEqualToString:@"天蓝"]) return [UIColor colorWithRed:0.66 green:0.85 blue:0.92 alpha:1];
+    if ([name isEqualToString:@"薄荷"]) return [UIColor colorWithRed:0.66 green:0.90 blue:0.81 alpha:1];
+    if ([name isEqualToString:@"粉色"]) return [UIColor colorWithRed:1.0 green:0.83 blue:0.88 alpha:1];
+    if ([name isEqualToString:@"橙色"]) return [UIColor colorWithRed:1.0 green:0.83 blue:0.66 alpha:1];
+    return [UIColor blackColor];  // 默认「黑色」，name 为空或不认得也回黑色。
+}
+static NSString *ReuseMenuBgColorName(void) {
+    NSString *name = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseMenuBgColor"];
+    if (!name || ![ReuseMenuBgColorNames() containsObject:name]) return @"黑色";
+    return name;
+}
+static UIColor *ReuseMenuBgColor(void) {
+    return ReuseMenuBgColorForName(ReuseMenuBgColorName());
+}
 
 // v45：长按菜单圆角（0～24，默认 12），设置页「菜单」组里滑杆调。
 static CGFloat ReuseMenuCornerRadius(void) {
@@ -2521,7 +2781,7 @@ static CGFloat ReuseMenuCornerRadius(void) {
     if (!v) return 12;
     CGFloat r = [v floatValue];
     if (r < 0) r = 0;
-    if (r > 24) r = 24;
+    if (r > 40) r = 40;
     return r;
 }
 
@@ -2530,6 +2790,43 @@ static BOOL ReuseSmoothCursorEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseSmoothCursorEnabled"];
     if (!v) return YES;
     return [v boolValue];
+}
+// v48：光标可调参数——放进设置页「输入体验」组，用户自己拖滑杆试效果。
+// 轮询间隔（0.02～0.2 秒，默认 0.05）：越短光标跟得越快，太短了反而顿。
+// 滑动时长（0.05～0.5 秒，默认 0.15）：越短越跟手，越长越丝滑。
+// 光标宽度（1～4pt，默认 2）：越粗越显眼。
+// 闪烁间隔（0.3～1.0 秒，默认 0.53）：一次亮暗循环的时间。
+static CGFloat ReuseCursorPollInterval(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseCursorPollInterval"];
+    if (!v) return 0.05;
+    CGFloat f = [v floatValue];
+    if (f < 0.02) f = 0.02;
+    if (f > 0.2) f = 0.2;
+    return f;
+}
+static CGFloat ReuseCursorAnimDuration(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseCursorAnimDuration"];
+    if (!v) return 0.15;
+    CGFloat f = [v floatValue];
+    if (f < 0.05) f = 0.05;
+    if (f > 0.5) f = 0.5;
+    return f;
+}
+static CGFloat ReuseCursorWidth(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseCursorWidth"];
+    if (!v) return 2.0;
+    CGFloat f = [v floatValue];
+    if (f < 1) f = 1;
+    if (f > 4) f = 4;
+    return f;
+}
+static CGFloat ReuseCursorBlinkInterval(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseCursorBlinkInterval"];
+    if (!v) return 0.53;
+    CGFloat f = [v floatValue];
+    if (f < 0.3) f = 0.3;
+    if (f > 1.0) f = 1.0;
+    return f;
 }
 
 // ---------- 平滑光标（SmoothCursor 风格） ----------
@@ -2667,10 +2964,11 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         if ([contentView respondsToSelector:@selector(setCustomBackgroundColor:)]) {
             [contentView setCustomBackgroundColor:[UIColor clearColor]];
         }
-        // 小三角藏掉。
+        // 小三角藏掉——只把透明度清零，不改 hidden，这样它还占着位置、
+        // 面板底部就不会往上缩（v47 用 hidden 藏，面板底部比原版高了一截）。
         if ([contentView respondsToSelector:@selector(arrowImageView)]) {
             UIView *arrow = [contentView arrowImageView];
-            if (arrow) arrow.hidden = YES;
+            if (arrow) arrow.alpha = 0;
         }
         UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kReuseMenuGlassKey);
         if (!glass) {
@@ -2683,11 +2981,10 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         glass.frame = contentView.bounds;
         glass.layer.cornerRadius = r;
         glass.layer.masksToBounds = YES;
-        // 黑层：盖在磨砂上，调菜单背景深浅；深色/浅色分开记。
+        // 黑层：盖在磨砂上，调菜单背景深浅；颜色用户自己选，深浅按模式分开记。
         UIView *tint = objc_getAssociatedObject(contentView, &kReuseMenuTintKey);
         if (!tint) {
             tint = [[UIView alloc] init];
-            tint.backgroundColor = [UIColor blackColor];
             tint.userInteractionEnabled = NO;
             objc_setAssociatedObject(contentView, &kReuseMenuTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -2696,6 +2993,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         tint.layer.cornerRadius = r;
         tint.layer.masksToBounds = YES;
         BOOL isDark = (contentView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        tint.backgroundColor = ReuseMenuBgColor();
         tint.alpha = isDark ? ReuseMenuBgDarkAlpha() : ReuseMenuBgLightAlpha();
         // 菜单项容器本身也要透明，不然会把磨砂盖住。
         UIView *container = nil;
