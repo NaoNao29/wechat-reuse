@@ -57,6 +57,23 @@
 //      ⑤ 菜单高度继续修——优先用菜单项容器的 frame（就是原版面板那块），
 //      拿不到再按按钮算。⑥ 底部输入框圆角可调——调 MMGrowTextView 的
 //      setBackgroundImageCornerRadius:，0～30，默认 10，每次排版都重调。
+// v52：四件事，都是 v51 的反馈。① 输入框圆角后残留一圈原尺寸的描边框——
+//      输入框的圆角框由两层画：背景图（v51 已调）和内阴影视图
+//      MMInputTextViewInnerShadowView（在 drawRect 里按自己的圆角画内阴影，
+//      不跟背景图走）；v51 只扫直接子视图（内阴影嵌在里面的 MMTextView 里）
+//      且 setter 未必触发重画。改成递归找 + 调半径 + setNeedsDisplay 强制重画；
+//      工具栏那层 _fakeTextBackgroundView 也同步圆角（不隐藏，不知道它服务哪个状态）。
+//      ② 图片圆角后四个角发白——图片是预裁好的气泡图，角本身就是透明的；
+//      圆角调得比原生小，透明角透出了图片视图自身的白色底。底色清掉 +
+//      保证位图带 alpha，背后垫底的那几层也按同一半径裁圆、底色清掉；
+//      m_imageMaskView 是遮罩本身，不要碰。③ 设置页头像依旧不显示——
+//      MMHeadImageView 的图片是异步加载，要显式触发才加载，不触发就是透明的。
+//      改成同步取 UIImage：优先复制「我」页已加载好的那张头像，
+//      否则 MMHeadImageMgr 按用户名取，画在普通 UIImageView 里。
+//      ④ 复用/小丑图标比别的图标暗——颜色采样读的是复制图标模板图的位图色
+//      （黑），而菜单面板是深色的、别的图标实际显示是靠 tint 染成的白色。
+//      近黑采样在浅色模式也当模板图处理，改用现场图标真正的显示色来染
+//      （菜单排版时从第一个图标读到的 tint），没有就用白色。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -98,6 +115,7 @@
 - (id)baseMsgContentViewController;
 - (id)textView;
 - (id)getGrowTextView;
+- (id)fakeTextBackgroundView;
 @end
 
 @interface CMessageContentViewController : UIViewController
@@ -250,6 +268,8 @@
 @property (nonatomic, strong) id menuItem;
 @property (nonatomic, weak) id delegate;
 - (void)onItemButtonClick:(id)sender;
+- (id)getIconImageView;
+- (id)textLabel;
 @end
 
 // 菜单控制器（头文件 MMMenuController.h）：单例 + 关菜单入口
@@ -314,10 +334,16 @@
 @end
 @interface MMHeadImageView : UIView
 - (id)initWithUsrName:(id)usrName headImgUrl:(id)headImgUrl bAutoUpdate:(BOOL)autoUpdate bRoundCorner:(BOOL)roundCorner;
+- (id)headImageView;
+@end
+// v52：头像图片管理器——getUsrHeadImgForLogin: 是类方法，按用户名同步取头像。
+@interface MMHeadImageMgr : NSObject
++ (id)getUsrHeadImgForLogin:(id)userName;
++ (id)getDefaultHeadImage:(id)arg1;
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v51";
+static NSString * const kReusePluginVersion = @"v52";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -352,6 +378,9 @@ static void ReuseSmoothCursorTeardownAll(void);
 static char kReuseSmoothCursorManagerKey;
 static char kReuseMenuGlassKey;
 static char kReuseMenuTintKey;
+// v52：菜单现场图标真正的显示色（从第一个菜单项的图标 tint 读到，
+// 见 ReuseStyleMenuContentView）；复用/小丑图标用它来染，跟别的图标一样亮。
+static UIColor *gReuseMenuIconColor;
 static NSSet *ReuseHiddenMenuTitles(void);
 static NSString *ReuseHiddenMenuSummary(void);
 static BOOL ReuseViewHasLabelText(UIView *view, NSString *text);
@@ -850,6 +879,23 @@ static id ReuseFindRichTextViewInView(UIView *view) {
         if (found) return found;
     }
     return nil;
+}
+
+// v52：输入框内阴影（MMInputTextViewInnerShadowView，在 drawRect 里按自己的
+// 圆角画内阴影）可能嵌在里面的 MMTextView 里，不递归扫子树找不到；
+// setter 也未必触发重画，找到后补 setNeedsDisplay 强制按新圆角重画。
+// 定义在 tools 区，MMGrowTextView 的 hook 在文件末尾才用到，不用前置声明。
+static void ReuseSyncInputInnerShadow(UIView *view, CGFloat r) {
+    if (!view) return;
+    Class shadowCls = %c(MMInputTextViewInnerShadowView);
+    if (shadowCls && [view isKindOfClass:shadowCls]) {
+        if ([view respondsToSelector:@selector(setInnerShadowCornerRadius:)]) {
+            [(MMInputTextViewInnerShadowView *)view setInnerShadowCornerRadius:(double)r];
+            [view setNeedsDisplay];
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) ReuseSyncInputInnerShadow(sub, r);
 }
 
 // 点按那一刻（菜单还开着，cell 还高亮）取被长按消息的 RichTextView。
@@ -1631,29 +1677,18 @@ static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
         id icon = [copyItem valueForKey:@"iconImage"];
         if ([icon isKindOfClass:[UIImage class]]) color = ReuseDominantColorOfImage(icon);
     } @catch (__unused NSException *e) {}
-    // 只在深色模式下怀疑“纯黑采样”：模板图的位图本来就是黑的，
-    // 真实显示色靠 tint，这时按当前模式取 labelColor。
-    // 浅色模式采到的颜色直接信任——v13 在浅色模式把采到的白色
-    // 当成可疑、硬换成 labelColor 的黑色，结果在深色面板上反了。
-    // 模式取 keyWindow 的 trait（跟微信自己的深色设置走），拿不到再用 current。
-    UITraitCollection *tc = nil;
-    @try {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if (tc) break;
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if (w.isKeyWindow) { tc = w.traitCollection; break; }
-            }
-        }
-    } @catch (__unused NSException *e) {}
-    if (!tc) tc = [UITraitCollection currentTraitCollection];
-    BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+    // v52：近黑采样在浅色模式也不可信——复制图标的位图是模板图（黑），
+    // 真实显示色靠 tint；菜单面板是深色的，其他图标实际显示是白色，
+    // 所以近黑就当模板图处理。优先用现场图标真正的显示色
+    // （菜单排版时从第一个图标读到的 tint，见 ReuseStyleMenuContentView），
+    // 没有就用白色——面板是深色的，白色就是别的图标那个亮度。
+    // v13 的教训别反过来：近白采样是可信的（位图本身就是白的），不要换掉。
     BOOL suspicious = NO;
     if (color) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
         if ([color getRed:&r green:&g blue:&b alpha:&a]) {
             CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            suspicious = (dark && lum < 0.15);
+            suspicious = (lum < 0.15);
         } else {
             suspicious = YES;
         }
@@ -1661,11 +1696,7 @@ static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
         suspicious = YES;
     }
     if (suspicious) {
-        @try {
-            UIColor *label = [UIColor labelColor];
-            if (@available(iOS 13.0, *)) label = [label resolvedColorWithTraitCollection:tc];
-            color = label;
-        } @catch (__unused NSException *e) {}
+        color = gReuseMenuIconColor ? gReuseMenuIconColor : [UIColor whiteColor];
     }
     UIImage *img = ReuseSymbolImageWithColor(symbolName, color);
     if (img) {
@@ -1924,6 +1955,53 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
     } @catch (__unused NSException *e) {}
 }
 
+// v52：在「我」页的 view 层级里递归找 MMHeadImageView，取它里面那张已加载好的头像。
+// 「我」页的头像本身就是 MMHeadImageView，内层图已经加载好，像素级就是
+// 用户在「我」页看到的那张。
+static UIImage *ReuseAvatarImageFromSettingPage(UIView *view) {
+    if (!view) return nil;
+    Class headCls = %c(MMHeadImageView);
+    if (headCls && [view isKindOfClass:headCls]) {
+        id inner = nil;
+        if ([view respondsToSelector:@selector(headImageView)]) inner = [view headImageView];
+        if ([inner isKindOfClass:[UIImageView class]]) {
+            UIImage *img = ((UIImageView *)inner).image;
+            if (img) return img;
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        UIImage *img = ReuseAvatarImageFromSettingPage(sub);
+        if (img) return img;
+    }
+    return nil;
+}
+
+// v52：同步取自己的头像 UIImage。先找「我」页已加载好的那张
+// （从设置页进插件页时，导航栈里就有 NewSettingViewController）；
+// 找不到（比如从聊天页「+」长按进来）就用 MMHeadImageMgr 按用户名同步取；
+// 再没有返回 nil，调用方回退蓝徽标。
+// 定义在 ReuseSettingsViewController 之前，viewDidLoad 里直接用，不用前置声明。
+static UIImage *ReuseSelfAvatarImage(UIViewController *selfVC, NSString *usrName) {
+    @try {
+        Class settingCls = %c(NewSettingViewController);
+        if (settingCls && selfVC.navigationController) {
+            for (UIViewController *vc in selfVC.navigationController.viewControllers) {
+                if (![vc isKindOfClass:settingCls]) continue;
+                UIImage *img = ReuseAvatarImageFromSettingPage(vc.view);
+                if (img) return img;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    @try {
+        Class mgrCls = %c(MMHeadImageMgr);
+        if (mgrCls && usrName.length && [mgrCls respondsToSelector:@selector(getUsrHeadImgForLogin:)]) {
+            id img = [mgrCls getUsrHeadImgForLogin:usrName];
+            if ([img isKindOfClass:[UIImage class]]) return (UIImage *)img;
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
 @interface ReuseSettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) CAGradientLayer *reuseBgGradient;
@@ -1995,15 +2073,18 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     header.backgroundColor = [UIColor clearColor];
     UIView *avatarView = nil;
-    NSString *usrName = nil, *headImgUrl = nil;
-    ReuseSelfHeadInfo(&usrName, &headImgUrl);
-    // 只要有用户名就画头像——头像地址可能为空，MMHeadImageView 开了自动更新，
-    // 会按用户名自己去取头像；之前要求地址也非空，取不到地址就一直 fallback 蓝徽标。
-    if (usrName.length) {
-        @try {
-            Class headCls = %c(MMHeadImageView);
-            if (headCls) avatarView = [[headCls alloc] initWithUsrName:usrName headImgUrl:headImgUrl bAutoUpdate:YES bRoundCorner:YES];
-        } @catch (__unused NSException *e) { avatarView = nil; }
+    NSString *usrName = nil;
+    ReuseSelfHeadInfo(&usrName, NULL);
+    // v52：不再靠 MMHeadImageView 的异步加载——它要显式触发才加载，
+    // 不触发就是透明的，所以之前一直不显示。改成同步取 UIImage
+    // （优先用「我」页已加载好的那张头像，其次 MMHeadImageMgr 按用户名取），
+    // 画在普通 UIImageView 里；取不到才回退蓝徽标。
+    UIImage *avatarImg = ReuseSelfAvatarImage(self, usrName);
+    if (avatarImg) {
+        UIImageView *iv = [[UIImageView alloc] initWithImage:avatarImg];
+        iv.contentMode = UIViewContentModeScaleAspectFill;
+        iv.clipsToBounds = YES;
+        avatarView = iv;
     }
     if (avatarView) {
         avatarView.frame = CGRectMake(0, 16, 60, 60);
@@ -2752,6 +2833,20 @@ static char kReusePlusSwipeKey;
         objc_setAssociatedObject(plusBtn, &kReusePlusLongPressKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
 }
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
+        // 不知道它在哪个状态下可见，藏它可能破坏那个状态；只同步圆角。
+        CGFloat r = ReuseInputBoxCornerRadius();
+        UIView *fake = nil;
+        if ([self respondsToSelector:@selector(fakeTextBackgroundView)]) fake = [self fakeTextBackgroundView];
+        if (fake) {
+            fake.layer.cornerRadius = r;
+            fake.layer.masksToBounds = YES;
+        }
+    } @catch (__unused NSException *e) {}
+}
 - (void)onAttachmentModeChangeButtonClicked:(id)sender {
     @try {
         // 参数是打了我方标记的左滑手势 → 清输入框，不开面板。
@@ -3243,6 +3338,26 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         UIView *container = nil;
         if ([contentView respondsToSelector:@selector(menuItemContainerView)]) container = [contentView menuItemContainerView];
         if (container) container.backgroundColor = [UIColor clearColor];
+        // v52：记下现场图标真正的显示色——复用/小丑图标的染法要用这个
+        // （见 ReuseMatchedSymbolIcon）。读第一个可见菜单项的图标 tint，
+        // 没有就读它的文字色；读到就缓存，下次长按图标就用这个色。
+        @try {
+            NSArray *menuViews = nil;
+            if ([contentView respondsToSelector:@selector(menuItemViews)]) menuViews = [contentView menuItemViews];
+            for (UIView *iv in menuViews) {
+                if (!iv || iv.hidden) continue;
+                UIColor *t = nil;
+                if ([iv respondsToSelector:@selector(getIconImageView)]) {
+                    id iconIV = [(MMMenuItemView *)iv getIconImageView];
+                    if ([iconIV isKindOfClass:[UIImageView class]]) t = ((UIImageView *)iconIV).tintColor;
+                }
+                if (!t && [iv respondsToSelector:@selector(textLabel)]) {
+                    id lab = [(MMMenuItemView *)iv textLabel];
+                    if ([lab isKindOfClass:[UILabel class]]) t = ((UILabel *)lab).textColor;
+                }
+                if (t) { gReuseMenuIconColor = t; break; }
+            }
+        } @catch (__unused NSException *e) {}
     } @catch (__unused NSException *e) {}
 }
 
@@ -3483,10 +3598,28 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
 - (void)layoutContentView {
     %orig;
     @try {
+        CGFloat r = ReuseImageCornerRadius();
         UIView *imgView = [self valueForKey:@"m_imageView"];
         if (imgView) {
-            imgView.layer.cornerRadius = ReuseImageCornerRadius();
+            // v52：白角——图片是预裁好的气泡图，四个角本身就是透明的；
+            // 圆角调得比原生小之后，透明角透出了图片视图自身的白色底。
+            // 底色清掉 + 保证位图带 alpha，透出来的就是聊天背景。
+            imgView.backgroundColor = [UIColor clearColor];
+            imgView.layer.opaque = NO;
+            imgView.layer.cornerRadius = r;
             imgView.layer.masksToBounds = YES;
+        }
+        // 背后垫底的那几层（气泡背景、遮罩图、加载占位、纯色背景）
+        // 若是白的，也会从透明角透出来，按同一个半径一起裁圆、底色清掉。
+        // m_imageMaskView 是遮罩本身，不要碰。
+        for (NSString *key in @[@"m_bgImageView", @"m_maskImageView", @"m_imageLoadingBackgroundView", @"plainBgView"]) {
+            UIView *v = nil;
+            @try { v = [self valueForKey:key]; } @catch (__unused NSException *e) {}
+            if (v) {
+                v.backgroundColor = [UIColor clearColor];
+                v.layer.cornerRadius = r;
+                v.layer.masksToBounds = YES;
+            }
         }
     } @catch (__unused NSException *e) {}
 }
@@ -3503,6 +3636,8 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         UIView *emoView = [self valueForKey:@"m_emoticonView"];
         UIView *imgView = emoView ? [emoView valueForKey:@"m_animatedImageView"] : nil;
         if (imgView) {
+            // v52：底色清掉，防透明表情的角透出白色（跟图片消息同理）。
+            imgView.backgroundColor = [UIColor clearColor];
             imgView.layer.cornerRadius = ReuseEmoticonCornerRadius();
             imgView.layer.masksToBounds = YES;
         }
@@ -3516,6 +3651,8 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         UIView *emoView = [self valueForKey:@"m_emoticonView"];
         UIView *imgView = emoView ? [emoView valueForKey:@"m_animatedImageView"] : nil;
         if (imgView) {
+            // v52：底色清掉，防透明表情的角透出白色（跟图片消息同理）。
+            imgView.backgroundColor = [UIColor clearColor];
             imgView.layer.cornerRadius = ReuseEmoticonCornerRadius();
             imgView.layer.masksToBounds = YES;
         }
@@ -3533,14 +3670,9 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     @try {
         CGFloat r = ReuseInputBoxCornerRadius();
         [self setBackgroundImageCornerRadius:(double)r];
-        Class shadowCls = %c(MMInputTextViewInnerShadowView);
-        if (shadowCls) {
-            for (UIView *sub in self.subviews) {
-                if ([sub isKindOfClass:shadowCls] && [sub respondsToSelector:@selector(setInnerShadowCornerRadius:)]) {
-                    [(MMInputTextViewInnerShadowView *)sub setInnerShadowCornerRadius:(double)r];
-                }
-            }
-        }
+        // v52：内阴影视图可能嵌在里面的 MMTextView 里，只扫直接子视图找不到，
+        // 递归找 + 强制重画，旧圆角的描边才不会留在那里。
+        ReuseSyncInputInnerShadow(self, r);
     } @catch (__unused NSException *e) {}
 }
 %end
