@@ -135,6 +135,15 @@
 //      CAGradientLayer（子图层画在图层自身底色之上，不用动工具栏底色，
 //      开关关了拿掉渐变层就还原），键盘背景那层若有实色先存下再清掉。
 //      开关收在设置页聊天页面组，叫「聊天页顶部底部渐变」，默认开。
+// v59：v58 两个回归：① 底部渐变层把消息全盖住了（一片空白）；
+//      ② 导航栏渐变漏到主页。原因：① 渐变层没有裁剪，工具栏 bounds 一旦
+//      不对（刚建好还没排版完、键盘面板撑大时），图层就溢出盖住整个
+//      消息区；② viewWillAppear 可能连调两次（不经过 viewWillDisappear），
+//      第二次把渐变图当成“原图”存了，离开时就还原不回去。
+//      修法：① 只在 bounds 看着像工具栏时才贴（高 40～250、宽 ≥100），
+//      贴的时候把工具栏 clipsToBounds 打开、关的时候还回去；
+//      ② 只在还没存过原图时存，用 [NSNull null] 当“已存空图”的标记，
+//      另在 viewDidDisappear 再还原一次兜底。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -404,7 +413,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v58";
+static NSString * const kReusePluginVersion = @"v59";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -1021,19 +1030,40 @@ static UIImage *ReuseChatGradientImage(BOOL dark) {
     return img;
 }
 static char kReuseNavBarOrigBgKey;
+// v59：把导航栏背景图还回去（[NSNull null] 表示原图就是空）。
+static void ReuseRestoreNavBarBackground(UINavigationBar *bar) {
+    if (!bar) return;
+    id saved = objc_getAssociatedObject(bar, &kReuseNavBarOrigBgKey);
+    if (!saved) return;
+    UIImage *orig = (saved == (id)[NSNull null]) ? nil : (UIImage *)saved;
+    [bar setBackgroundImage:orig forBarMetrics:UIBarMetricsDefault];
+    objc_setAssociatedObject(bar, &kReuseNavBarOrigBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static char kReuseChatToolbarGradientKey;
 static char kReuseToolbarKbBgOrigColorKey;
+static char kReuseToolbarClipsOrigKey;
 // v58：底部工具栏渐变——跟顶部导航栏同一套颜色，上下呼应。
 // 渐变层插到工具栏图层最底层（子图层画在图层自身底色之上，
 // 所以不用动工具栏自己的 backgroundColor，开关关了拿掉渐变层就还原）。
 // 键盘背景那层（m_keyboardBackgroundView）如果是实色子视图会盖住渐变，
 // 第一次先存下它的底色再清掉，开关关了再还回去。
+// v59：v58 把消息全盖住了——渐变层没有裁剪，工具栏 bounds 一旦不对
+// （刚建好还没排版完、键盘面板撑大时），图层就会溢出盖住整个消息区。
+// 修法：① 只在 bounds 看着像工具栏时才贴（高 40～250、宽 ≥100，
+// 否则不贴、把已贴的拿掉）；② 贴的时候把工具栏 clipsToBounds 打开，
+// 溢出也只留在工具栏里，关的时候还回去。
 static void ReuseApplyChatToolbarGradient(UIView *toolView) {
     if (!toolView) return;
     CAGradientLayer *g = objc_getAssociatedObject(toolView, &kReuseChatToolbarGradientKey);
-    if (!ReuseChatGradientEnabled()) {
+    BOOL boundsSane = (toolView.bounds.size.width >= 100 && toolView.bounds.size.height >= 40 && toolView.bounds.size.height <= 250);
+    if (!ReuseChatGradientEnabled() || !boundsSane) {
         if (g) [g removeFromSuperlayer];
         objc_setAssociatedObject(toolView, &kReuseChatToolbarGradientKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSNumber *origClips = objc_getAssociatedObject(toolView, &kReuseToolbarClipsOrigKey);
+        if (origClips) {
+            toolView.clipsToBounds = [origClips boolValue];
+            objc_setAssociatedObject(toolView, &kReuseToolbarClipsOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         UIColor *origKbBg = objc_getAssociatedObject(toolView, &kReuseToolbarKbBgOrigColorKey);
         if (origKbBg) {
             UIView *kbBg = nil;
@@ -1050,6 +1080,10 @@ static void ReuseApplyChatToolbarGradient(UIView *toolView) {
         [toolView.layer insertSublayer:g atIndex:0];
         objc_setAssociatedObject(toolView, &kReuseChatToolbarGradientKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (!objc_getAssociatedObject(toolView, &kReuseToolbarClipsOrigKey)) {
+        objc_setAssociatedObject(toolView, &kReuseToolbarClipsOrigKey, @(toolView.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    toolView.clipsToBounds = YES;
     BOOL dark = (toolView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     UIColor *c1 = nil, *c2 = nil;
     ReuseChatGradientColors(dark, &c1, &c2);
@@ -3088,8 +3122,15 @@ static char kReusePlusSwipeKey;
         if (!ReuseChatGradientEnabled()) return;
         UINavigationBar *bar = self.navigationController.navigationBar;
         if (!bar) return;
-        UIImage *orig = [bar backgroundImageForBarMetrics:UIBarMetricsDefault];
-        objc_setAssociatedObject(bar, &kReuseNavBarOrigBgKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // v59：只在还没存过原图时存。viewWillAppear 可能连调两次
+        // （不经过 viewWillDisappear，例如弹框关掉、回前台），
+        // 第二次若把渐变图当成“原图”存了，离开时就还原不回去，
+        // 导航栏渐变会漏到主页去。用 [NSNull null] 当“已存空图”的标记，
+        // 因为存 nil 会把 associated object 删掉，分不清“没存”和“存了空”。
+        if (!objc_getAssociatedObject(bar, &kReuseNavBarOrigBgKey)) {
+            UIImage *orig = [bar backgroundImageForBarMetrics:UIBarMetricsDefault];
+            objc_setAssociatedObject(bar, &kReuseNavBarOrigBgKey, orig ?: (id)[NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
         UIImage *grad = ReuseChatGradientImage(dark);
         if (grad) [bar setBackgroundImage:grad forBarMetrics:UIBarMetricsDefault];
@@ -3099,11 +3140,14 @@ static char kReusePlusSwipeKey;
     %orig;
     @try {
         // v58：离开聊天页，把导航栏背景图还回去（不然别的页面也带渐变）。
-        UINavigationBar *bar = self.navigationController.navigationBar;
-        if (!bar) return;
-        UIImage *orig = objc_getAssociatedObject(bar, &kReuseNavBarOrigBgKey);
-        [bar setBackgroundImage:orig forBarMetrics:UIBarMetricsDefault];
-        objc_setAssociatedObject(bar, &kReuseNavBarOrigBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ReuseRestoreNavBarBackground(self.navigationController.navigationBar);
+    } @catch (__unused NSException *e) {}
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    @try {
+        // v59：再还原一次兜底（防 viewWillDisappear 的还原被覆盖）。
+        ReuseRestoreNavBarBackground(self.navigationController.navigationBar);
     } @catch (__unused NSException *e) {}
 }
 - (void)viewDidAppear:(BOOL)animated {
