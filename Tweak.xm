@@ -160,6 +160,11 @@
 //      wrap 到 gReuseClownImageTargetWrap（self 就是被长按的图片 cell，
 //      一定对），文本菜单会把它清掉；setMenuItemRows 在那里追加小丑，
 //      微信按含小丑的行算布局，按钮就在正确的格子里。
+// v71：新路子——覆盖按钮。菜单项那条路八版都没走通，不再往微信的菜单数据
+//      里加项了：菜单弹出来之后，直接往面板的按钮容器里贴一个 UIButton
+//     （ReuseAddClownImageOverlayButton），位置按「复读鸡」那个格子算
+//      （同一行、下一个格子），图标和文字照着「复读鸡」抄，点按走自己的
+//      target/action；wrap 还是 operationMenuItems 抓到的那条图片。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -340,6 +345,7 @@
 - (id)menuItemContainerView;
 - (id)arrowImageView;
 - (id)menuItemViews;
+- (void)onClownImageOverlayButtonTapped:(id)sender;
 @end
 
 // v51：主页置顶折叠（头文件 MainSessionMgr.h）
@@ -381,7 +387,6 @@
 @interface MMMenuController : UIViewController
 + (id)sharedMenuController;
 - (void)setMenuVisible:(BOOL)visible animated:(BOOL)animated;
-- (void)setMenuItemRows:(id)rows;
 @end
 
 // 设置页（头文件 NewSettingViewController.h / WCTableView*.h）：
@@ -449,7 +454,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v70";
+static NSString * const kReusePluginVersion = @"v71";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -3627,77 +3632,10 @@ static UITextView *ReuseFindChatInputTextView(void) {
 }
 %end
 
-// v70：小丑改图片——在 MMMenuController.setMenuItemRows 里加「小丑」。
-// 这是过滤（白名单/黑名单/filteredMenuItems）已经跑完、行数据还没进
-// MMMenuItemData 的点：在这里追加，微信按含小丑的行算布局，按钮就在
-// 正确的格子里。wrap 用 operationMenuItems 抓到的 gReuseClownImageTargetWrap
-//（self 就是被长按的图片 cell，一定对），不再靠高亮猜。
-%hook MMMenuController
-- (void)setMenuItemRows:(id)rows {
-    id useRows = rows;
-    @try {
-        if (ReuseClownImageEnabled() && [rows isKindOfClass:[NSArray class]]) {
-            NSSet *hidden = ReuseHiddenMenuTitles();
-            if (![hidden containsObject:@"小丑"]) {
-                BOOL isLongPressMenu = NO;
-                BOOL hasClown = NO;
-                id firstItem = nil;
-                for (NSArray *row in (NSArray *)rows) {
-                    if (![row isKindOfClass:[NSArray class]]) continue;
-                    if (row.count && !firstItem) firstItem = row[0];
-                    for (id it in row) {
-                        NSString *t = nil;
-                        @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-                        if ([t isEqualToString:@"复制"] || [t isEqualToString:@"转发"]) isLongPressMenu = YES;
-                        if ([t isEqualToString:@"小丑"]) hasClown = YES;
-                    }
-                }
-                CMessageWrap *imgWrap = gReuseClownImageTargetWrap;
-                if (!imgWrap) imgWrap = ReuseHighlightedImageWrap();
-                if (!imgWrap) imgWrap = ReuseCurrentLongPressedWrap();
-                BOOL isImage = NO;
-                if (imgWrap) {
-                    unsigned int mt = 0;
-                    @try { if ([imgWrap respondsToSelector:@selector(m_uiMessageType)]) mt = [imgWrap m_uiMessageType]; } @catch (__unused NSException *e) {}
-                    if (!mt) { @try { mt = [[imgWrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {} }
-                    isImage = (mt == 3);
-                }
-                if (isLongPressMenu && isImage && !hasClown && firstItem && imgWrap) {
-                    MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
-                    if (!clownItem) {
-                        clownItem = [[[firstItem class] alloc] init];
-                        @try { [clownItem setValue:@"小丑" forKey:@"title"]; } @catch (__unused NSException *e) {}
-                    }
-                    UIImage *clownIcon = ReuseClownMenuIcon(firstItem);
-                    if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
-                    CMessageWrap *targetWrap = imgWrap;
-                    [clownItem setActionBlock:^(id item) {
-                        ReuseHideMenu();
-                        UIImage *tpl = ReuseClownImageTemplateForWrap(targetWrap);
-                        ReuseShowClownImagePicker(targetWrap, tpl);
-                    }];
-                    long long perLine = 5;
-                    @try { id v = [self valueForKey:@"_maxCountPerLine"]; if ([v respondsToSelector:@selector(longLongValue)] && [v longLongValue] > 0) perLine = [v longLongValue]; } @catch (__unused NSException *e) {}
-                    NSMutableArray *flat = [NSMutableArray array];
-                    for (NSArray *row in (NSArray *)rows) {
-                        if (![row isKindOfClass:[NSArray class]]) continue;
-                        [flat addObjectsFromArray:row];
-                    }
-                    [flat addObject:clownItem];
-                    NSMutableArray *newRows = [NSMutableArray array];
-                    for (NSUInteger i = 0; i < flat.count; i += (NSUInteger)perLine) {
-                        NSRange range = NSMakeRange(i, MIN((NSUInteger)perLine, flat.count - i));
-                        [newRows addObject:[flat subarrayWithRange:range]];
-                    }
-                    useRows = newRows;
-                }
-            }
-        }
-    } @catch (__unused NSException *e) {}
-    %orig(useRows);
-}
-%end
-
+// v71：图片小丑不在 setMenuItemRows 加了——菜单项那条路八版都没走通。
+// 改成覆盖按钮（见 ReuseAddClownImageOverlayButton）：菜单弹出来之后，
+// 自己往面板上贴一个「小丑」按钮，位置按「复读鸡」那个格子算，不经过
+// 微信的菜单项过滤和排版，位置我说了算。
 // v50：长按菜单磨砂透明 + 圆角可调 + 背景深浅可调 + 去小三角。
 // 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层深色磨砂，
 // 再盖一层用户选的颜色（深浅按模式分开调），圆角按设置页的滑杆来；
@@ -3810,6 +3748,113 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     } @catch (__unused NSException *e) {}
 }
 
+// v71：小丑改图片——覆盖按钮。菜单项那条路八版都没走通（过滤、排版、认消息，
+// 每一步都可能把按钮吃掉或放错位置），这回不走 MMMenuItem 了：菜单弹出来
+// 之后，直接往面板的按钮容器里贴一个 UIButton，位置按「复读鸡」那个格子
+// 算出来（同一行、下一个格子），图标和文字样式照着「复读鸡」抄，点按走
+// 自己的 target/action。tag 9999，重复调先把旧的清掉。
+static const NSInteger kReuseClownImageOverlayTag = 9999;
+
+static void ReuseAddClownImageOverlayButton(MMMenuContentView *contentView) {
+    if (!contentView) return;
+    @try {
+        UIView *container = nil;
+        @try { if ([contentView respondsToSelector:@selector(menuItemContainerView)]) container = [contentView menuItemContainerView]; } @catch (__unused NSException *e) {}
+        if (!container) container = contentView;
+        // 先清掉上一次贴的（layoutSubviews / updateWithData 可能重复调）。
+        for (UIView *sub in [container.subviews copy]) {
+            if (sub.tag == kReuseClownImageOverlayTag) [sub removeFromSuperview];
+        }
+        if (!ReuseClownImageEnabled()) return;
+        NSSet *hidden = ReuseHiddenMenuTitles();
+        if ([hidden containsObject:@"小丑"]) return;
+        // 是不是图片长按菜单：wrap 必须是图片（type 3）。
+        CMessageWrap *imgWrap = gReuseClownImageTargetWrap;
+        if (!imgWrap) imgWrap = ReuseHighlightedImageWrap();
+        if (!imgWrap) imgWrap = ReuseCurrentLongPressedWrap();
+        BOOL isImage = NO;
+        if (imgWrap) {
+            unsigned int mt = 0;
+            @try { if ([imgWrap respondsToSelector:@selector(m_uiMessageType)]) mt = [imgWrap m_uiMessageType]; } @catch (__unused NSException *e) {}
+            if (!mt) { @try { mt = [[imgWrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {} }
+            isImage = (mt == 3);
+        }
+        if (!isImage || !imgWrap) return;
+        // 找按钮容器里的项 view：先找「复读鸡」，找不到就拿最后一个。
+        NSArray *itemViews = nil;
+        @try { if ([contentView respondsToSelector:@selector(menuItemViews)]) itemViews = [contentView menuItemViews]; } @catch (__unused NSException *e) {}
+        if (!itemViews.count) return;
+        // 确认这是长按菜单（里面有「转发」），别往别的菜单上贴；
+        // 顺便确认没有原生「小丑」项，有就别再贴。
+        BOOL isLongPressMenu = NO;
+        UIView *fuduJiView = nil;
+        UIView *lastView = nil;
+        for (UIView *iv in itemViews) {
+            if (![iv isKindOfClass:[UIView class]]) continue;
+            lastView = iv;
+            NSString *t = nil;
+            @try { t = [[iv valueForKey:@"menuItem"] valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([t isEqualToString:@"转发"]) isLongPressMenu = YES;
+            if ([t isEqualToString:@"复读鸡"]) fuduJiView = iv;
+            if ([t isEqualToString:@"小丑"]) return;
+        }
+        if (!isLongPressMenu) return;
+        UIView *anchorView = fuduJiView ?: lastView;
+        if (!anchorView) return;
+        // 格子间距：同一行里相邻两个项的 x 差；拿不到就用锚项宽度。
+        CGFloat pitch = anchorView.frame.size.width;
+        if (itemViews.count >= 2) {
+            UIView *v0 = itemViews[0];
+            UIView *v1 = itemViews[1];
+            CGFloat d = v1.frame.origin.x - v0.frame.origin.x;
+            if (d > 0) pitch = d;
+        }
+        CGRect anchorFrame = anchorView.frame;
+        CGRect btnFrame = CGRectMake(anchorFrame.origin.x + pitch, anchorFrame.origin.y, anchorFrame.size.width, anchorFrame.size.height);
+        // 同一行没位置了（锚项已经是满行的最后一个），就不贴，别放错地方。
+        if (btnFrame.origin.x + btnFrame.size.width > container.bounds.size.width + 1) return;
+        // 按钮：跟原生项一样的构成——上面图标、下面文字，照着锚项抄位置和样式。
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+        btn.tag = kReuseClownImageOverlayTag;
+        btn.frame = btnFrame;
+        btn.backgroundColor = [UIColor clearColor];
+        UIImageView *anchorIcon = nil;
+        UILabel *anchorLabel = nil;
+        @try { if ([anchorView respondsToSelector:@selector(getIconImageView)]) anchorIcon = [(MMMenuItemView *)anchorView getIconImageView]; } @catch (__unused NSException *e) {}
+        if (!anchorIcon) { @try { if ([anchorView respondsToSelector:@selector(iconImageView)]) anchorIcon = [(MMMenuItemView *)anchorView iconImageView]; } @catch (__unused NSException *e) {} }
+        @try { if ([anchorView respondsToSelector:@selector(textLabel)]) anchorLabel = [(MMMenuItemView *)anchorView textLabel]; } @catch (__unused NSException *e) {}
+        id refItem = nil;
+        @try { refItem = [anchorView valueForKey:@"menuItem"]; } @catch (__unused NSException *e) {}
+        UIImage *clownIcon = ReuseClownMenuIcon(refItem);
+        UIImageView *iconView = [[UIImageView alloc] initWithImage:clownIcon];
+        if (anchorIcon) {
+            iconView.frame = anchorIcon.frame;
+            iconView.contentMode = anchorIcon.contentMode;
+        } else {
+            CGFloat s = MIN(btnFrame.size.width, btnFrame.size.height) * 0.45;
+            iconView.frame = CGRectMake((btnFrame.size.width - s) / 2.0, btnFrame.size.height * 0.12, s, s);
+            iconView.contentMode = UIViewContentModeScaleAspectFit;
+        }
+        [btn addSubview:iconView];
+        UILabel *label = [[UILabel alloc] init];
+        label.text = @"小丑";
+        label.textAlignment = NSTextAlignmentCenter;
+        if (anchorLabel) {
+            label.frame = anchorLabel.frame;
+            label.font = anchorLabel.font;
+            label.textColor = anchorLabel.textColor;
+        } else {
+            label.frame = CGRectMake(0, btnFrame.size.height * 0.62, btnFrame.size.width, btnFrame.size.height * 0.3);
+            label.font = [UIFont systemFontOfSize:13];
+            label.textColor = [UIColor whiteColor];
+        }
+        [btn addSubview:label];
+        [btn addTarget:contentView action:@selector(onClownImageOverlayButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [container addSubview:btn];
+        [container bringSubviewToFront:btn];
+    } @catch (__unused NSException *e) {}
+}
+
 %hook MMMenuContentView
 - (id)initWithFrame:(CGRect)frame {
     ReuseHookLog(@"MMMenuContentView initWithFrame");
@@ -3819,6 +3864,18 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     %orig;
     // v45：每次排版都把磨砂和圆角贴回最新尺寸（菜单尺寸随内容变）。
     ReuseStyleMenuContentView(self);
+    // v71：排版后把图片小丑的覆盖按钮贴回正确格子（位置按「复读鸡」算）。
+    ReuseAddClownImageOverlayButton(self);
+}
+// v71：覆盖按钮的点按——关菜单，弹系统相册，选中的照片替换被长按的图片。
+- (void)onClownImageOverlayButtonTapped:(id)sender {
+    CMessageWrap *wrap = gReuseClownImageTargetWrap;
+    if (!wrap) wrap = ReuseHighlightedImageWrap();
+    if (!wrap) wrap = ReuseCurrentLongPressedWrap();
+    if (!wrap) return;
+    ReuseHideMenu();
+    UIImage *tpl = ReuseClownImageTemplateForWrap(wrap);
+    ReuseShowClownImagePicker(wrap, tpl);
 }
 - (void)setMenuData:(id)data {
     ReuseHookLog([NSString stringWithFormat:@"setMenuData: %@", NSStringFromClass([data class])]);
@@ -3985,6 +4042,8 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     %orig;
     // v45：菜单搭好后立刻贴磨砂和圆角（排版时 layoutSubviews 还会再贴一次）。
     ReuseStyleMenuContentView(self);
+    // v71：菜单搭好后贴图片小丑的覆盖按钮（位置按「复读鸡」那个格子算）。
+    ReuseAddClownImageOverlayButton(self);
 }
 %end
 
