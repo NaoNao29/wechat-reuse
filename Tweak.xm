@@ -119,6 +119,14 @@
 //      设置页里那行滑杆（聊天页面组只剩表情包圆角和输入框圆角两行）、
 //      ImageMessageViewModel / isSender / viewModel / updateStatus 的声明。
 //      表情包圆角和输入框圆角不动（它们不卡、没白角）；其他功能一律不动。
+// v57：输入框右边圆角被麦克风的白底挡住了——麦克风是 MMGrowTextView 里的
+//      听写图标（MMGrowDictationIconView，_dictationIcon），它后面有一块白色
+//      “文字遮罩”（_textMaskView + _maskImageView），本意是挡住图标下面的
+//      输入文字，实际上盖到了输入框右边圆角上，圆角被遮成直角。听写图标只在
+//      输入框为空时才显示（有字就自动藏），所以遮罩那层本来就是多余的。
+//      新 helper ReuseClearDictationIconBackground 把图标自身底色、遮罩底色
+//      清掉、遮罩图清掉（图标本身在父类里，不受影响）；在图标自己的排版
+//      后清（updateMask 会重设遮罩），输入框排版时也再清一次。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -301,6 +309,10 @@
 @interface MMGrowTextView : UIView
 - (void)setBackgroundImageCornerRadius:(double)arg1;
 @end
+// v57：听写图标（麦克风）——MMGrowTextView 里的 _dictationIcon。
+@interface MMGrowDictationIconView : UIView
+- (void)layoutSubviews;
+@end
 @interface MMInputTextViewInnerShadowView : UIView
 - (void)setInnerShadowCornerRadius:(double)arg1;
 @end
@@ -384,7 +396,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v56";
+static NSString * const kReusePluginVersion = @"v57";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -936,6 +948,32 @@ static void ReuseSyncInputInnerShadow(UIView *view, CGFloat r) {
         return;
     }
     for (UIView *sub in view.subviews) ReuseSyncInputInnerShadow(sub, r);
+}
+
+// v57：麦克风（听写图标）后面的白色遮罩盖住了输入框右边圆角——
+// 麦克风是 MMGrowTextView 里的听写图标（MMGrowDictationIconView，
+// _dictationIcon），它后面有一块白色“文字遮罩”（_textMaskView +
+// _maskImageView），本意是挡住图标下面的输入文字，实际上盖到了
+// 输入框右边圆角上，圆角被遮成直角。听写图标只在输入框为空时才显示
+// （有字就自动藏），所以遮罩那层本来就是多余的——没字可挡。
+// 清法：图标自身底色清掉；_textMaskView 底色清掉；_maskImageView 的图
+// 清掉（它不是麦克风图标本身，图标在父类 MMDictationIconView 里，
+// 清它不影响麦克风显示）。定义在 tools 区，跟上面那个 helper 一样，
+// MMGrowTextView 的 hook 在文件末尾才用到，不用前置声明。
+static void ReuseClearDictationIconBackground(UIView *icon) {
+    if (!icon) return;
+    @try {
+        icon.backgroundColor = [UIColor clearColor];
+        UIView *textMaskView = nil;
+        @try { textMaskView = [icon valueForKey:@"_textMaskView"]; } @catch (__unused NSException *e) {}
+        if (textMaskView) textMaskView.backgroundColor = [UIColor clearColor];
+        UIImageView *maskImageView = nil;
+        @try { maskImageView = [icon valueForKey:@"_maskImageView"]; } @catch (__unused NSException *e) {}
+        if (maskImageView) {
+            maskImageView.image = nil;
+            maskImageView.backgroundColor = [UIColor clearColor];
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 // 点按那一刻（菜单还开着，cell 还高亮）取被长按消息的 RichTextView。
@@ -3694,6 +3732,22 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         }
         // v52 的递归同步保留（内阴影若在子树里，它就是对的）。
         ReuseSyncInputInnerShadow(self, r);
+        // v57：麦克风（听写图标）后面的白色遮罩盖住了输入框右边圆角，
+        // 在这里也清一次（图标自己的排版里也会清，双保险）。
+        UIView *dictationIcon = nil;
+        @try { dictationIcon = [self valueForKey:@"_dictationIcon"]; } @catch (__unused NSException *e) {}
+        ReuseClearDictationIconBackground(dictationIcon);
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+// v57：听写图标自己的排版——updateMask 会在排版时重设遮罩，
+// 在它后面清才盖得住，圆角就不会再被白底遮成直角。
+%hook MMGrowDictationIconView
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        ReuseClearDictationIconBackground(self);
     } @catch (__unused NSException *e) {}
 }
 %end
