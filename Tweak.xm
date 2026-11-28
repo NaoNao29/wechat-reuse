@@ -133,6 +133,10 @@
 // v64：图片小丑加 updateWithData 兜底——图片菜单的 operationMenuItems 会被微信
 //      的过滤（filteredMenuItems / 白名单）拦掉，文字小丑能出来是靠渲染时追加，
 //      图片也一样，渲染入口追加才稳。
+// v65：修 updateWithData 兜底拿不到 wrap——图片 cell 没有 getCurrentMessageWrap，
+//      通用搜索 ReuseWrapFromObject 的 key 里也没有 viewModel，所以按 wrap 认
+//      图片类型那步永远走不到。key 里补上 viewModel/m_viewModel，兜底里也直接
+//      从高亮 cell 的 viewModel.messageWrap 拿，类型再按 viewModel 类名双保险。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -420,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v64";
+static NSString * const kReusePluginVersion = @"v65";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -479,6 +483,7 @@ static CMessageWrap *ReuseWrapFromObjectDepth(id obj, int depth, NSMutableSet *s
     [seen addObject:ptr];
     NSArray *keys = @[@"m_messageWrap", @"m_msgWrap", @"messageWrap", @"msgWrap",
                       @"m_oMessageWrap", @"m_message", @"message",
+                      @"m_viewModel", @"viewModel",
                       @"m_cellView", @"cellView", @"m_oCellView",
                       @"m_data", @"data", @"m_oMsg", @"m_msgData", @"m_cellData",
                       @"m_messageData", @"m_oMessage", @"m_msg", @"m_oMsgWrap"];
@@ -3846,13 +3851,36 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         // 过滤已经跑完了，在这里按被长按消息的类型认：是图片
         // （m_uiMessageType == 3）就加「小丑」，跟文字小丑同一路。
         if (ReuseClownImageEnabled() && ![hidden containsObject:@"小丑"]) {
-            CMessageWrap *imgWrap = ReuseCurrentLongPressedWrap();
+            // wrap：直接从高亮 cell 的 cellView.viewModel.messageWrap 拿
+            // （图片 cell 没有 getCurrentMessageWrap，通用搜索之前也不走 viewModel，
+            //  所以 ReuseCurrentLongPressedWrap 在图片上拿不到 wrap；拿不到再走它兜底）。
+            CMessageWrap *imgWrap = nil;
+            id imgViewModel = nil;
+            @try {
+                UITableViewCell *hlCell = ReuseHighlightedMessageCell();
+                id cellView = nil;
+                if (hlCell) { @try { cellView = [hlCell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {} }
+                if (cellView && [cellView respondsToSelector:@selector(viewModel)]) {
+                    id vm = [cellView viewModel];
+                    if (vm && [vm respondsToSelector:@selector(messageWrap)]) {
+                        imgWrap = [vm messageWrap];
+                        imgViewModel = vm;
+                    }
+                }
+            } @catch (__unused NSException *e) {}
+            if (!imgWrap) imgWrap = ReuseCurrentLongPressedWrap();
             BOOL isImage = NO;
             if (imgWrap) {
                 unsigned int mt = 0;
                 @try { if ([imgWrap respondsToSelector:@selector(m_uiMessageType)]) mt = [imgWrap m_uiMessageType]; } @catch (__unused NSException *e) {}
                 if (!mt) { @try { mt = [[imgWrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {} }
                 isImage = (mt == 3);
+                // 类型号拿不到或不对时，再看 viewModel 是不是图片的
+                // （ImageMessageViewModel），双保险。
+                if (!isImage && imgViewModel) {
+                    NSString *vmCls = NSStringFromClass([imgViewModel class]);
+                    if ([vmCls isEqualToString:@"ImageMessageViewModel"]) isImage = YES;
+                }
             }
             if (isImage && imgWrap) {
                 NSArray *rowsNow = nil;
