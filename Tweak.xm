@@ -137,6 +137,10 @@
 //      通用搜索 ReuseWrapFromObject 的 key 里也没有 viewModel，所以按 wrap 认
 //      图片类型那步永远走不到。key 里补上 viewModel/m_viewModel，兜底里也直接
 //      从高亮 cell 的 viewModel.messageWrap 拿，类型再按 viewModel 类名双保险。
+// v66：v65 按钮出来了但位置错乱（左上角一个点不到的，第二行一个文字错乱的），
+//      是 operationMenuItems 和 updateWithData 两路叠加 + 渲染时多调了
+//      calculateMenuLayout、提前碰表取模板。改成只留 updateWithData 这一路，
+//      写法跟文字小丑的兜底一模一样，模板图改到点按时现取。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -424,7 +428,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v65";
+static NSString * const kReusePluginVersion = @"v66";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -1800,6 +1804,39 @@ static id gReuseClownImagePickerDelegate = nil;
 }
 @end
 
+// 按 wrap 的本地 ID 找可见 cell，拿它 viewModel 的 maskedThumbImage（原图，带气泡形状）。
+// 点「小丑」时现取（菜单渲染时不碰表，避免干扰排版）。
+static UIImage *ReuseClownImageTemplateForWrap(CMessageWrap *wrap) {
+    if (!wrap) return nil;
+    unsigned int targetID = ReuseWrapLocalID(wrap);
+    if (!targetID) return nil;
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return nil;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return nil;
+    for (UITableViewCell *cell in tv.visibleCells) {
+        id cellView = nil;
+        @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
+        if (!cellView) continue;
+        CMessageWrap *cw = ReuseWrapFromObject(cellView);
+        if (!cw || ReuseWrapLocalID(cw) != targetID) continue;
+        if ([cellView respondsToSelector:@selector(viewModel)]) {
+            id vm = [cellView viewModel];
+            if (vm && [vm respondsToSelector:@selector(maskedThumbImage)]) {
+                id img = [vm maskedThumbImage];
+                if ([img isKindOfClass:[UIImage class]]) return img;
+            }
+        }
+    }
+    return nil;
+}
+
 // 弹系统相册：wrap 是被长按的那条图片消息，templateMasked 是它现在显示的那张
 // （maskedThumbImage，带气泡形状），用来给选中的照片裁形状。
 static void ReuseShowClownImagePicker(CMessageWrap *wrap, UIImage *templateMasked) {
@@ -2088,62 +2125,10 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
 
 // v63：小丑改图片——图片消息长按菜单里加「小丑」，点后弹系统相册，
 // 选一张照片替换这条图片消息的本地显示（只改本机，不发给对方）。
+// v66：operationMenuItems 那路删掉——它加的项会被微信过滤，还会跟 updateWithData
+// 的兜底叠加出两个位置错乱的按钮（左上角一个点不到的，第二行一个文字错乱的）。
+// 只留 updateWithData 渲染时追加这一路，跟文字小丑完全一样。
 %hook ImageMessageCellView
-- (id)operationMenuItems {
-    id origItems = %orig;
-    @try {
-        if (!ReuseClownImageEnabled()) return origItems;
-        NSMutableArray *arr = nil;
-        if ([origItems isKindOfClass:[NSMutableArray class]]) arr = origItems;
-        else if ([origItems isKindOfClass:[NSArray class]]) arr = [origItems mutableCopy];
-        if (!arr) arr = [NSMutableArray array];
-        // 已有就不再加；被隐藏设置藏掉的也不加。
-        BOOL hasClown = NO;
-        for (id it in arr) {
-            NSString *t = nil;
-            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-            if ([t isEqualToString:@"小丑"]) hasClown = YES;
-        }
-        if (hasClown) return arr;
-        NSSet *hidden = ReuseHiddenMenuTitles();
-        if ([hidden containsObject:@"小丑"]) return arr;
-        // wrap：viewModel.messageWrap 是正路，拿不到再用通用搜索兜底。
-        CMessageWrap *wrap = nil;
-        @try {
-            id vm = nil;
-            if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
-            if (vm && [vm respondsToSelector:@selector(messageWrap)]) wrap = [vm messageWrap];
-        } @catch (__unused NSException *e) {}
-        if (!wrap) wrap = ReuseWrapFromObject(self);
-        if (!wrap) return arr;
-        // 现在显示的那张（带气泡形状），给选中的照片裁形状用。
-        UIImage *templateMasked = nil;
-        @try {
-            id vm = nil;
-            if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
-            if (vm && [vm respondsToSelector:@selector(maskedThumbImage)]) templateMasked = [vm maskedThumbImage];
-        } @catch (__unused NSException *e) {}
-        if (![templateMasked isKindOfClass:[UIImage class]]) templateMasked = nil;
-        // 图标颜色跟菜单里别的项取齐：拿第一项当参照。
-        id refItem = arr.count ? arr[0] : nil;
-        MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
-        UIImage *clownIcon = ReuseClownMenuIcon(refItem);
-        if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
-        CMessageWrap *targetWrap = wrap;
-        UIImage *targetTemplate = templateMasked;
-        [clownItem setActionBlock:^(id item) {
-            ReuseHideMenu();
-            ReuseShowClownImagePicker(targetWrap, targetTemplate);
-        }];
-        [clownItem setTarget:self];
-        clownItem.action = @selector(onClownImageMenuItem:);
-        [arr addObject:clownItem];
-        return arr;
-    } @catch (NSException *e) {
-        return origItems;
-    }
-}
-
 // 兜底回调：菜单点按走 target/action 分发时调用，弹系统相册。
 - (void)onClownImageMenuItem:(id)sender {
     CMessageWrap *wrap = nil;
@@ -3896,6 +3881,10 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                     }
                 }
                 if (!hasClown && firstItem) {
+                    // 跟文字小丑的兜底一模一样的写法（只换点按动作）：
+                    // 建项、染图标、actionBlock 里弹相册、追加到最后一行、setItemRows。
+                    // 不调 calculateMenuLayout、不在渲染时碰表——文字小丑就是这么跑通的，
+                    // 多出来的那两步正是 v65 位置错乱的嫌疑。
                     MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
                     if (!clownItem) {
                         clownItem = [[[firstItem class] alloc] init];
@@ -3903,50 +3892,12 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                     }
                     UIImage *clownIcon = ReuseClownMenuIcon(firstItem);
                     if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
-                    // 现在显示的那张（带气泡形状），给选中的照片裁形状用：
-                    // 从被长按的那条 cell 拿它 viewModel 的 maskedThumbImage；
-                    // 高亮 cell 拿不到就按 wrap 的本地 ID 在可见 cell 里再找一次。
-                    UIImage *templateMasked = nil;
-                    @try {
-                        unsigned int targetID = ReuseWrapLocalID(imgWrap);
-                        UIViewController *chatVC = nil;
-                        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-                            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-                            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                                if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
-                            }
-                        }
-                        if (chatVC) {
-                            UITableView *tv = ReuseFindTableView(chatVC.view);
-                            UITableViewCell *hlCell = ReuseHighlightedMessageCell();
-                            NSArray *cellsToTry = hlCell ? @[hlCell] : @[];
-                            NSMutableArray *allCells = [NSMutableArray arrayWithArray:cellsToTry];
-                            for (UITableViewCell *c in tv.visibleCells) {
-                                if (c != hlCell) [allCells addObject:c];
-                            }
-                            for (UITableViewCell *cell in allCells) {
-                                id cellView = nil;
-                                @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
-                                if (!cellView) continue;
-                                // 是被长按的那条才拿它的图（按本地 ID 认，文本重复也不怕）。
-                                CMessageWrap *cw = ReuseWrapFromObject(cellView);
-                                if (cw && targetID && ReuseWrapLocalID(cw) != targetID) continue;
-                                if (!cw && cell != hlCell) continue;
-                                if ([cellView respondsToSelector:@selector(viewModel)]) {
-                                    id vm = [cellView viewModel];
-                                    if (vm && [vm respondsToSelector:@selector(maskedThumbImage)]) {
-                                        id img = [vm maskedThumbImage];
-                                        if ([img isKindOfClass:[UIImage class]]) { templateMasked = img; break; }
-                                    }
-                                }
-                            }
-                        }
-                    } @catch (__unused NSException *e) {}
                     CMessageWrap *targetWrap = imgWrap;
-                    UIImage *targetTemplate = templateMasked;
                     [clownItem setActionBlock:^(id item) {
                         ReuseHideMenu();
-                        ReuseShowClownImagePicker(targetWrap, targetTemplate);
+                        // 模板图点按时现取（原图，带气泡形状），给选中的照片裁形状用。
+                        UIImage *tpl = ReuseClownImageTemplateForWrap(targetWrap);
+                        ReuseShowClownImagePicker(targetWrap, tpl);
                     }];
                     // 追加到最后一行；满了（>= maxCountPerLine）就另起一行。
                     long long maxPerLine = 5;
@@ -3966,10 +3917,6 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                     [lastRow addObject:clownItem];
                     if ([data respondsToSelector:@selector(setItemRows:)]) {
                         [data performSelector:@selector(setItemRows:) withObject:newRows];
-                    }
-                    // 让布局按新的行数重新算一次面板尺寸。
-                    if ([data respondsToSelector:@selector(calculateMenuLayout)]) {
-                        [data performSelector:@selector(calculateMenuLayout)];
                     }
                 }
             }
