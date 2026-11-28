@@ -129,6 +129,7 @@
 //      后清（updateMask 会重设遮罩），输入框排版时也再清一次。
 // v62：搜索框那圈黑框就是 v54 在 MMGrowTextView 背景图层上重画的边框，
 //      它会跟着输入框圆角滑杆变。聊天输入框才画这圈，搜索框里不画。
+// v63：小丑改图片——长按图片消息，菜单加「小丑」，点后弹系统相册选照片替换显示。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -188,6 +189,23 @@
 - (void)onClownMenuItem:(id)sender;
 @end
 
+// 图片消息 cell（头文件 ImageMessageCellView.h）：
+// operationMenuItems 是长按菜单项的来源；viewModel 是 BaseChatCellView 的，
+// viewModel.messageWrap 是取 wrap 的正路（ImageMessageCellView 没有 getCurrentMessageWrap）。
+@interface ImageMessageCellView : UIView
+- (id)operationMenuItems;
+- (id)viewModel;
+- (void)onClownImageMenuItem:(id)sender;
+@end
+
+// 图片消息的 view model（头文件 ImageMessageViewModel.h）：
+// maskedThumbImage 是显示的那张（已经按气泡形状遮罩过），
+// messageWrap 是 BaseMessageViewModel 的，取 wrap 用。
+@interface ImageMessageViewModel : NSObject
+- (id)maskedThumbImage;
+- (id)messageWrap;
+@end
+
 // 文本消息的 view model（头文件 TextMessageViewModel.h）：
 // cell 的显示读它缓存的 m_contentText / m_contentTextStyles，不是 wrap 的 m_nsContent。
 // 所以小丑改显示必须改这里：写 m_contentText（KVC，无 setter），
@@ -212,6 +230,7 @@
 @interface BaseMessageViewModel : BaseChatViewModel
 + (id)createMessageViewModelWithMessageWrap:(id)wrap contact:(id)contact chatContact:(id)chatContact;
 - (id)contact;
+- (id)messageWrap;
 @end
 
 // 小丑编辑页（v37）：系统 UIAlertController 只支持单行 UITextField，
@@ -398,13 +417,14 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v62";
+static NSString * const kReusePluginVersion = @"v63";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
 static BOOL ReusePlusLongPressEnabled(void);
 static BOOL ReusePlusSwipeClearEnabled(void);
 static BOOL ReuseClownEnabled(void);
+static BOOL ReuseClownImageEnabled(void);
 static CGFloat ReuseClownPopupOpacity(void);
 static CGFloat ReuseMenuCornerRadius(void);
 static CGFloat ReuseMenuBgLightAlpha(void);
@@ -1686,6 +1706,111 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
     });
 }
 
+// v63：小丑改图片——长按图片消息，菜单里加「小丑」，点后弹系统相册，
+// 选一张照片替换这条图片消息的本地显示（只改本机，不发给对方）。
+// 替换图按本地消息 ID 存着（m_uiMesLocalID，每条唯一），
+// ImageMessageViewModel 的 maskedThumbImage 被 hook 后，
+// 有替换图就直接返回替换图，cell 重配时自然显示新的；
+// 替换图要先按原图的气泡形状裁好（原 maskedThumbImage 的 alpha 就是气泡形状），
+// 不然方角照片会把气泡撑成方形。
+static NSMutableDictionary *gReuseClownImageReplacements = nil;
+
+// 把选中的照片按模板（原图的 maskedThumbImage，alpha 是气泡形状）裁好，
+// 内容按 aspect fill 铺满（居中裁掉多余的边），返回一张带气泡形状的新图。
+// 模板拿不到就直接返回原图（不裁），不让流程断掉。
+static UIImage *ReuseClownImageMaskedImage(UIImage *picked, UIImage *templateMasked) {
+    if (!picked) return nil;
+    if (!templateMasked) return picked;
+    CGSize size = templateMasked.size;
+    if (size.width <= 0 || size.height <= 0) return picked;
+    CGFloat scale = templateMasked.scale > 0 ? templateMasked.scale : [UIScreen mainScreen].scale;
+    UIGraphicsBeginImageContextWithOptions(size, NO, scale);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return picked; }
+    CGRect bounds = CGRectMake(0, 0, size.width, size.height);
+    // 用模板的 alpha 当遮罩裁剪：只留气泡里面，外面透明。
+    CGContextClipToMask(ctx, bounds, templateMasked.CGImage);
+    // aspect fill：铺满整个气泡框，居中，多余的边裁掉。
+    CGSize ps = picked.size;
+    if (ps.width <= 0 || ps.height <= 0) { UIGraphicsEndImageContext(); return picked; }
+    CGFloat sx = size.width / ps.width;
+    CGFloat sy = size.height / ps.height;
+    CGFloat s = MAX(sx, sy);
+    CGFloat w = ps.width * s, h = ps.height * s;
+    CGRect dr = CGRectMake((size.width - w) / 2.0, (size.height - h) / 2.0, w, h);
+    [picked drawInRect:dr];
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return out ?: picked;
+}
+
+// 选好照片后刷新聊天表：maskedThumbImage 的 hook 会返回替换图，
+// reloadData 让 cell 按替换图重配，显示就变成新的了。
+static void ReuseRefreshChatTableForClownImage(void) {
+    UIViewController *chatVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+        }
+    }
+    if (!chatVC) return;
+    UITableView *tv = ReuseFindTableView(chatVC.view);
+    if (!tv) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [tv reloadData];
+        [tv layoutIfNeeded];
+    });
+}
+
+// 系统相册的回调：UIImagePickerController 的 delegate 是 weak 的，
+// 得有个强引用拽着它（静态变量），不然弹出来就被释放、选完没回调。
+static id gReuseClownImagePickerDelegate = nil;
+
+@interface ReuseClownImagePickerDelegate : NSObject <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
+@property (nonatomic, assign) unsigned int targetLocalID;
+@property (nonatomic, strong) UIImage *templateMaskedImage;
+@end
+
+@implementation ReuseClownImagePickerDelegate
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<NSString *, id> *)info {
+    UIImage *picked = info[UIImagePickerControllerOriginalImage];
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    gReuseClownImagePickerDelegate = nil;
+    if (!picked || !self.targetLocalID) return;
+    UIImage *masked = ReuseClownImageMaskedImage(picked, self.templateMaskedImage);
+    if (!masked) return;
+    @synchronized (gReuseClownImageReplacements) {
+        if (!gReuseClownImageReplacements) gReuseClownImageReplacements = [NSMutableDictionary dictionary];
+        gReuseClownImageReplacements[@(self.targetLocalID)] = masked;
+    }
+    ReuseRefreshChatTableForClownImage();
+}
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    gReuseClownImagePickerDelegate = nil;
+}
+@end
+
+// 弹系统相册：wrap 是被长按的那条图片消息，templateMasked 是它现在显示的那张
+// （maskedThumbImage，带气泡形状），用来给选中的照片裁形状。
+static void ReuseShowClownImagePicker(CMessageWrap *wrap, UIImage *templateMasked) {
+    if (!wrap) return;
+    unsigned int localID = ReuseWrapLocalID(wrap);
+    if (!localID) return;
+    UIViewController *vc = ReuseTopmostViewController();
+    if (!vc) return;
+    ReuseClownImagePickerDelegate *del = [[ReuseClownImagePickerDelegate alloc] init];
+    del.targetLocalID = localID;
+    del.templateMaskedImage = templateMasked;
+    gReuseClownImagePickerDelegate = del;
+    UIImagePickerController *picker = [[UIImagePickerController alloc] init];
+    picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+    picker.allowsEditing = NO;
+    picker.delegate = del;
+    [vc presentViewController:picker animated:YES completion:nil];
+}
+
 static UIColor *ReuseDominantColorOfImage(UIImage *image) {
     CGImageRef cg = image.CGImage;
     if (!cg) return nil;
@@ -1950,6 +2075,108 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
     if (!richView) richView = ReuseFindRichTextViewInView(self);
     ReuseHideMenu();
     ReuseShowClownEdit(wrap, text, richView);
+}
+%end
+
+// v63：小丑改图片——图片消息长按菜单里加「小丑」，点后弹系统相册，
+// 选一张照片替换这条图片消息的本地显示（只改本机，不发给对方）。
+%hook ImageMessageCellView
+- (id)operationMenuItems {
+    id origItems = %orig;
+    @try {
+        if (!ReuseClownImageEnabled()) return origItems;
+        NSMutableArray *arr = nil;
+        if ([origItems isKindOfClass:[NSMutableArray class]]) arr = origItems;
+        else if ([origItems isKindOfClass:[NSArray class]]) arr = [origItems mutableCopy];
+        if (!arr) arr = [NSMutableArray array];
+        // 已有就不再加；被隐藏设置藏掉的也不加。
+        BOOL hasClown = NO;
+        for (id it in arr) {
+            NSString *t = nil;
+            @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+            if ([t isEqualToString:@"小丑"]) hasClown = YES;
+        }
+        if (hasClown) return arr;
+        NSSet *hidden = ReuseHiddenMenuTitles();
+        if ([hidden containsObject:@"小丑"]) return arr;
+        // wrap：viewModel.messageWrap 是正路，拿不到再用通用搜索兜底。
+        CMessageWrap *wrap = nil;
+        @try {
+            id vm = nil;
+            if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
+            if (vm && [vm respondsToSelector:@selector(messageWrap)]) wrap = [vm messageWrap];
+        } @catch (__unused NSException *e) {}
+        if (!wrap) wrap = ReuseWrapFromObject(self);
+        if (!wrap) return arr;
+        // 现在显示的那张（带气泡形状），给选中的照片裁形状用。
+        UIImage *templateMasked = nil;
+        @try {
+            id vm = nil;
+            if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
+            if (vm && [vm respondsToSelector:@selector(maskedThumbImage)]) templateMasked = [vm maskedThumbImage];
+        } @catch (__unused NSException *e) {}
+        if (![templateMasked isKindOfClass:[UIImage class]]) templateMasked = nil;
+        // 图标颜色跟菜单里别的项取齐：拿第一项当参照。
+        id refItem = arr.count ? arr[0] : nil;
+        MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
+        UIImage *clownIcon = ReuseClownMenuIcon(refItem);
+        if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
+        CMessageWrap *targetWrap = wrap;
+        UIImage *targetTemplate = templateMasked;
+        [clownItem setActionBlock:^(id item) {
+            ReuseHideMenu();
+            ReuseShowClownImagePicker(targetWrap, targetTemplate);
+        }];
+        [clownItem setTarget:self];
+        clownItem.action = @selector(onClownImageMenuItem:);
+        [arr addObject:clownItem];
+        return arr;
+    } @catch (NSException *e) {
+        return origItems;
+    }
+}
+
+// 兜底回调：菜单点按走 target/action 分发时调用，弹系统相册。
+- (void)onClownImageMenuItem:(id)sender {
+    CMessageWrap *wrap = nil;
+    @try {
+        id vm = nil;
+        if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
+        if (vm && [vm respondsToSelector:@selector(messageWrap)]) wrap = [vm messageWrap];
+    } @catch (__unused NSException *e) {}
+    if (!wrap) wrap = ReuseWrapFromObject(self);
+    if (!wrap) return;
+    UIImage *templateMasked = nil;
+    @try {
+        id vm = nil;
+        if ([self respondsToSelector:@selector(viewModel)]) vm = [self viewModel];
+        if (vm && [vm respondsToSelector:@selector(maskedThumbImage)]) templateMasked = [vm maskedThumbImage];
+    } @catch (__unused NSException *e) {}
+    if (![templateMasked isKindOfClass:[UIImage class]]) templateMasked = nil;
+    ReuseHideMenu();
+    ReuseShowClownImagePicker(wrap, templateMasked);
+}
+%end
+
+// v63：小丑改图片的显示——有替换图就直接返回替换图（已经裁成气泡形状），
+// cell 重配时自然显示新的；没有就走原来的。
+%hook ImageMessageViewModel
+- (id)maskedThumbImage {
+    @try {
+        id wrap = nil;
+        if ([self respondsToSelector:@selector(messageWrap)]) wrap = [self messageWrap];
+        if (wrap) {
+            unsigned int localID = ReuseWrapLocalID(wrap);
+            if (localID) {
+                UIImage *rep = nil;
+                @synchronized (gReuseClownImageReplacements) {
+                    rep = gReuseClownImageReplacements[@(localID)];
+                }
+                if (rep) return rep;
+            }
+        }
+    } @catch (NSException *e) {}
+    return %orig;
 }
 %end
 
@@ -2245,12 +2472,12 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         default: return nil;
     }
 }
-// v48：分组——功能（4 个开关）、小丑弹窗（透明度滑杆）、
+// v48：分组——功能（5 个开关）、小丑弹窗（透明度滑杆）、
 // 输入体验（光标开关 + 4 个可调参数滑杆）、菜单（隐藏按钮、圆角、
 // 背景深浅×2、背景颜色）。开关的 tag 沿用原来的行号
-// （0、1、2、3、5），这样 onReuseSettingSwitchFlipped 不用改。
+// （0、1、2、3、18、5），这样 onReuseSettingSwitchFlipped 不用改。
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 0) return 4;
+    if (s == 0) return 5;
     if (s == 2) return 5;
     if (s == 3) return 5;
     if (s == 5) return 2;
@@ -2488,14 +2715,14 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
-    // 开关行：第 0 组 4 行（tag 0～3），第 2 组 1 行（光标，tag 5）。
+    // 开关行：第 0 组 5 行（tag 0～3、18），第 2 组 1 行（光标，tag 5）。
     NSArray *titles = nil;
     NSArray *icons = nil;
     NSInteger tag = 0;
     if (ip.section == 0) {
-        titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息"];
-        icons = @[@"arrow.up.arrow.down", @"plus.circle", @"delete.left", @"theatermasks"];
-        tag = ip.row;
+        titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息", @"小丑改图片"];
+        icons = @[@"arrow.up.arrow.down", @"plus.circle", @"delete.left", @"theatermasks", @"photo"];
+        tag = (ip.row == 4) ? 18 : ip.row;
     } else {  // section 2
         titles = @[@"光标平滑滑动"];
         icons = @[@"text.cursor"];
@@ -2514,6 +2741,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         case 1: sw.on = ReusePlusLongPressEnabled(); break;
         case 2: sw.on = ReusePlusSwipeClearEnabled(); break;
         case 3: sw.on = ReuseClownEnabled(); break;
+        case 18: sw.on = ReuseClownImageEnabled(); break;
         case 5: sw.on = ReuseSmoothCursorEnabled(); break;
         default: break;
     }
@@ -2552,6 +2780,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         case 1: key = @"WeChatReusePlusLongPressEnabled"; break;
         case 2: key = @"WeChatReusePlusSwipeClearEnabled"; break;
         case 3: key = @"WeChatReuseClownEnabled"; break;
+        case 18: key = @"WeChatReuseClownImageEnabled"; break;
         case 5: key = @"WeChatReuseSmoothCursorEnabled"; break;
         default: return;
     }
@@ -3055,6 +3284,13 @@ static BOOL ReusePlusSwipeClearEnabled(void) {
 }
 static BOOL ReuseClownEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseClownEnabled"];
+    if (!v) return YES;
+    return [v boolValue];
+}
+
+// v63：小丑改图片开关，默认开；关了长按图片菜单里就不出现「小丑」。
+static BOOL ReuseClownImageEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseClownImageEnabled"];
     if (!v) return YES;
     return [v boolValue];
 }
