@@ -43,15 +43,20 @@
 //      只靠 view model 自己的 resetLayoutCache + calculateContentTextSize
 //      重算（算尺寸要先把文本解析成样式，样式也跟着重算了），
 //      本地 ID 认消息、清行高、震动反馈都保留。
-// v50：两件事。① 菜单面板自适应高度——v49 抠小三角那招没管用，
-//      原因找着了：长按上面的消息，菜单在消息下面、多的那截在上面；
-//      长按下面的消息，菜单在消息上面、多的那截在下面。
-//      多的那截总在小三角那头，说明面板高度是按固定值算的，
-//      没跟着按钮走。改成按按钮算：取所有可见按钮的外接矩形，
-//      上下左右各留一点边就是面板，有多少按钮就多高；
-//      按钮还没排好位时回退到抠小三角的算法。
-//      ② 设置页背景里的蓝、紫、粉三团光晕移除——只留渐变 + 奶白，
-//      干净的输入法磨砂。
+// v51：六件事。① 设置页头像不显示——之前要求用户名和头像地址都非空才画
+//      头像，地址取不到就一直 fallback 蓝徽标；现在用户名直接从 MMContext
+//      拿，联系人链路拿不到就按用户名从通讯录缓存、数据库再找，
+//      只要有用户名就画头像，地址为空也行（头像组件开了自动更新，
+//      会按用户名自己去取）。② 设置页顶部文字改插件名 WeChatReuse
+//      （导航栏标题和头部昵称的 fallback；里面那个「消息复用」功能开关不动）。
+//      ③ 主页置顶折叠可调——MainSessionMgr 的 minTopCountToFold 本来就是
+//      可写的属性，默认 7；hook getter 返回设置页的值（1～20），
+//      拖完滑杆立刻刷新主页。④ 消息图片和表情包圆角分开调——图片在
+//      ImageMessageCellView 的 m_imageView，表情在 EmoticonMessageCellView
+//      的 m_emoticonView 里那个 m_animatedImageView，各 0～30，默认 8。
+//      ⑤ 菜单高度继续修——优先用菜单项容器的 frame（就是原版面板那块），
+//      拿不到再按按钮算。⑥ 底部输入框圆角可调——调 MMGrowTextView 的
+//      setBackgroundImageCornerRadius:，0～30，默认 10，每次排版都重调。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -214,6 +219,33 @@
 - (id)menuItemViews;
 @end
 
+// v51：主页置顶折叠（头文件 MainSessionMgr.h）
+// _minTopCountToFold 是可写的属性，默认 7；hook getter 返回设置页的值。
+@interface MainSessionMgr : NSObject
+- (long long)minTopCountToFold;
+- (void)setMinTopCountToFold:(long long)arg1;
+- (void)updateMainSessionList;
+- (void)onNeedReload;
+@end
+
+// v51：消息图片、表情包、输入框（头文件 ImageMessageCellView.h、
+// EmoticonMessageCellView.h、MMGrowTextView.h、MMInputTextViewInnerShadowView.h）
+@interface ImageMessageCellView : UIView
+- (void)layoutContentView;
+@end
+@interface EmoticonMessageCellView : UIView
+- (void)layoutContentView;
+@end
+@interface AppEmoticonMessageCellView : UIView
+- (void)layoutContentView;
+@end
+@interface MMGrowTextView : UIView
+- (void)setBackgroundImageCornerRadius:(double)arg1;
+@end
+@interface MMInputTextViewInnerShadowView : UIView
+- (void)setInnerShadowCornerRadius:(double)arg1;
+@end
+
 @interface MMMenuItemView : UIView
 @property (nonatomic, strong) id menuItem;
 @property (nonatomic, weak) id delegate;
@@ -282,7 +314,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v50";
+static NSString * const kReusePluginVersion = @"v51";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -302,6 +334,11 @@ static CGFloat ReuseCursorPollInterval(void);
 static CGFloat ReuseCursorAnimDuration(void);
 static CGFloat ReuseCursorWidth(void);
 static CGFloat ReuseCursorBlinkInterval(void);
+// v51：置顶折叠阈值、消息图片圆角、表情包圆角、输入框圆角。
+static long long ReuseFoldTopCount(void);
+static CGFloat ReuseImageCornerRadius(void);
+static CGFloat ReuseEmoticonCornerRadius(void);
+static CGFloat ReuseInputBoxCornerRadius(void);
 static void ReuseSetupSmoothCursorFromToolView(id toolView);
 static UITextView *ReuseFindChatInputTextView(void);
 static void ReuseSmoothCursorSetup(UITextView *tv);
@@ -1859,10 +1896,28 @@ static void ReuseSelfHeadInfo(NSString **usrNameOut, NSString **headImgUrlOut) {
     if (usrNameOut) *usrNameOut = nil;
     if (headImgUrlOut) *headImgUrlOut = nil;
     @try {
+        // 用户名直接拿——MMContext 有现成的类方法，比走联系人链路稳。
+        NSString *userName = nil;
+        if ([%c(MMContext) respondsToSelector:@selector(currentUserName)]) userName = [%c(MMContext) currentUserName];
         id contact = ReuseSelfContact();
-        if (!contact) return;
-        if (usrNameOut && [contact respondsToSelector:@selector(m_nsUsrName)]) *usrNameOut = [contact m_nsUsrName];
-        if (headImgUrlOut && [contact respondsToSelector:@selector(m_nsHeadImgUrl)]) *headImgUrlOut = [contact m_nsHeadImgUrl];
+        // 联系人链路没拿到，就按用户名从通讯录里再找一次（先缓存、再查库）。
+        if (!contact && userName.length) {
+            id context = [%c(MMContext) currentContext];
+            id center = context ? [context serviceCenter] : nil;
+            id mgr = center ? [center getService:%c(CContactMgr)] : nil;
+            if (mgr) {
+                if ([mgr respondsToSelector:@selector(getContactByNameFromCache:)]) contact = [mgr getContactByNameFromCache:userName];
+                if (!contact && [mgr respondsToSelector:@selector(getContactByName:)]) contact = [mgr getContactByName:userName];
+                if (!contact && [mgr respondsToSelector:@selector(getContactByNameFromDB:)]) contact = [mgr getContactByNameFromDB:userName];
+            }
+        }
+        NSString *headUrl = nil;
+        if (contact) {
+            if (!userName.length && [contact respondsToSelector:@selector(m_nsUsrName)]) userName = [contact m_nsUsrName];
+            if ([contact respondsToSelector:@selector(m_nsHeadImgUrl)]) headUrl = [contact m_nsHeadImgUrl];
+        }
+        if (usrNameOut) *usrNameOut = userName;
+        if (headImgUrlOut) *headImgUrlOut = headUrl;
     } @catch (__unused NSException *e) {}
 }
 
@@ -1903,7 +1958,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
 @implementation ReuseSettingsViewController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"消息复用";
+    self.title = @"WeChatReuse";
     // v48：背景彻底重做——磨砂不要了，改成自己画的渐变 + 三团彩色光晕。
     // 磨砂糊的是背后那页白色的微信设置页，糊完还是白，所以怎么修都白；
     // 自己画的底色不依赖背后是什么，浅色粉彩、深色深空，稳稳地好看。
@@ -1939,7 +1994,9 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     UIView *avatarView = nil;
     NSString *usrName = nil, *headImgUrl = nil;
     ReuseSelfHeadInfo(&usrName, &headImgUrl);
-    if (usrName.length && headImgUrl.length) {
+    // 只要有用户名就画头像——头像地址可能为空，MMHeadImageView 开了自动更新，
+    // 会按用户名自己去取头像；之前要求地址也非空，取不到地址就一直 fallback 蓝徽标。
+    if (usrName.length) {
         @try {
             Class headCls = %c(MMHeadImageView);
             if (headCls) avatarView = [[headCls alloc] initWithUsrName:usrName headImgUrl:headImgUrl bAutoUpdate:YES bRoundCorner:YES];
@@ -1967,7 +2024,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     }
     UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 82, header.bounds.size.width, 22)];
     NSString *nick = ReuseSelfNickName();
-    nameLabel.text = nick.length ? nick : @"消息复用";
+    nameLabel.text = nick.length ? nick : @"WeChatReuse";
     nameLabel.font = [UIFont boldSystemFontOfSize:19];
     nameLabel.textAlignment = NSTextAlignmentCenter;
     nameLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2003,13 +2060,15 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         ReuseRefreshSettingsBackground(self);
     }
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 6; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
     switch (s) {
         case 0: return @"功能";
         case 1: return @"小丑弹窗";
         case 2: return @"输入体验";
         case 3: return @"菜单";
+        case 4: return @"主页";
+        case 5: return @"聊天页面";
         default: return nil;
     }
 }
@@ -2021,6 +2080,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (s == 0) return 4;
     if (s == 2) return 5;
     if (s == 3) return 5;
+    if (s == 5) return 3;
     return 1;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -2100,6 +2160,80 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         c.imageView.image = [UIImage systemImageNamed:@"paintpalette"];
         c.imageView.tintColor = [UIColor systemBlueColor];
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    // v51：主页组——置顶折叠数量：几个置顶就触发折叠，1～20，默认 7（微信原版）。
+    if (ip.section == 4) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"foldTopRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"foldTopRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        long long n = ReuseFoldTopCount();
+        c.textLabel.text = [NSString stringWithFormat:@"置顶折叠 · %lld 个", n];
+        c.imageView.image = [UIImage systemImageNamed:@"pin.fill"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 1;
+        slider.maximumValue = 20;
+        slider.value = n;
+        slider.tag = 13;
+        [slider addTarget:self action:@selector(onFoldTopCountSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    // v51：聊天页面组——消息图片圆角、表情包圆角、输入框圆角，分开调。
+    if (ip.section == 5 && ip.row == 0) {  // 消息图片圆角，0（方角）～30（很圆），默认 8。
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"imageRadiusRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"imageRadiusRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat r = ReuseImageCornerRadius();
+        c.textLabel.text = [NSString stringWithFormat:@"消息图片圆角 · %d", (int)r];
+        c.imageView.image = [UIImage systemImageNamed:@"photo"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0;
+        slider.maximumValue = 30;
+        slider.value = r;
+        slider.tag = 14;
+        [slider addTarget:self action:@selector(onImageRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 5 && ip.row == 1) {  // 表情包圆角，0～30，默认 8。
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"emoticonRadiusRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"emoticonRadiusRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat r = ReuseEmoticonCornerRadius();
+        c.textLabel.text = [NSString stringWithFormat:@"表情包圆角 · %d", (int)r];
+        c.imageView.image = [UIImage systemImageNamed:@"face.smiling"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0;
+        slider.maximumValue = 30;
+        slider.value = r;
+        slider.tag = 15;
+        [slider addTarget:self action:@selector(onEmoticonRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 5 && ip.row == 2) {  // 输入框圆角，0（方角）～30（很圆），默认 10。
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"inputBoxRadiusRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"inputBoxRadiusRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat r = ReuseInputBoxCornerRadius();
+        c.textLabel.text = [NSString stringWithFormat:@"输入框圆角 · %d", (int)r];
+        c.imageView.image = [UIImage systemImageNamed:@"rectangle.roundedbottom"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0;
+        slider.maximumValue = 30;
+        slider.value = r;
+        slider.tag = 16;
+        [slider addTarget:self action:@selector(onInputBoxRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
@@ -2302,6 +2436,60 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     NSIndexPath *ip = [NSIndexPath indexPathForRow:1 inSection:3];
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
     cell.textLabel.text = [NSString stringWithFormat:@"菜单圆角 · %d", (int)r];
+}
+
+// v51：置顶折叠数量——存完立刻让主页刷新，折叠条马上按新阈值出现/消失。
+- (void)onFoldTopCountSliderChanged:(UISlider *)slider {
+    long long n = (long long)llround(slider.value);
+    if (n < 1) n = 1;
+    if (n > 20) n = 20;
+    [[NSUserDefaults standardUserDefaults] setInteger:n forKey:@"WeChatReuseFoldTopCount"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:0 inSection:4];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"置顶折叠 · %lld 个", n];
+    @try {
+        id context = [%c(MMContext) currentContext];
+        id center = context ? [context serviceCenter] : nil;
+        id mgr = center ? [center getService:%c(MainSessionMgr)] : nil;
+        if (mgr && [mgr respondsToSelector:@selector(updateMainSessionList)]) [mgr updateMainSessionList];
+    } @catch (__unused NSException *e) {}
+}
+
+// v51：消息图片圆角——圆角是每次排版时现取的，拖完滑杆，进聊天页就有。
+- (void)onImageRadiusSliderChanged:(UISlider *)slider {
+    CGFloat r = slider.value;
+    if (r < 0) r = 0;
+    if (r > 30) r = 30;
+    [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseImageCornerRadius"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:0 inSection:5];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"消息图片圆角 · %d", (int)r];
+}
+
+// v51：表情包圆角。
+- (void)onEmoticonRadiusSliderChanged:(UISlider *)slider {
+    CGFloat r = slider.value;
+    if (r < 0) r = 0;
+    if (r > 30) r = 30;
+    [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseEmoticonCornerRadius"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:1 inSection:5];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"表情包圆角 · %d", (int)r];
+}
+
+// v51：输入框圆角——圆角是每次排版时现取的，拖完滑杆，回聊天页就有。
+- (void)onInputBoxRadiusSliderChanged:(UISlider *)slider {
+    CGFloat r = slider.value;
+    if (r < 0) r = 0;
+    if (r > 30) r = 30;
+    [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"WeChatReuseInputBoxCornerRadius"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:2 inSection:5];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"输入框圆角 · %d", (int)r];
 }
 // v47：菜单背景深浅滑杆——浅色/深色分开存，下次弹菜单就用新的。
 - (void)onMenuBgLightSliderChanged:(UISlider *)slider {
@@ -2802,6 +2990,47 @@ static CGFloat ReuseCursorBlinkInterval(void) {
     return f;
 }
 
+// v51：主页置顶折叠——几个置顶就触发折叠，默认 7（微信原版），范围 1～20。
+static long long ReuseFoldTopCount(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseFoldTopCount"];
+    if (!v) return 7;
+    long long n = [v longLongValue];
+    if (n < 1) n = 1;
+    if (n > 20) n = 20;
+    return n;
+}
+
+// v51：消息图片圆角，默认 8，范围 0～30。
+static CGFloat ReuseImageCornerRadius(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseImageCornerRadius"];
+    if (!v) return 8;
+    CGFloat r = [v floatValue];
+    if (r < 0) r = 0;
+    if (r > 30) r = 30;
+    return r;
+}
+
+// v51：表情包圆角，默认 8，范围 0～30（大部分表情包是透明底 PNG，
+// 圆角只在方形表情包上看得出来，这是正常的）。
+static CGFloat ReuseEmoticonCornerRadius(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseEmoticonCornerRadius"];
+    if (!v) return 8;
+    CGFloat r = [v floatValue];
+    if (r < 0) r = 0;
+    if (r > 30) r = 30;
+    return r;
+}
+
+// v51：底部输入框圆角，默认 10，范围 0～30。
+static CGFloat ReuseInputBoxCornerRadius(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseInputBoxCornerRadius"];
+    if (!v) return 10;
+    CGFloat r = [v floatValue];
+    if (r < 0) r = 0;
+    if (r > 30) r = 30;
+    return r;
+}
+
 // ---------- 平滑光标（SmoothCursor 风格） ----------
 // 给聊天输入框装平滑光标：管理器挂在输入框上（associated object），
 // 输入框销毁时管理器跟着销毁，自动取消监听、恢复系统光标。
@@ -2946,33 +3175,39 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
             if (arrow) arrow.alpha = 0;
         }
         // 面板区域：自适应高度——按按钮多少算，不用固定高度。
-        // 取所有可见按钮的外接矩形，上下左右各留一点边，就是面板；
-        // 有多少按钮就多高，不多一截、不少一截。
-        // 小三角那截本来就不在按钮框里，自然被抠掉。
-        // 按钮还没排好位（frame 还是空的）时回退到抠小三角的算法。
+        // 优先用菜单项容器的 frame——它就是原版面板那块（带原版的内边距），
+        // 最准；容器拿不到或跟内容视图一样大时，再按按钮的外接矩形算
+        // （上下左右各留一点边）；按钮还没排好位时回退到抠小三角的算法。
+        // 小三角那截本来就不在容器/按钮框里，自然被抠掉。
         CGRect panelRect = contentView.bounds;
-        NSArray *itemViews = nil;
-        if ([contentView respondsToSelector:@selector(menuItemViews)]) itemViews = [contentView menuItemViews];
-        CGRect box = CGRectNull;
-        for (UIView *iv in itemViews) {
-            if (!iv || iv.hidden) continue;
-            CGRect f = [iv convertRect:iv.bounds toView:contentView];
-            if (CGRectIsEmpty(f)) continue;
-            box = CGRectIsNull(box) ? f : CGRectUnion(box, f);
-        }
-        if (!CGRectIsNull(box) && box.size.height > 0) {
-            panelRect = CGRectInset(box, -10, -12);
-            panelRect = CGRectIntersection(panelRect, contentView.bounds);
+        UIView *containerView = nil;
+        if ([contentView respondsToSelector:@selector(menuItemContainerView)]) containerView = [contentView menuItemContainerView];
+        if (containerView && !CGRectIsEmpty(containerView.frame) && containerView.frame.size.height < contentView.bounds.size.height - 1) {
+            panelRect = containerView.frame;
         } else {
-            UIView *arrowView = nil;
-            if ([contentView respondsToSelector:@selector(arrowImageView)]) arrowView = [contentView arrowImageView];
-            if (arrowView && !CGRectIsEmpty(arrowView.frame)) {
-                CGRect af = arrowView.frame;
-                if (af.origin.y + af.size.height >= contentView.bounds.size.height - 1) {
-                    panelRect = CGRectMake(0, 0, contentView.bounds.size.width, af.origin.y);
-                } else if (af.origin.y <= 1) {
-                    CGFloat top = af.origin.y + af.size.height;
-                    panelRect = CGRectMake(0, top, contentView.bounds.size.width, contentView.bounds.size.height - top);
+            NSArray *itemViews = nil;
+            if ([contentView respondsToSelector:@selector(menuItemViews)]) itemViews = [contentView menuItemViews];
+            CGRect box = CGRectNull;
+            for (UIView *iv in itemViews) {
+                if (!iv || iv.hidden) continue;
+                CGRect f = [iv convertRect:iv.bounds toView:contentView];
+                if (CGRectIsEmpty(f)) continue;
+                box = CGRectIsNull(box) ? f : CGRectUnion(box, f);
+            }
+            if (!CGRectIsNull(box) && box.size.height > 0) {
+                panelRect = CGRectInset(box, -8, -8);
+                panelRect = CGRectIntersection(panelRect, contentView.bounds);
+            } else {
+                UIView *arrowView = nil;
+                if ([contentView respondsToSelector:@selector(arrowImageView)]) arrowView = [contentView arrowImageView];
+                if (arrowView && !CGRectIsEmpty(arrowView.frame)) {
+                    CGRect af = arrowView.frame;
+                    if (af.origin.y + af.size.height >= contentView.bounds.size.height - 1) {
+                        panelRect = CGRectMake(0, 0, contentView.bounds.size.width, af.origin.y);
+                    } else if (af.origin.y <= 1) {
+                        CGFloat top = af.origin.y + af.size.height;
+                        panelRect = CGRectMake(0, top, contentView.bounds.size.width, contentView.bounds.size.height - top);
+                    }
                 }
             }
         }
@@ -3225,6 +3460,85 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         return;
     }
     %orig;
+}
+%end
+
+// v51：主页置顶折叠——阈值是 MainSessionMgr 上的可写属性，默认 7。
+// 直接 hook getter 返回设置页的值，微信每次判断折不折都走这里，
+// 不怕实现里别处又把它改回 7。
+%hook MainSessionMgr
+- (long long)minTopCountToFold {
+    return ReuseFoldTopCount();
+}
+%end
+
+// v51：消息图片圆角——图片在 ImageMessageCellView 的 m_imageView 里
+// （YYAsyncImageView，UIImageView 子类，头文件里没有 getter，走 KVC）。
+// 注意：图片本身还被微信的气泡遮罩裁着，圆角调大可能被遮罩盖住，
+// 调小一定有效；先按这个来，遮罩那层不动（动它会改气泡形状）。
+%hook ImageMessageCellView
+- (void)layoutContentView {
+    %orig;
+    @try {
+        UIView *imgView = [self valueForKey:@"m_imageView"];
+        if (imgView) {
+            imgView.layer.cornerRadius = ReuseImageCornerRadius();
+            imgView.layer.masksToBounds = YES;
+        }
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+// v51：表情包圆角——表情在 EmoticonMessageCellView 的 m_emoticonView 里，
+// 真正的图片是它里面那个 m_animatedImageView（UIImageView）。
+// 应用内分享的表情包是 AppEmoticonMessageCellView，自己也有一份
+// m_emoticonView 和 layoutContentView，单独再 hook 一次。
+%hook EmoticonMessageCellView
+- (void)layoutContentView {
+    %orig;
+    @try {
+        UIView *emoView = [self valueForKey:@"m_emoticonView"];
+        UIView *imgView = emoView ? [emoView valueForKey:@"m_animatedImageView"] : nil;
+        if (imgView) {
+            imgView.layer.cornerRadius = ReuseEmoticonCornerRadius();
+            imgView.layer.masksToBounds = YES;
+        }
+    } @catch (__unused NSException *e) {}
+}
+%end
+%hook AppEmoticonMessageCellView
+- (void)layoutContentView {
+    %orig;
+    @try {
+        UIView *emoView = [self valueForKey:@"m_emoticonView"];
+        UIView *imgView = emoView ? [emoView valueForKey:@"m_animatedImageView"] : nil;
+        if (imgView) {
+            imgView.layer.cornerRadius = ReuseEmoticonCornerRadius();
+            imgView.layer.masksToBounds = YES;
+        }
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+// v51：底部输入框圆角——输入框的圆角是 MMGrowTextView 的背景图，
+// 微信自己有 setBackgroundImageCornerRadius: 这个接口，
+// 直接调它，圆角能调大也能调小；每次排版都重调一次，
+// 多行变高也不会丢。里面的内阴影视图（如果有）也同步调。
+%hook MMGrowTextView
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        CGFloat r = ReuseInputBoxCornerRadius();
+        [self setBackgroundImageCornerRadius:(double)r];
+        Class shadowCls = %c(MMInputTextViewInnerShadowView);
+        if (shadowCls) {
+            for (UIView *sub in self.subviews) {
+                if ([sub isKindOfClass:shadowCls] && [sub respondsToSelector:@selector(setInnerShadowCornerRadius:)]) {
+                    [(MMInputTextViewInnerShadowView *)sub setInnerShadowCornerRadius:(double)r];
+                }
+            }
+        }
+    } @catch (__unused NSException *e) {}
 }
 %end
 
