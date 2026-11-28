@@ -1963,7 +1963,7 @@ static UIImage *ReuseAvatarImageFromSettingPage(UIView *view) {
     Class headCls = %c(MMHeadImageView);
     if (headCls && [view isKindOfClass:headCls]) {
         id inner = nil;
-        if ([view respondsToSelector:@selector(headImageView)]) inner = [view headImageView];
+        if ([view respondsToSelector:@selector(headImageView)]) inner = [(MMHeadImageView *)view headImageView];
         if ([inner isKindOfClass:[UIImageView class]]) {
             UIImage *img = ((UIImageView *)inner).image;
             if (img) return img;
