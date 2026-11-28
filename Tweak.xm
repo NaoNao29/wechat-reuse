@@ -207,6 +207,8 @@
 // 菜单内容视图（头文件 MMMenuContentView.h）
 @interface MMMenuContentView : UIView
 - (void)updateWithData:(id)data animated:(BOOL)animated;
+- (void)setCustomBackgroundColor:(id)color;
+- (id)menuItemContainerView;
 @end
 
 @interface MMMenuItemView : UIView
@@ -2558,7 +2560,7 @@ static UITextView *ReuseFindChatInputTextView(void) {
 // 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层超薄磨砂
 // （跟小丑弹窗同款），圆角按设置页的滑杆来；磨砂只建一次，之后只改
 // 尺寸和圆角。箭头不裁——contentView 本身不开 masksToBounds，只裁磨砂层。
-static void ReuseStyleMenuContentView(UIView *contentView) {
+static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     if (!contentView) return;
     @try {
         CGFloat r = ReuseMenuCornerRadius();
