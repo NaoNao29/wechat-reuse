@@ -165,6 +165,9 @@
 //     （ReuseAddClownImageOverlayButton），位置按「复读鸡」那个格子算
 //      （同一行、下一个格子），图标和文字照着「复读鸡」抄，点按走自己的
 //      target/action；wrap 还是 operationMenuItems 抓到的那条图片。
+//      运行 #88 构建失败：iconImageView 没在接口里声明，编译不过。
+// v72：v71 的构建修复——删掉那行没声明的 iconImageView 兜底，只用已声明
+//      的 getIconImageView 拿锚项的图标框；覆盖按钮本身没变。
 //      v41 理解错了（以为是弹窗暗，给卡片加了底色托亮；卡片本身是亮的，
 //      截图里看得出来）。真正变暗的是全屏那层黑色遮罩：原来黑色 0.4，
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
@@ -454,7 +457,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v71";
+static NSString * const kReusePluginVersion = @"v72";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -3821,7 +3824,6 @@ static void ReuseAddClownImageOverlayButton(MMMenuContentView *contentView) {
         UIImageView *anchorIcon = nil;
         UILabel *anchorLabel = nil;
         @try { if ([anchorView respondsToSelector:@selector(getIconImageView)]) anchorIcon = [(MMMenuItemView *)anchorView getIconImageView]; } @catch (__unused NSException *e) {}
-        if (!anchorIcon) { @try { if ([anchorView respondsToSelector:@selector(iconImageView)]) anchorIcon = [(MMMenuItemView *)anchorView iconImageView]; } @catch (__unused NSException *e) {} }
         @try { if ([anchorView respondsToSelector:@selector(textLabel)]) anchorLabel = [(MMMenuItemView *)anchorView textLabel]; } @catch (__unused NSException *e) {}
         id refItem = nil;
         @try { refItem = [anchorView valueForKey:@"menuItem"]; } @catch (__unused NSException *e) {}
