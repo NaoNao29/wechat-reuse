@@ -417,10 +417,11 @@
 // （在 cell 坐标系里，KVC 读），viewModel 继承自 BaseChatCellView。
 @interface CommonMessageCellView : UIView
 - (id)viewModel;
+- (id)getBgImageView;  // 气泡背景图，frame 就是气泡实际位置
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v73";
+static NSString * const kReusePluginVersion = @"v74";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -429,6 +430,11 @@ static BOOL ReusePlusSwipeClearEnabled(void);
 static BOOL ReuseClownEnabled(void);
 static BOOL ReuseAntiRecallEnabled(void);
 static void ReuseAntiRecallRefreshVisibleLabels(void);
+static CGFloat ReuseAntiRecallLabelFontSize(void);
+static CGFloat ReuseAntiRecallLabelWeight(void);
+static NSArray<NSString *> *ReuseAntiRecallLabelColorNames(void);
+static NSString *ReuseAntiRecallLabelColorName(void);
+static UIColor *ReuseAntiRecallLabelColor(void);
 static CGFloat ReuseClownPopupOpacity(void);
 static CGFloat ReuseMenuCornerRadius(void);
 static CGFloat ReuseMenuBgLightAlpha(void);
@@ -1913,7 +1919,36 @@ static BOOL ReuseAntiRecallWrapIsMine(id wrap) {
     return NO;
 }
 static const NSInteger kReuseAntiRecallLabelTag = 987631;
-// 给一个消息 cell 贴/藏「已撤回」标签，位置照气泡边框 frame 算。
+// 气泡在 cell 坐标系里的实际 frame。v73 用 m_bubbleBorderFrame 算，
+// 结果标签贴到气泡左上角去了（那个 frame 原点不是 cell 坐标），
+// v74 改成拿气泡背景图/图片本体的实际 frame 换算到 cell 坐标。
+static CGRect ReuseAntiRecallBubbleFrame(UIView *cellView) {
+    // 气泡背景图（文本等）和图片本体（图片消息）都试，取面积大的那个——
+    // 真正的气泡/内容是大的，小尾巴/缩略图是小的，这样两种消息都不会贴错。
+    CGRect best = CGRectZero;
+    @try {
+        UIView *bg = [(CommonMessageCellView *)cellView getBgImageView];
+        if ([bg isKindOfClass:[UIView class]] && !bg.hidden && !CGRectIsEmpty(bg.bounds)) {
+            CGRect f = [bg convertRect:bg.bounds toView:cellView];
+            if (f.size.width * f.size.height > best.size.width * best.size.height) best = f;
+        }
+    } @catch (__unused id e) {}
+    @try {
+        UIView *img = [cellView valueForKey:@"m_imageView"];
+        if ([img isKindOfClass:[UIView class]] && !img.hidden && !CGRectIsEmpty(img.bounds)) {
+            CGRect f = [img convertRect:img.bounds toView:cellView];
+            if (f.size.width * f.size.height > best.size.width * best.size.height) best = f;
+        }
+    } @catch (__unused id e) {}
+    if (!CGRectIsEmpty(best)) return best;
+    @try {
+        NSValue *v = [cellView valueForKey:@"m_bubbleBorderFrame"];
+        if ([v isKindOfClass:[NSValue class]]) return [v CGRectValue];
+    } @catch (__unused id e) {}
+    return CGRectZero;
+}
+// 给一个消息 cell 贴/藏「已撤回」标签：对方发的贴气泡右边垂直居中，
+// 自己发的贴气泡左边垂直居中。字号/颜色/粗细读设置，每次排版都套用。
 static void ReuseAntiRecallLayoutLabel(UIView *cellView) {
     UILabel *label = (UILabel *)[cellView viewWithTag:kReuseAntiRecallLabelTag];
     if (!ReuseAntiRecallEnabled() || ReuseAntiRecallIDSet().count == 0) {
@@ -1928,8 +1963,7 @@ static void ReuseAntiRecallLayoutLabel(UIView *cellView) {
         id wrap = vm ? [(BaseMessageViewModel *)vm messageWrap] : nil;
         if (wrap && ReuseAntiRecallIsRecalledWrap(wrap)) {
             isSender = [(BaseMessageViewModel *)vm isSender];
-            NSValue *v = [cellView valueForKey:@"m_bubbleBorderFrame"];
-            if ([v isKindOfClass:[NSValue class]]) bubble = [v CGRectValue];
+            bubble = ReuseAntiRecallBubbleFrame(cellView);
             if (!CGRectIsEmpty(bubble)) show = YES;
         }
     } @catch (__unused id e) { show = NO; }
@@ -1940,11 +1974,12 @@ static void ReuseAntiRecallLayoutLabel(UIView *cellView) {
     if (!label) {
         label = [[UILabel alloc] init];
         label.tag = kReuseAntiRecallLabelTag;
-        label.font = [UIFont systemFontOfSize:15];
-        label.textColor = [UIColor colorWithRed:0.90 green:0.22 blue:0.20 alpha:1.0];
         label.backgroundColor = [UIColor clearColor];
         [cellView addSubview:label];
     }
+    label.font = [UIFont systemFontOfSize:ReuseAntiRecallLabelFontSize()
+                                   weight:ReuseAntiRecallLabelWeight()];
+    label.textColor = ReuseAntiRecallLabelColor();
     label.text = isSender ? @"已撤回 →" : @"← 已撤回";
     [label sizeToFit];
     CGFloat w = label.bounds.size.width;
@@ -2423,7 +2458,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
 // 背景深浅×2、背景颜色）。开关的 tag 沿用原来的行号
 // （0、1、2、3、5），这样 onReuseSettingSwitchFlipped 不用改。
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 0) return 5;
+    if (s == 0) return 8;
     if (s == 2) return 5;
     if (s == 3) return 5;
     if (s == 5) return 2;
@@ -2661,7 +2696,57 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
-    // 开关行：第 0 组 5 行（tag 0～3、19），第 2 组 1 行（光标，tag 5）。
+    // v74：防撤回标签调节——(0,5) 字号滑杆，(0,6) 颜色，(0,7) 粗细滑杆，
+    // 紧跟在防撤回开关下面。拖了/选了立刻存并刷新可见标签。
+    if (ip.section == 0 && ip.row == 5) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"antiRecallFontRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"antiRecallFontRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        CGFloat f = ReuseAntiRecallLabelFontSize();
+        c.textLabel.text = [NSString stringWithFormat:@"已撤回标签字号 · %d", (int)f];
+        c.imageView.image = [UIImage systemImageNamed:@"textformat.size"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 10;
+        slider.maximumValue = 24;
+        slider.value = f;
+        slider.tag = 20;
+        [slider addTarget:self action:@selector(onAntiRecallFontSizeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 0 && ip.row == 6) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"antiRecallColorRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"antiRecallColorRow"];
+        c.textLabel.text = @"已撤回标签颜色";
+        c.detailTextLabel.text = ReuseAntiRecallLabelColorName();
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        c.imageView.image = [UIImage systemImageNamed:@"paintpalette"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    if (ip.section == 0 && ip.row == 7) {
+        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"antiRecallWeightRow"];
+        if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"antiRecallWeightRow"];
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallLabelWeight"];
+        CGFloat t = v ? [v floatValue] : 0.392f;
+        c.textLabel.text = [NSString stringWithFormat:@"已撤回标签粗细 · %d%%", (int)(t * 100)];
+        c.imageView.image = [UIImage systemImageNamed:@"bold"];
+        c.imageView.tintColor = [UIColor systemBlueColor];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0;
+        slider.maximumValue = 1;
+        slider.value = t;
+        slider.tag = 21;
+        [slider addTarget:self action:@selector(onAntiRecallWeightSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = slider;
+        c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
+        return c;
+    }
+    // 开关行：第 0 组前 5 行（tag 0～3、19），第 2 组 1 行（光标，tag 5）。
     NSArray *titles = nil;
     NSArray *icons = nil;
     NSInteger tag = 0;
@@ -2700,6 +2785,10 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (ip.section == 3 && ip.row == 4) {  // 菜单背景颜色，点进去选。
         [self reuseShowMenuBgColorPicker];
+        return;
+    }
+    if (ip.section == 0 && ip.row == 6) {  // 已撤回标签颜色，点进去选。
+        [self reuseShowAntiRecallColorPicker];
         return;
     }
     if (ip.section != 3 || ip.row != 0) return;
@@ -2849,6 +2938,46 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     }
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+// v74：已撤回标签颜色选择——点 (0,6) 弹出预设，选了立刻存并刷新标签。
+- (void)reuseShowAntiRecallColorPicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"已撤回标签颜色" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *name in ReuseAntiRecallLabelColorNames()) {
+        [alert addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [[NSUserDefaults standardUserDefaults] setObject:name forKey:@"WeChatReuseAntiRecallLabelColor"];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            NSIndexPath *ip = [NSIndexPath indexPathForRow:6 inSection:0];
+            UITableViewCell *cell = [weakSelf.tableView cellForRowAtIndexPath:ip];
+            cell.detailTextLabel.text = name;
+            ReuseAntiRecallRefreshVisibleLabels();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// v74：已撤回标签字号/粗细滑杆——拖了立刻存并刷新标签。
+- (void)onAntiRecallFontSizeSliderChanged:(UISlider *)slider {
+    CGFloat f = slider.value;
+    if (f < 10) f = 10;
+    if (f > 24) f = 24;
+    [[NSUserDefaults standardUserDefaults] setFloat:f forKey:@"WeChatReuseAntiRecallLabelFontSize"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:5 inSection:0];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"已撤回标签字号 · %d", (int)f];
+    ReuseAntiRecallRefreshVisibleLabels();
+}
+- (void)onAntiRecallWeightSliderChanged:(UISlider *)slider {
+    CGFloat t = slider.value;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    [[NSUserDefaults standardUserDefaults] setFloat:t forKey:@"WeChatReuseAntiRecallLabelWeight"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSIndexPath *ip = [NSIndexPath indexPathForRow:7 inSection:0];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+    cell.textLabel.text = [NSString stringWithFormat:@"已撤回标签粗细 · %d%%", (int)(t * 100)];
+    ReuseAntiRecallRefreshVisibleLabels();
 }
 // v48：光标四个可调参数——拖了立刻存，下次打字就用新的。
 - (void)onCursorPollSliderChanged:(UISlider *)slider {
@@ -3239,6 +3368,48 @@ static BOOL ReuseAntiRecallEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallEnabled"];
     if (!v) return YES;
     return [v boolValue];
+}
+// v74：防撤回标签字号，10～24，默认 15。
+static CGFloat ReuseAntiRecallLabelFontSize(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallLabelFontSize"];
+    if (!v) return 15;
+    CGFloat f = [v floatValue];
+    if (f < 10) f = 10;
+    if (f > 24) f = 24;
+    return f;
+}
+// v74：防撤回标签粗细，存 0～1，映射到字重 Light(-0.4)～Black(0.62)，
+// 默认存的值对应 Regular(0)。
+static CGFloat ReuseAntiRecallLabelWeight(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallLabelWeight"];
+    CGFloat t = v ? [v floatValue] : 0.392f;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    return -0.4f + t * 1.02f;
+}
+// v74：防撤回标签颜色，预设选，默认红色，存颜色名。
+static NSArray<NSString *> *ReuseAntiRecallLabelColorNames(void) {
+    return @[@"红色", @"橙色", @"黄色", @"绿色", @"蓝色", @"紫色", @"粉色", @"黑色", @"灰色", @"白色"];
+}
+static UIColor *ReuseAntiRecallLabelColorForName(NSString *name) {
+    if ([name isEqualToString:@"橙色"]) return [UIColor colorWithRed:0.95 green:0.55 blue:0.10 alpha:1];
+    if ([name isEqualToString:@"黄色"]) return [UIColor colorWithRed:0.90 green:0.70 blue:0.05 alpha:1];
+    if ([name isEqualToString:@"绿色"]) return [UIColor colorWithRed:0.15 green:0.70 blue:0.30 alpha:1];
+    if ([name isEqualToString:@"蓝色"]) return [UIColor colorWithRed:0.10 green:0.45 blue:0.95 alpha:1];
+    if ([name isEqualToString:@"紫色"]) return [UIColor colorWithRed:0.55 green:0.30 blue:0.90 alpha:1];
+    if ([name isEqualToString:@"粉色"]) return [UIColor colorWithRed:0.95 green:0.40 blue:0.65 alpha:1];
+    if ([name isEqualToString:@"黑色"]) return [UIColor blackColor];
+    if ([name isEqualToString:@"灰色"]) return [UIColor colorWithRed:0.55 green:0.55 blue:0.55 alpha:1];
+    if ([name isEqualToString:@"白色"]) return [UIColor whiteColor];
+    return [UIColor colorWithRed:0.90 green:0.22 blue:0.20 alpha:1];  // 默认「红色」。
+}
+static NSString *ReuseAntiRecallLabelColorName(void) {
+    NSString *name = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallLabelColor"];
+    if (!name || ![ReuseAntiRecallLabelColorNames() containsObject:name]) return @"红色";
+    return name;
+}
+static UIColor *ReuseAntiRecallLabelColor(void) {
+    return ReuseAntiRecallLabelColorForName(ReuseAntiRecallLabelColorName());
 }
 
 // v39：小丑弹窗背景透明度（磨砂透明可调），默认 0.7；
