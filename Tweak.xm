@@ -150,6 +150,7 @@
 @property (nonatomic, assign) unsigned int m_uiMessageType; // 1 = 文本
 @property (nonatomic, copy) NSString *m_nsFromUsr;
 @property (nonatomic, assign) unsigned int m_uiMesLocalID; // 本地消息 ID，每条消息唯一
+@property (nonatomic, assign) long long m_n64MesSvrID;       // 服务器消息 ID（防撤回对号用）
 @end
 
 // 聊天页 VC，8.x 常见名：BaseMsgContentViewController / CMessageContentViewController
@@ -212,6 +213,8 @@
 @interface BaseMessageViewModel : BaseChatViewModel
 + (id)createMessageViewModelWithMessageWrap:(id)wrap contact:(id)contact chatContact:(id)chatContact;
 - (id)contact;
+- (id)messageWrap;   // 防撤回：cell 显示的是哪条消息
+- (BOOL)isSender;    // 防撤回：自己发的还是对方发的（标签贴哪边）
 @end
 
 // 小丑编辑页（v37）：系统 UIAlertController 只支持单行 UITextField，
@@ -397,14 +400,35 @@
 + (id)getDefaultHeadImage:(id)arg1;
 @end
 
+// v73 防撤回：MessageRevokeMgr 是撤回处理入口（头文件 MessageRevokeMgr.h）。
+// onRevokeMsg: 是收到对方撤回时的入口；addRevokeWrap:... 是往聊天里加撤回提示，
+// originMsgWrap 就是被撤回的原消息；replaceRevokedMsg: 是把原消息换成提示。
+@interface MessageRevokeMgr : NSObject
+- (void)onRevokeMsg:(id)wrap;
+- (void)addRevokeWrap:(id)wrap toChat:(id)chat originMsgWrap:(id)origin;
+- (void)addRevokeWrapNewFormat:(id)wrap toChat:(id)chat originMsgWrap:(id)origin;
+- (void)addRevokeWrapLegacy:(id)wrap toChat:(id)chat originMsgWrap:(id)origin;
+- (void)replaceRevokedMsg:(id)arg;
+- (void)batchReplaceRevokedMsg:(id)arg;
+@end
+
+// v73 防撤回：CommonMessageCellView 是文本/图片等消息 cell 的公共父类
+// （头文件 CommonMessageCellView.h），m_bubbleBorderFrame 是气泡边框的 frame
+// （在 cell 坐标系里，KVC 读），viewModel 继承自 BaseChatCellView。
+@interface CommonMessageCellView : UIView
+- (id)viewModel;
+@end
+
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v62";
+static NSString * const kReusePluginVersion = @"v73";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
 static BOOL ReusePlusLongPressEnabled(void);
 static BOOL ReusePlusSwipeClearEnabled(void);
 static BOOL ReuseClownEnabled(void);
+static BOOL ReuseAntiRecallEnabled(void);
+static void ReuseAntiRecallRefreshVisibleLabels(void);
 static CGFloat ReuseClownPopupOpacity(void);
 static CGFloat ReuseMenuCornerRadius(void);
 static CGFloat ReuseMenuBgLightAlpha(void);
@@ -1807,6 +1831,155 @@ static UIImage *ReuseClownMenuIcon(id copyItem) {
     return ReuseMatchedSymbolIcon(@"theatermasks", copyItem);
 }
 
+// v73 防撤回：对方撤回时拦下处理流程，原消息保留、不出撤回提示，
+// 并把被撤回消息的 ID 记下来，聊天页给它的气泡旁贴红色「已撤回」标签
+// （跟用户给的参考图一样：对方发的贴气泡右边「← 已撤回」）。
+// ID 存 NSUserDefaults，微信重启后标签还在。svrID 和 localID 都存，
+// 哪个对上都算（XML 里抠到的是 svrID，originMsgWrap 上两个都有）。
+static NSMutableSet *ReuseAntiRecallIDSet(void) {
+    static NSMutableSet *set = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        set = [NSMutableSet set];
+        NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:@"WeChatReuseAntiRecallIDs"];
+        for (id s in saved) {
+            if ([s isKindOfClass:[NSString class]]) [set addObject:s];
+        }
+    });
+    return set;
+}
+static void ReuseAntiRecallSaveIDs(void) {
+    NSMutableSet *set = ReuseAntiRecallIDSet();
+    NSArray *arr = nil;
+    @synchronized (set) { arr = [set allObjects]; }
+    if (arr.count > 4000) arr = [arr subarrayWithRange:NSMakeRange(arr.count - 4000, 4000)];
+    [[NSUserDefaults standardUserDefaults] setObject:arr forKey:@"WeChatReuseAntiRecallIDs"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+static void ReuseAntiRecallRecordIDs(long long svrID, unsigned int localID) {
+    if (svrID == 0 && localID == 0) return;
+    NSMutableSet *set = ReuseAntiRecallIDSet();
+    @synchronized (set) {
+        if (svrID != 0) [set addObject:[NSString stringWithFormat:@"s:%lld", svrID]];
+        if (localID != 0) [set addObject:[NSString stringWithFormat:@"l:%u", localID]];
+    }
+    ReuseAntiRecallSaveIDs();
+}
+static void ReuseAntiRecallRecordWrap(id wrap) {
+    if (!wrap) return;
+    long long svr = 0;
+    unsigned int loc = 0;
+    @try { svr = [(CMessageWrap *)wrap m_n64MesSvrID]; } @catch (__unused id e) {}
+    @try { loc = [(CMessageWrap *)wrap m_uiMesLocalID]; } @catch (__unused id e) {}
+    ReuseAntiRecallRecordIDs(svr, loc);
+}
+// 从撤回 sysmsg 的 XML 里抠原消息的 svrID（<newmsgid>）和 localID（<msgid>）。
+static void ReuseAntiRecallRecordFromRevokeXML(NSString *xml) {
+    if (![xml isKindOfClass:[NSString class]] || xml.length == 0) return;
+    long long svr = 0;
+    unsigned int loc = 0;
+    NSRange r = [xml rangeOfString:@"<newmsgid>"];
+    if (r.location != NSNotFound) {
+        svr = [[xml substringFromIndex:r.location + r.length] longLongValue];
+    }
+    r = [xml rangeOfString:@"<msgid>"];
+    if (r.location != NSNotFound) {
+        loc = (unsigned int)[[xml substringFromIndex:r.location + r.length] longLongValue];
+    }
+    ReuseAntiRecallRecordIDs(svr, loc);
+}
+static BOOL ReuseAntiRecallIsRecalledWrap(id wrap) {
+    if (!wrap) return NO;
+    NSMutableSet *set = ReuseAntiRecallIDSet();
+    if (set.count == 0) return NO;
+    long long svr = 0;
+    unsigned int loc = 0;
+    @try { svr = [(CMessageWrap *)wrap m_n64MesSvrID]; } @catch (__unused id e) {}
+    @try { loc = [(CMessageWrap *)wrap m_uiMesLocalID]; } @catch (__unused id e) {}
+    @synchronized (set) {
+        if (svr != 0 && [set containsObject:[NSString stringWithFormat:@"s:%lld", svr]]) return YES;
+        if (loc != 0 && [set containsObject:[NSString stringWithFormat:@"l:%u", loc]]) return YES;
+    }
+    return NO;
+}
+// 这条消息是不是我自己发的（自己撤回的不拦，照常出提示）。
+static BOOL ReuseAntiRecallWrapIsMine(id wrap) {
+    if (!wrap) return NO;
+    @try {
+        NSString *from = [(CMessageWrap *)wrap m_nsFromUsr];
+        NSString *me = [%c(MMContext) currentUserName];
+        if (from.length && me.length && [from isEqualToString:me]) return YES;
+    } @catch (__unused id e) {}
+    return NO;
+}
+static const NSInteger kReuseAntiRecallLabelTag = 987631;
+// 给一个消息 cell 贴/藏「已撤回」标签，位置照气泡边框 frame 算。
+static void ReuseAntiRecallLayoutLabel(UIView *cellView) {
+    UILabel *label = (UILabel *)[cellView viewWithTag:kReuseAntiRecallLabelTag];
+    if (!ReuseAntiRecallEnabled() || ReuseAntiRecallIDSet().count == 0) {
+        if (label) label.hidden = YES;
+        return;
+    }
+    BOOL show = NO;
+    BOOL isSender = NO;
+    CGRect bubble = CGRectZero;
+    @try {
+        id vm = [(CommonMessageCellView *)cellView viewModel];
+        id wrap = vm ? [(BaseMessageViewModel *)vm messageWrap] : nil;
+        if (wrap && ReuseAntiRecallIsRecalledWrap(wrap)) {
+            isSender = [(BaseMessageViewModel *)vm isSender];
+            NSValue *v = [cellView valueForKey:@"m_bubbleBorderFrame"];
+            if ([v isKindOfClass:[NSValue class]]) bubble = [v CGRectValue];
+            if (!CGRectIsEmpty(bubble)) show = YES;
+        }
+    } @catch (__unused id e) { show = NO; }
+    if (!show) {
+        if (label) label.hidden = YES;
+        return;
+    }
+    if (!label) {
+        label = [[UILabel alloc] init];
+        label.tag = kReuseAntiRecallLabelTag;
+        label.font = [UIFont systemFontOfSize:15];
+        label.textColor = [UIColor colorWithRed:0.90 green:0.22 blue:0.20 alpha:1.0];
+        label.backgroundColor = [UIColor clearColor];
+        [cellView addSubview:label];
+    }
+    label.text = isSender ? @"已撤回 →" : @"← 已撤回";
+    [label sizeToFit];
+    CGFloat w = label.bounds.size.width;
+    CGFloat h = label.bounds.size.height;
+    CGFloat x = isSender ? (bubble.origin.x - w - 8)
+                         : (bubble.origin.x + bubble.size.width + 8);
+    CGFloat y = bubble.origin.y + (bubble.size.height - h) / 2.0;
+    label.frame = CGRectMake(x, y, w, h);
+    label.hidden = NO;
+    [cellView bringSubviewToFront:label];
+}
+static void ReuseAntiRecallLayoutInView(UIView *view) {
+    Class cls = NSClassFromString(@"CommonMessageCellView");
+    if (cls && [view isKindOfClass:cls]) ReuseAntiRecallLayoutLabel(view);
+    for (UIView *sub in view.subviews) ReuseAntiRecallLayoutInView(sub);
+}
+// 撤回刚被拦下时，当前聊天页可见消息的标签立刻贴上，不用等滑动/重进。
+static void ReuseAntiRecallRefreshVisibleLabels(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            UIViewController *chatVC = nil;
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                if (chatVC) break;
+            }
+            if (!chatVC) return;
+            UITableView *tv = ReuseFindTableView(chatVC.view);
+            if (!tv) return;
+            for (UITableViewCell *cell in tv.visibleCells) {
+                ReuseAntiRecallLayoutInView(cell.contentView);
+            }
+        } @catch (__unused id e) {}
+    });
+}
+
 // MMMenuItem，菜单控制器再拿去显示。所以最正的插入点就是这个方法：
 // %orig 拿回原数组，开关开、且本条消息有文本（getCurrentMessageWrap.m_nsContent
 // 非空）时，追加一个 initWithTitle:@"复用" 的 MMMenuItem，点按走 actionBlock。
@@ -2250,7 +2423,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
 // 背景深浅×2、背景颜色）。开关的 tag 沿用原来的行号
 // （0、1、2、3、5），这样 onReuseSettingSwitchFlipped 不用改。
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 0) return 4;
+    if (s == 0) return 5;
     if (s == 2) return 5;
     if (s == 3) return 5;
     if (s == 5) return 2;
@@ -2488,14 +2661,14 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.45];
         return c;
     }
-    // 开关行：第 0 组 4 行（tag 0～3），第 2 组 1 行（光标，tag 5）。
+    // 开关行：第 0 组 5 行（tag 0～3、19），第 2 组 1 行（光标，tag 5）。
     NSArray *titles = nil;
     NSArray *icons = nil;
     NSInteger tag = 0;
     if (ip.section == 0) {
-        titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息"];
-        icons = @[@"arrow.up.arrow.down", @"plus.circle", @"delete.left", @"theatermasks"];
-        tag = ip.row;
+        titles = @[@"消息复用", @"长按加号进设置", @"左滑加号清空输入框", @"小丑改消息", @"防撤回"];
+        icons = @[@"arrow.up.arrow.down", @"plus.circle", @"delete.left", @"theatermasks", @"arrow.uturn.backward"];
+        tag = (ip.row == 4) ? 19 : ip.row;
     } else {  // section 2
         titles = @[@"光标平滑滑动"];
         icons = @[@"text.cursor"];
@@ -2515,6 +2688,7 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         case 2: sw.on = ReusePlusSwipeClearEnabled(); break;
         case 3: sw.on = ReuseClownEnabled(); break;
         case 5: sw.on = ReuseSmoothCursorEnabled(); break;
+        case 19: sw.on = ReuseAntiRecallEnabled(); break;
         default: break;
     }
     [sw addTarget:self action:@selector(onReuseSettingSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
@@ -2553,10 +2727,13 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
         case 2: key = @"WeChatReusePlusSwipeClearEnabled"; break;
         case 3: key = @"WeChatReuseClownEnabled"; break;
         case 5: key = @"WeChatReuseSmoothCursorEnabled"; break;
+        case 19: key = @"WeChatReuseAntiRecallEnabled"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
     [[NSUserDefaults standardUserDefaults] synchronize];
+    // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。
+    if (sw.tag == 19) ReuseAntiRecallRefreshVisibleLabels();
     // 平滑光标开关：切了立刻生效，不用等下次进聊天页。
     // 关：一次性拆掉所有窗口的光标（聊天、朋友圈、搜索、评论……）；
     // 开：聊天输入框立刻装上，其他窗口点进去打字时由通用 hook 装。
@@ -3055,6 +3232,11 @@ static BOOL ReusePlusSwipeClearEnabled(void) {
 }
 static BOOL ReuseClownEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseClownEnabled"];
+    if (!v) return YES;
+    return [v boolValue];
+}
+static BOOL ReuseAntiRecallEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallEnabled"];
     if (!v) return YES;
     return [v boolValue];
 }
@@ -3770,6 +3952,64 @@ static BOOL ReuseIsInsideInputToolView(UIView *view) {
     @try {
         ReuseClearDictationIconBackground(self);
     } @catch (__unused NSException *e) {}
+}
+%end
+
+// v73 防撤回：拦下对方撤回的处理——原消息保留、不出撤回提示，
+// 只记下被撤回消息的 ID，聊天页贴红色「已撤回」标签。
+// 自己撤回的不拦（照常出提示）。几层都拦，任一层生效都保住原消息：
+// onRevokeMsg: 是入口，addRevokeWrap:... 带原消息（记 ID 最准），
+// replaceRevokedMsg:/batchReplaceRevokedMsg: 是把原消息换成提示那一步。
+%hook MessageRevokeMgr
+- (void)onRevokeMsg:(id)wrap {
+    if (!ReuseAntiRecallEnabled() || ReuseAntiRecallWrapIsMine(wrap)) { %orig; return; }
+    @try {
+        ReuseAntiRecallRecordFromRevokeXML([(CMessageWrap *)wrap m_nsContent]);
+    } @catch (__unused id e) {}
+    ReuseAntiRecallRefreshVisibleLabels();
+    // 不调 %orig：原消息保留，不出撤回提示。
+}
+- (void)addRevokeWrap:(id)wrap toChat:(id)chat originMsgWrap:(id)origin {
+    if (!ReuseAntiRecallEnabled() || ReuseAntiRecallWrapIsMine(origin)) { %orig; return; }
+    ReuseAntiRecallRecordWrap(origin);
+    ReuseAntiRecallRefreshVisibleLabels();
+}
+- (void)addRevokeWrapNewFormat:(id)wrap toChat:(id)chat originMsgWrap:(id)origin {
+    if (!ReuseAntiRecallEnabled() || ReuseAntiRecallWrapIsMine(origin)) { %orig; return; }
+    ReuseAntiRecallRecordWrap(origin);
+    ReuseAntiRecallRefreshVisibleLabels();
+}
+- (void)addRevokeWrapLegacy:(id)wrap toChat:(id)chat originMsgWrap:(id)origin {
+    if (!ReuseAntiRecallEnabled() || ReuseAntiRecallWrapIsMine(origin)) { %orig; return; }
+    ReuseAntiRecallRecordWrap(origin);
+    ReuseAntiRecallRefreshVisibleLabels();
+}
+- (void)replaceRevokedMsg:(id)arg {
+    if (!ReuseAntiRecallEnabled()) { %orig; return; }
+    if ([arg isKindOfClass:%c(CMessageWrap)]) {
+        if (ReuseAntiRecallWrapIsMine(arg)) { %orig; return; }
+        ReuseAntiRecallRecordWrap(arg);
+    }
+    ReuseAntiRecallRefreshVisibleLabels();
+}
+- (void)batchReplaceRevokedMsg:(id)arg {
+    if (!ReuseAntiRecallEnabled()) { %orig; return; }
+    if ([arg isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)arg) {
+            if ([item isKindOfClass:%c(CMessageWrap)] && !ReuseAntiRecallWrapIsMine(item)) {
+                ReuseAntiRecallRecordWrap(item);
+            }
+        }
+    }
+    ReuseAntiRecallRefreshVisibleLabels();
+}
+%end
+
+// v73 防撤回标签：消息 cell 排版完，照气泡位置贴/藏红色「已撤回」。
+%hook CommonMessageCellView
+- (void)layoutSubviews {
+    %orig;
+    ReuseAntiRecallLayoutLabel(self);
 }
 %end
 
