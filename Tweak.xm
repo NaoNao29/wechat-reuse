@@ -134,6 +134,8 @@
 //      浅色下白底直接被压成灰。改成跟随模式——浅色下只用 0.2
 //      （轻微压暗、突出弹窗即可），深色下保持 0.4；切模式时再调一遍。
 //      v41 加的那层卡片底色留着（卡片在浅色下本来就该亮着）。
+// v75：小丑改消息弹窗换成 iOS 26+ 液态玻璃样式（UIGlassEffect 卡片、胶囊玻璃按钮、
+//      填充式输入框），透明度滑杆改管玻璃着色浓度；iOS 26 以下保持 v42 样式。
 // 方案：Theos + Logos，越狱机安装 .deb / dylib
 // v10：按 8.0.80 完整头文件（本地 8.0.80/Main/WeChat/）重写核心逻辑。
 //      头文件是 8.0.80 的，真机是 8.0.79，方法名已用真机诊断交叉验证过，
@@ -142,6 +144,7 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 // ---------- 声明：按 8.0.80 头文件，只写我们用到的成员 ----------
 
@@ -421,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"v74";
+static NSString * const kReusePluginVersion = @"v75";
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -1335,99 +1338,179 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     // 所以磨砂改成超薄材质（SystemUltraThinMaterial，比之前的
     // SystemMaterial 透得多，背景看得见、但糊着），再给卡片加一圈
     // 1pt 的白边（35% 透明）当边缘高光；透明度滑杆照旧管玻璃层。
-    CGFloat cardW = 270;
+    // v75：iOS 26+ 换成系统液态玻璃（UIGlassEffect）：卡片 300 宽、连续曲率圆角 32，
+    // 去掉手加的白边和底色托层（系统玻璃自带高光/折射）；按钮改成两个胶囊玻璃按钮
+    // （取消 = 普通玻璃，保存 = 蓝色着色玻璃），去掉横竖分割线；输入框改成圆角 12
+    // 的浅色填充底。透明度滑杆在玻璃上改管着色浓度（玻璃层不能调 alpha，会失效），
+    // 滑到 30% 及以下用 clear 玻璃。iOS 26 以下走原来 v42 的毛玻璃样式，一点不变。
+    // 全部用运行时调用，SDK 里没有这些类也能编过。
+    Class glassCls = NSClassFromString(@"UIGlassEffect");
+    BOOL useGlass = (glassCls != nil);
+    CGFloat cardW = useGlass ? 300 : 270;
     CGFloat cardH = 300;
+    CGFloat radius = useGlass ? 32 : 13;
     CGFloat cardX = (self.view.bounds.size.width - cardW) / 2;
     CGFloat cardY = (self.view.bounds.size.height - cardH) / 2;
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(cardX, cardY, cardW, cardH)];
     card.backgroundColor = [UIColor clearColor];
-    card.layer.cornerRadius = 13;
-    card.layer.masksToBounds = YES;
-    card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [[UIColor colorWithWhite:1.0 alpha:0.35] CGColor];
+    card.layer.cornerRadius = radius;
+    if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     [self.view addSubview:card];
     self.clownCardView = card;
     self.clownCardOriginalY = cardY;
-    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
-    glass.frame = card.bounds;
-    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    glass.layer.cornerRadius = 13;
-    glass.layer.masksToBounds = YES;
-    // v39：磨砂透明度可调（设置页里小丑开关下面那行滑杆，默认 0.7）。
-    // 只调玻璃这一层，内容是卡片的直接子视图，不受影响。
-    glass.alpha = ReuseClownPopupOpacity();
-    [card addSubview:glass];
-    // v41：浅色模式下弹窗会变暗——原因是磨砂是超薄材质、非常透，
-    // 后面那层黑色半透明遮罩（0.4）透过来，把卡片染暗了。
-    // 加一层跟随系统的底色（浅色下是白、深色下是黑）把卡片托住：
-    // 浅色下变白托亮，深色下还是黑玻璃，不影响深色效果。
-    UIView *tint = [[UIView alloc] initWithFrame:card.bounds];
-    tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    tint.backgroundColor = [UIColor systemBackgroundColor];
-    tint.alpha = 0.35;
-    tint.layer.cornerRadius = 13;
-    tint.layer.masksToBounds = YES;
-    [card addSubview:tint];
+    CGFloat op = ReuseClownPopupOpacity();
+    if (useGlass) {
+        // 玻璃要露出自己的边缘高光，卡片不裁边、不描边。
+        card.layer.masksToBounds = NO;
+        NSInteger glassStyle = (op <= 0.3) ? 1 : 0; // 0 = regular，1 = clear
+        UIVisualEffect *effect = nil;
+        SEL withStyle = sel_registerName("effectWithStyle:");
+        if ([glassCls respondsToSelector:withStyle]) {
+            effect = ((UIVisualEffect *(*)(id, SEL, NSInteger))objc_msgSend)(glassCls, withStyle, glassStyle);
+        } else {
+            effect = [[glassCls alloc] init];
+        }
+        // 着色：跟随模式的底色，浓度由滑杆决定（0.2→0，1.0→0.4）。
+        SEL setTint = sel_registerName("setTintColor:");
+        if ([effect respondsToSelector:setTint]) {
+            CGFloat tintA = (op - 0.2) * 0.5;
+            if (tintA < 0) tintA = 0;
+            UIColor *tintC = [[UIColor systemBackgroundColor] colorWithAlphaComponent:tintA];
+            ((void (*)(id, SEL, id))objc_msgSend)(effect, setTint, tintC);
+        }
+        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:effect];
+        glass.frame = card.bounds;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        glass.layer.cornerRadius = radius;
+        if (@available(iOS 13.0, *)) glass.layer.cornerCurve = kCACornerCurveContinuous;
+        glass.clipsToBounds = YES;
+        [card addSubview:glass];
+    } else {
+        card.layer.masksToBounds = YES;
+        card.layer.borderWidth = 1.0;
+        card.layer.borderColor = [[UIColor colorWithWhite:1.0 alpha:0.35] CGColor];
+        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        glass.frame = card.bounds;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        glass.layer.cornerRadius = 13;
+        glass.layer.masksToBounds = YES;
+        glass.alpha = op;
+        [card addSubview:glass];
+        UIView *tint = [[UIView alloc] initWithFrame:card.bounds];
+        tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        tint.backgroundColor = [UIColor systemBackgroundColor];
+        tint.alpha = 0.35;
+        tint.layer.cornerRadius = 13;
+        tint.layer.masksToBounds = YES;
+        [card addSubview:tint];
+    }
     UIView *content = card;
     UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 20, cardW, 22)];
     titleLabel.text = @"小丑改消息";
-    titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    titleLabel.font = useGlass ? [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold] : [UIFont boldSystemFontOfSize:17];
     titleLabel.textAlignment = NSTextAlignmentCenter;
     [content addSubview:titleLabel];
-    UILabel *msgLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 48, cardW - 32, 40)];
+    CGFloat sidePad = useGlass ? 20 : 16;
+    UILabel *msgLabel = [[UILabel alloc] initWithFrame:CGRectMake(sidePad, 48, cardW - sidePad * 2, 40)];
     msgLabel.text = @"只改这条消息在你手机上的显示，不会发给对方，也不会改对方看到的内容。";
     msgLabel.font = [UIFont systemFontOfSize:13];
     msgLabel.textColor = [UIColor secondaryLabelColor];
     msgLabel.numberOfLines = 0;
     msgLabel.textAlignment = NSTextAlignmentCenter;
     [content addSubview:msgLabel];
-    // 多行输入框（3 行高）：UITextView，内容到一定长度自动换行到下一行，
-    // 不会像单行 UITextField 那样一直往右滚；文本默认从左上角开始。
-    // 背景透明，让玻璃磨砂透出来；边框留着，输入区域看得清。
-    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(16, 96, cardW - 32, 90)];
+    // 多行输入框：玻璃样式下是圆角 12 的浅色填充底、无描边；旧样式照旧细边框。
+    CGFloat tvH = useGlass ? 100 : 90;
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(sidePad, 96, cardW - sidePad * 2, tvH)];
     tv.text = self.clownCurrentText;
     tv.font = [UIFont systemFontOfSize:16];
-    tv.backgroundColor = [UIColor clearColor];
-    tv.layer.borderColor = [UIColor separatorColor].CGColor;
-    tv.layer.borderWidth = 0.5;
-    tv.layer.cornerRadius = 6;
-    tv.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
+    if (useGlass) {
+        tv.backgroundColor = [UIColor tertiarySystemFillColor];
+        tv.layer.cornerRadius = 12;
+        if (@available(iOS 13.0, *)) tv.layer.cornerCurve = kCACornerCurveContinuous;
+        tv.clipsToBounds = YES;
+        tv.textContainerInset = UIEdgeInsetsMake(10, 8, 10, 8);
+    } else {
+        tv.backgroundColor = [UIColor clearColor];
+        tv.layer.borderColor = [UIColor separatorColor].CGColor;
+        tv.layer.borderWidth = 0.5;
+        tv.layer.cornerRadius = 6;
+        tv.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
+    }
     [content addSubview:tv];
     self.clownTextView = tv;
     tv.delegate = self;
     [tv becomeFirstResponder];
-    // v39：一键删除按钮，放在输入框的右下角（跟系统输入框的 x 清除按钮一样）。
-    // 有内容时显示、没内容时隐藏，点一下清空输入框（键盘保持弹着）。
+    // 一键删除按钮，放在输入框右下角；有内容显示、没内容隐藏。
     UIButton *clearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    clearBtn.frame = CGRectMake(16 + (cardW - 32) - 6 - 24, 96 + 90 - 6 - 24, 24, 24);
+    clearBtn.frame = CGRectMake(sidePad + (cardW - sidePad * 2) - 6 - 24, 96 + tvH - 6 - 24, 24, 24);
     [clearBtn setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
     clearBtn.tintColor = [UIColor systemGrayColor];
     clearBtn.hidden = (tv.text.length == 0);
     [clearBtn addTarget:self action:@selector(onClownEditClear) forControlEvents:UIControlEventTouchUpInside];
     [content addSubview:clearBtn];
     self.clownClearButton = clearBtn;
-    // 按钮行（跟系统弹窗一样：44 高，左右两个按钮，中间一条竖线，上面一条横线）。
-    CGFloat btnY = cardH - 44;
-    UIView *sepH = [[UIView alloc] initWithFrame:CGRectMake(0, btnY, cardW, 0.5)];
-    sepH.backgroundColor = [UIColor separatorColor];
-    [content addSubview:sepH];
-    UIView *sepV = [[UIView alloc] initWithFrame:CGRectMake(cardW / 2, btnY, 0.5, 44)];
-    sepV.backgroundColor = [UIColor separatorColor];
-    [content addSubview:sepV];
-    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    cancelBtn.frame = CGRectMake(0, btnY, cardW / 2, 44);
-    [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
-    [cancelBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-    [cancelBtn addTarget:self action:@selector(onClownEditCancel) forControlEvents:UIControlEventTouchUpInside];
-    [content addSubview:cancelBtn];
-    UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    saveBtn.frame = CGRectMake(cardW / 2, btnY, cardW / 2, 44);
-    [saveBtn setTitle:@"保存" forState:UIControlStateNormal];
-    [saveBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-    saveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
-    [saveBtn addTarget:self action:@selector(onClownEditSave) forControlEvents:UIControlEventTouchUpInside];
-    [content addSubview:saveBtn];
+    SEL glassCfgSel = sel_registerName("glassButtonConfiguration");
+    SEL prominentCfgSel = sel_registerName("prominentGlassButtonConfiguration");
+    BOOL glassButtons = NO;
+    if (useGlass) {
+        if (@available(iOS 15.0, *)) {
+            glassButtons = [UIButtonConfiguration respondsToSelector:glassCfgSel] && [UIButtonConfiguration respondsToSelector:prominentCfgSel];
+        }
+    }
+    if (glassButtons) {
+        if (@available(iOS 15.0, *)) {
+            // 两个胶囊玻璃按钮并排：左取消（普通玻璃），右保存（蓝色着色玻璃）。
+            CGFloat btnH = 48;
+            CGFloat gap = 12;
+            CGFloat btnW = (cardW - sidePad * 2 - gap) / 2;
+            CGFloat btnY = cardH - sidePad - btnH;
+            UIButtonConfiguration *cancelCfg = ((UIButtonConfiguration *(*)(id, SEL))objc_msgSend)([UIButtonConfiguration class], glassCfgSel);
+            cancelCfg.title = @"取消";
+            cancelCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+            cancelCfg.baseForegroundColor = [UIColor labelColor];
+            UIButton *cancelBtn = [UIButton buttonWithConfiguration:cancelCfg primaryAction:nil];
+            cancelBtn.frame = CGRectMake(sidePad, btnY, btnW, btnH);
+            [cancelBtn addTarget:self action:@selector(onClownEditCancel) forControlEvents:UIControlEventTouchUpInside];
+            [content addSubview:cancelBtn];
+            UIButtonConfiguration *saveCfg = ((UIButtonConfiguration *(*)(id, SEL))objc_msgSend)([UIButtonConfiguration class], prominentCfgSel);
+            saveCfg.title = @"保存";
+            saveCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+            saveCfg.baseBackgroundColor = [UIColor systemBlueColor];
+            saveCfg.baseForegroundColor = [UIColor whiteColor];
+            saveCfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attrs) {
+                NSMutableDictionary *m = [attrs mutableCopy];
+                m[NSFontAttributeName] = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+                return m;
+            };
+            UIButton *saveBtn = [UIButton buttonWithConfiguration:saveCfg primaryAction:nil];
+            saveBtn.frame = CGRectMake(sidePad + btnW + gap, btnY, btnW, btnH);
+            [saveBtn addTarget:self action:@selector(onClownEditSave) forControlEvents:UIControlEventTouchUpInside];
+            [content addSubview:saveBtn];
+        }
+    } else {
+        // 旧样式按钮行（跟系统老弹窗一样：44 高，左右两个按钮，中间竖线，上面横线）。
+        CGFloat btnY = cardH - 44;
+        UIView *sepH = [[UIView alloc] initWithFrame:CGRectMake(0, btnY, cardW, 0.5)];
+        sepH.backgroundColor = [UIColor separatorColor];
+        [content addSubview:sepH];
+        UIView *sepV = [[UIView alloc] initWithFrame:CGRectMake(cardW / 2, btnY, 0.5, 44)];
+        sepV.backgroundColor = [UIColor separatorColor];
+        [content addSubview:sepV];
+        UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        cancelBtn.frame = CGRectMake(0, btnY, cardW / 2, 44);
+        [cancelBtn setTitle:@"取消" forState:UIControlStateNormal];
+        [cancelBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+        [cancelBtn addTarget:self action:@selector(onClownEditCancel) forControlEvents:UIControlEventTouchUpInside];
+        [content addSubview:cancelBtn];
+        UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        saveBtn.frame = CGRectMake(cardW / 2, btnY, cardW / 2, 44);
+        [saveBtn setTitle:@"保存" forState:UIControlStateNormal];
+        [saveBtn setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+        saveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+        [saveBtn addTarget:self action:@selector(onClownEditSave) forControlEvents:UIControlEventTouchUpInside];
+        [content addSubview:saveBtn];
+    }
     // 键盘监听：弹起时卡片上移（保存按钮留在键盘上面），收起时卡片回原位。
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onClownKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onClownKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
