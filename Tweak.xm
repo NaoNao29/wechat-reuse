@@ -424,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-3";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-4";   // 版本：主.次-补丁，补丁到 9 后次版本+1
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -2536,57 +2536,64 @@ static void ReuseBubbleRestore(UIView *cell) {
 // 设置页「复制气泡探测信息」可以复制，下一版用微信自己记的段号代替位置判断。
 static NSMutableString *gReuseBubbleProbe = nil;
 static NSInteger gReuseBubbleProbeCount = 0;
-static NSString *ReuseProbeDumpObject(id obj, Class stopAt) {
-    if (!obj) return @"(nil)\n";
-    NSMutableString *out = [NSMutableString string];
-    for (Class c = object_getClass(obj); c && c != [NSObject class] && c != stopAt; c = class_getSuperclass(c)) {
-        [out appendFormat:@"[%@]\n", NSStringFromClass(c)];
-        unsigned int n = 0;
-        Ivar *ivars = class_copyIvarList(c, &n);
-        for (unsigned int i = 0; i < n; i++) {
-            const char *name = ivar_getName(ivars[i]);
-            const char *type = ivar_getTypeEncoding(ivars[i]);
-            if (!name || !type) continue;
-            NSString *val = @"";
-            ptrdiff_t off = ivar_getOffset(ivars[i]);
-            char *base = (char *)(__bridge void *)obj;
-            @try {
-                switch (type[0]) {
-                    case '@': {
-                        id v = object_getIvar(obj, ivars[i]);
-                        if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) val = [v description];
-                        else val = v ? [NSString stringWithFormat:@"<%@>", NSStringFromClass([v class])] : @"nil";
-                        break;
-                    }
-                    case 'B': val = *(bool *)(base + off) ? @"YES" : @"NO"; break;
-                    case 'c': val = [NSString stringWithFormat:@"%d", *(signed char *)(base + off)]; break;
-                    case 'C': val = [NSString stringWithFormat:@"%u", *(unsigned char *)(base + off)]; break;
-                    case 'i': val = [NSString stringWithFormat:@"%d", *(int *)(base + off)]; break;
-                    case 'I': val = [NSString stringWithFormat:@"%u", *(unsigned int *)(base + off)]; break;
-                    case 'l': val = [NSString stringWithFormat:@"%d", *(int *)(base + off)]; break;
-                    case 'q': val = [NSString stringWithFormat:@"%lld", *(long long *)(base + off)]; break;
-                    case 'L': val = [NSString stringWithFormat:@"%u", *(unsigned int *)(base + off)]; break;
-                    case 'Q': val = [NSString stringWithFormat:@"%llu", *(unsigned long long *)(base + off)]; break;
-                    case 'd': val = [NSString stringWithFormat:@"%.1f", *(double *)(base + off)]; break;
-                    case 'f': val = [NSString stringWithFormat:@"%.1f", *(float *)(base + off)]; break;
-                    default: val = [NSString stringWithFormat:@"(%s)", type]; break;
-                }
-            } @catch (__unused id e) { val = @"?"; }
-            if (val.length > 60) val = [[val substringToIndex:60] stringByAppendingString:@"…"];
-            [out appendFormat:@"%s=%@\n", name, val];
-        }
-        free(ivars);
-    }
-    return out;
+static id ReuseIvarObject(id obj, const char *name) {
+    if (!obj) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    if (!iv) return nil;
+    const char *t = ivar_getTypeEncoding(iv);
+    if (!t || t[0] != '@') return nil;
+    return object_getIvar(obj, iv);
 }
-static void ReuseBubbleProbeRecord(UIView *cell, NSString *pos) {
-    if (gReuseBubbleProbeCount >= 4) return;
+// 0.0-4：这段在长消息里的位置，只问微信自己，不看邻居。
+// 返回 0 整条（没拆）、1 第一段、2 中间段、3 最后一段、-1 不知道。
+// 先查父消息的分段列表（m_subViewModels）里自己排第几；查不到再用 _splitPosition。
+static NSInteger ReuseBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger *outCount, NSInteger *outRaw) {
+    *outIdx = -1; *outCount = 0; *outRaw = -1;
+    id vm = nil;
+    @try { vm = [(CommonMessageCellView *)cell viewModel]; } @catch (__unused id e) { return -1; }
+    if (!vm) return -1;
+    static Class subCls = nil;
+    if (!subCls) subCls = NSClassFromString(@"TextMessageSubViewModel");
+    if (!subCls || ![vm isKindOfClass:subCls]) return 0;
+    @try {
+        id parent = ReuseIvarObject(vm, "_parentModel");
+        id subs = ReuseIvarObject(parent, "m_subViewModels");
+        if ([subs isKindOfClass:[NSArray class]]) {
+            NSArray *arr = subs;
+            NSUInteger idx = [arr indexOfObjectIdenticalTo:vm];
+            *outCount = (NSInteger)arr.count;
+            if (idx != NSNotFound) *outIdx = (NSInteger)idx;
+        }
+    } @catch (__unused id e) {}
+    @try {
+        id raw = [vm valueForKey:@"splitPosition"];
+        if ([raw isKindOfClass:[NSNumber class]]) *outRaw = [raw integerValue];
+    } @catch (__unused id e) {}
+    if (*outIdx >= 0 && *outCount > 1) {
+        if (*outIdx == 0) return 1;
+        if (*outIdx == *outCount - 1) return 3;
+        return 2;
+    }
+    if (*outIdx == 0 && *outCount == 1) return 0;
+    if (*outRaw >= 1 && *outRaw <= 3) return *outRaw;   // 3=最后段已实机确认，1/2 待确认
+    return -1;
+}
+static void ReuseBubbleProbeRecord(UIView *cell, NSInteger pos, NSInteger idx, NSInteger count, NSInteger raw, NSString *geo) {
+    static NSHashTable *seen = nil;
+    if (!seen) seen = [NSHashTable weakObjectsHashTable];
+    if (gReuseBubbleProbeCount >= 12) return;
+    id vm = nil;
+    @try { vm = [(CommonMessageCellView *)cell viewModel]; } @catch (__unused id e) { return; }
+    if (!vm || [seen containsObject:vm]) return;
+    [seen addObject:vm];
     gReuseBubbleProbeCount++;
     if (!gReuseBubbleProbe) gReuseBubbleProbe = [NSMutableString string];
-    id vm = nil;
-    @try { vm = [(CommonMessageCellView *)cell viewModel]; } @catch (__unused id e) {}
-    [gReuseBubbleProbe appendFormat:@"==== 段 %ld（位置判断：%@）====\n-- viewModel --\n%@-- cell --\n%@",
-        (long)gReuseBubbleProbeCount, pos, ReuseProbeDumpObject(vm, nil), ReuseProbeDumpObject(cell, NSClassFromString(@"CommonMessageCellView"))];
+    NSNumber *startH = nil;
+    @try { startH = [vm valueForKey:@"startHeight"]; } @catch (__unused id e) {}
+    NSArray *names = @[@"整条", @"第一", @"中间", @"最后"];
+    [gReuseBubbleProbe appendFormat:@"#%ld 列表=%ld/%ld split=%ld startH=%@ 判定=%@ 几何=%@\n",
+        (long)gReuseBubbleProbeCount, (long)idx, (long)count, (long)raw, startH ?: @"?",
+        pos >= 0 && pos <= 3 ? names[pos] : @"未知", geo];
 }
 static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate);
 static void ReuseBubbleApply(UIView *cell) { ReuseBubbleApplyEx(cell, YES); }
@@ -2684,16 +2691,34 @@ static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate) {
     objc_setAssociatedObject(cell, &kReuseBubbleSideKey, @(isSender), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIView *above = nil, *below = nil;
     ReuseBubbleNeighbors(cell, r, isSender, &above, &below);
-    CACornerMask corners = 0;
-    if (!above) corners |= kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    if (!below) corners |= kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-    CGRect drawR = r;
-    if (above) { drawR.origin.y -= 1; drawR.size.height += 1; }
-    if (below) { drawR.size.height += 1; }
-    if ((above || below) && propagate) {
-        ReuseBubbleProbeRecord(cell, above && below ? @"中间" : (above ? @"最后" : @"第一"));
+    NSInteger sIdx = -1, sCount = 0, sRaw = -1;
+    NSInteger pos = ReuseBubbleSplitPos(cell, &sIdx, &sCount, &sRaw);
+    if (pos != 0 || sCount > 1) {
+        NSString *geo = (above && below) ? @"中间" : (above ? @"最后" : (below ? @"第一" : @"单独"));
+        ReuseBubbleProbeRecord(cell, pos, sIdx, sCount, sRaw, geo);
     }
-    CGFloat rad = MIN(ReuseBubbleCornerRadius(), (above || below) ? r.size.height : r.size.height / 2.0);
+    BOOL joinUp, joinDown;
+    if (pos >= 0) {
+        // 微信告诉了位置：完全按它来，不看邻居，打开聊天/切回来都不会错。
+        joinUp = (pos == 2 || pos == 3);
+        joinDown = (pos == 1 || pos == 2);
+        above = nil; below = nil;   // 不再去改邻居
+    } else {
+        joinUp = above != nil;
+        joinDown = below != nil;
+        // 位置不知道又是第一次排版时邻居可能还没好：下一轮再算一次。
+        if (propagate) {
+            __weak UIView *weakCell = cell;
+            dispatch_async(dispatch_get_main_queue(), ^{ if (weakCell) ReuseBubbleApplyEx(weakCell, NO); });
+        }
+    }
+    CACornerMask corners = 0;
+    if (!joinUp) corners |= kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    if (!joinDown) corners |= kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    CGRect drawR = r;
+    if (joinUp) { drawR.origin.y -= 1; drawR.size.height += 1; }
+    if (joinDown) { drawR.size.height += 1; }
+    CGFloat rad = MIN(ReuseBubbleCornerRadius(), (joinUp || joinDown) ? r.size.height : r.size.height / 2.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CALayer *fill = objc_getAssociatedObject(cell, &kReuseBubbleFillKey);
