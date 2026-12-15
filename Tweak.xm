@@ -424,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-2";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-3";   // 版本：主.次-补丁，补丁到 9 后次版本+1
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -2509,6 +2509,7 @@ static UIColor *ReuseImageCenterColor(UIImage *img) {
 // 再按这些块的并集画「一整块」圆角底，放在最底下那块的下面一层。
 static char kReuseBubbleFillKey;
 static char kReuseBubbleHiddenKey;
+static char kReuseBubbleRectKey, kReuseBubbleSideKey;
 static NSHashTable *ReuseBubbleHiddenSet(UIView *cell) {
     NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
     if (!t) {
@@ -2523,15 +2524,112 @@ static void ReuseBubbleRestore(UIView *cell) {
         [fill removeFromSuperlayer];
         objc_setAssociatedObject(cell, &kReuseBubbleFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    objc_setAssociatedObject(cell, &kReuseBubbleRectKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
     for (UIView *v in t.allObjects) v.alpha = 1;
     [t removeAllObjects];
 }
-static void ReuseBubbleApply(UIView *cell) {
+// ---------- 0.0-3：微信把长文字拆成好几个 cell，每段约 4 行 ----------
+// 判断这段是不是长消息的一部分：同一个表格里，同一边、横向重合、上下缝隙 ≤3pt 的
+// 相邻文字 cell 算同一个气泡。第一段只圆上面两个角，中间段不圆，最后一段只圆下面；
+// 接缝处各多画 1pt 补平。另外把拆段的 viewModel 记下来（探测用），
+// 设置页「复制气泡探测信息」可以复制，下一版用微信自己记的段号代替位置判断。
+static NSMutableString *gReuseBubbleProbe = nil;
+static NSInteger gReuseBubbleProbeCount = 0;
+static NSString *ReuseProbeDumpObject(id obj, Class stopAt) {
+    if (!obj) return @"(nil)\n";
+    NSMutableString *out = [NSMutableString string];
+    for (Class c = object_getClass(obj); c && c != [NSObject class] && c != stopAt; c = class_getSuperclass(c)) {
+        [out appendFormat:@"[%@]\n", NSStringFromClass(c)];
+        unsigned int n = 0;
+        Ivar *ivars = class_copyIvarList(c, &n);
+        for (unsigned int i = 0; i < n; i++) {
+            const char *name = ivar_getName(ivars[i]);
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (!name || !type) continue;
+            NSString *val = @"";
+            ptrdiff_t off = ivar_getOffset(ivars[i]);
+            char *base = (char *)(__bridge void *)obj;
+            @try {
+                switch (type[0]) {
+                    case '@': {
+                        id v = object_getIvar(obj, ivars[i]);
+                        if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) val = [v description];
+                        else val = v ? [NSString stringWithFormat:@"<%@>", NSStringFromClass([v class])] : @"nil";
+                        break;
+                    }
+                    case 'B': val = *(bool *)(base + off) ? @"YES" : @"NO"; break;
+                    case 'c': val = [NSString stringWithFormat:@"%d", *(signed char *)(base + off)]; break;
+                    case 'C': val = [NSString stringWithFormat:@"%u", *(unsigned char *)(base + off)]; break;
+                    case 'i': val = [NSString stringWithFormat:@"%d", *(int *)(base + off)]; break;
+                    case 'I': val = [NSString stringWithFormat:@"%u", *(unsigned int *)(base + off)]; break;
+                    case 'l': val = [NSString stringWithFormat:@"%d", *(int *)(base + off)]; break;
+                    case 'q': val = [NSString stringWithFormat:@"%lld", *(long long *)(base + off)]; break;
+                    case 'L': val = [NSString stringWithFormat:@"%u", *(unsigned int *)(base + off)]; break;
+                    case 'Q': val = [NSString stringWithFormat:@"%llu", *(unsigned long long *)(base + off)]; break;
+                    case 'd': val = [NSString stringWithFormat:@"%.1f", *(double *)(base + off)]; break;
+                    case 'f': val = [NSString stringWithFormat:@"%.1f", *(float *)(base + off)]; break;
+                    default: val = [NSString stringWithFormat:@"(%s)", type]; break;
+                }
+            } @catch (__unused id e) { val = @"?"; }
+            if (val.length > 60) val = [[val substringToIndex:60] stringByAppendingString:@"…"];
+            [out appendFormat:@"%s=%@\n", name, val];
+        }
+        free(ivars);
+    }
+    return out;
+}
+static void ReuseBubbleProbeRecord(UIView *cell, NSString *pos) {
+    if (gReuseBubbleProbeCount >= 4) return;
+    gReuseBubbleProbeCount++;
+    if (!gReuseBubbleProbe) gReuseBubbleProbe = [NSMutableString string];
+    id vm = nil;
+    @try { vm = [(CommonMessageCellView *)cell viewModel]; } @catch (__unused id e) {}
+    [gReuseBubbleProbe appendFormat:@"==== 段 %ld（位置判断：%@）====\n-- viewModel --\n%@-- cell --\n%@",
+        (long)gReuseBubbleProbeCount, pos, ReuseProbeDumpObject(vm, nil), ReuseProbeDumpObject(cell, NSClassFromString(@"CommonMessageCellView"))];
+}
+static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate);
+static void ReuseBubbleApply(UIView *cell) { ReuseBubbleApplyEx(cell, YES); }
+static UITableView *ReuseBubbleTableOf(UIView *v) {
+    for (UIView *p = v.superview; p; p = p.superview) if ([p isKindOfClass:[UITableView class]]) return (UITableView *)p;
+    return nil;
+}
+// 找上下紧挨着的同一边文字 cell。
+static void ReuseBubbleNeighbors(UIView *cell, CGRect myRect, BOOL isSender, UIView **above, UIView **below) {
+    *above = nil; *below = nil;
+    UITableView *tv = ReuseBubbleTableOf(cell);
+    if (!tv) return;
+    static Class textCls = nil;
+    if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
+    CGRect me = [cell convertRect:myRect toView:tv];
+    for (UITableViewCell *tc in tv.visibleCells) {
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:tc.contentView];
+        while (stack.count) {
+            UIView *v = stack.lastObject; [stack removeLastObject];
+            if ([v isKindOfClass:textCls]) {
+                if (v == cell) continue;
+                NSValue *rv = objc_getAssociatedObject(v, &kReuseBubbleRectKey);
+                NSNumber *side = objc_getAssociatedObject(v, &kReuseBubbleSideKey);
+                if (!rv || side.boolValue != isSender) continue;
+                CGRect o = [v convertRect:rv.CGRectValue toView:tv];
+                CGFloat overlap = MIN(CGRectGetMaxX(o), CGRectGetMaxX(me)) - MAX(CGRectGetMinX(o), CGRectGetMinX(me));
+                if (overlap < MIN(o.size.width, me.size.width) * 0.5) continue;
+                CGFloat gapAbove = CGRectGetMinY(me) - CGRectGetMaxY(o);
+                CGFloat gapBelow = CGRectGetMinY(o) - CGRectGetMaxY(me);
+                if (gapAbove >= -1.5 && gapAbove <= 3) *above = v;
+                if (gapBelow >= -1.5 && gapBelow <= 3) *below = v;
+                continue;
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+    }
+}
+static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate) {
     static Class textCls = nil;
     if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
     if (!textCls || ![cell isKindOfClass:textCls]) return;
     if (!ReuseRoundBubbleEnabled()) { ReuseBubbleRestore(cell); return; }
+    objc_setAssociatedObject(cell, &kReuseBubbleRectKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIImageView *bg = nil;
     @try { bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused id e) { return; }
     if (![bg isKindOfClass:[UIImageView class]] || !bg.superview || CGRectIsEmpty(bg.bounds)) return;
@@ -2582,7 +2680,20 @@ static void ReuseBubbleApply(UIView *cell) {
     if (!color) return;
     CGRect r = isSender ? CGRectMake(u.origin.x, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height)
                         : CGRectMake(u.origin.x + kReuseBubbleTail, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height);
-    CGFloat rad = MIN(ReuseBubbleCornerRadius(), r.size.height / 2.0);
+    objc_setAssociatedObject(cell, &kReuseBubbleRectKey, [NSValue valueWithCGRect:r], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, &kReuseBubbleSideKey, @(isSender), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *above = nil, *below = nil;
+    ReuseBubbleNeighbors(cell, r, isSender, &above, &below);
+    CACornerMask corners = 0;
+    if (!above) corners |= kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    if (!below) corners |= kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    CGRect drawR = r;
+    if (above) { drawR.origin.y -= 1; drawR.size.height += 1; }
+    if (below) { drawR.size.height += 1; }
+    if ((above || below) && propagate) {
+        ReuseBubbleProbeRecord(cell, above && below ? @"中间" : (above ? @"最后" : @"第一"));
+    }
+    CGFloat rad = MIN(ReuseBubbleCornerRadius(), (above || below) ? r.size.height : r.size.height / 2.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CALayer *fill = objc_getAssociatedObject(cell, &kReuseBubbleFillKey);
@@ -2604,14 +2715,20 @@ static void ReuseBubbleApply(UIView *cell) {
     if (fill.superlayer != host.layer || fillIdx == NSNotFound || fillIdx > lowestIdx) {
         [host.layer insertSublayer:fill below:lowest];
     }
-    fill.frame = [cell convertRect:r toView:host];
-    fill.cornerRadius = rad;
+    fill.frame = [cell convertRect:drawR toView:host];
+    fill.cornerRadius = corners ? rad : 0;
+    fill.maskedCorners = corners ? corners : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
     fill.backgroundColor = color.CGColor;
     [CATransaction commit];
     NSHashTable *hidden = ReuseBubbleHiddenSet(cell);
     for (UIView *v in hidden.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;  // cell 复用后不再是气泡块的，恢复
     [hidden removeAllObjects];
     for (UIImageView *p in pieces) { p.alpha = 0; [hidden addObject:p]; }
+    // 邻居先排版时还不知道我在，让它们按新情况重算一次（只传一层，不会来回递归）。
+    if (propagate) {
+        if (above) ReuseBubbleApplyEx(above, NO);
+        if (below) ReuseBubbleApplyEx(below, NO);
+    }
 }
 static void ReuseBubbleRefreshVisible(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -2970,6 +3087,8 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"detail": ^NSString * { return ReuseBubbleColorName(NO, NO); }, @"dep": bubbleOn},
             @{@"k": @"nav", @"t": @"对方气泡 · 深色", @"i": @"moon.fill", @"c": teal, @"sel": @"reuseShowOtherDarkBubbleColorPicker",
               @"detail": ^NSString * { return ReuseBubbleColorName(NO, YES); }, @"dep": bubbleOn},
+            @{@"k": @"nav", @"t": @"复制气泡探测信息", @"i": @"doc.on.clipboard", @"c": teal, @"sel": @"reuseCopyBubbleProbe",
+              @"detail": ^NSString * { return gReuseBubbleProbeCount ? [NSString stringWithFormat:@"已记 %ld 段", (long)gReuseBubbleProbeCount] : @"还没有"; }},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": @"WeChatReuseEmoticonCornerRadius", @"min": @0, @"max": @30,
               @"get": ^CGFloat { return ReuseEmoticonCornerRadius(); }, @"fmt": num},
         ]},
@@ -3106,6 +3225,15 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         [weakSelf.tableView reloadData];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)reuseCopyBubbleProbe {
+    NSString *text = gReuseBubbleProbe.length ? [NSString stringWithFormat:@"WeChatReuse %@ 气泡探测\n%@", kReusePluginVersion, gReuseBubbleProbe] : nil;
+    if (text) [UIPasteboard generalPasteboard].string = text;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:text ? @"已复制" : @"还没有探测到"
+        message:text ? @"粘贴发给 Hark 就行。" : @"先打开圆角气泡，去聊天里翻到一条被拆成好几段的长消息，再回来点这里。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 - (void)reuseShowSelfLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:NO]; }
 - (void)reuseShowSelfDarkBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:YES]; }
