@@ -5677,6 +5677,27 @@ static NSString *ReuseSortMoveTime(UIViewController *chatVC, UITableView *tv, id
     NSString *err = nil;
     @try { do {
         unsigned int nextID = ReuseWrapLocalID(next), prevID = ReuseWrapLocalID(prevHint);
+        // 记时间条原位置：它下面第一条消息的本地ID（只记第一次，恢复时放回它前面）。
+        @try {
+            double showing0 = [[timeNode valueForKey:@"showingTime"] doubleValue];
+            NSArray *nodes0 = [chatVC valueForKey:@"m_arrMessageNodeData"];
+            unsigned int anchorID = 0;
+            BOOL pastBar = NO;
+            for (id node in ([nodes0 isKindOfClass:[NSArray class]] ? nodes0 : @[])) {
+                if (node == timeNode) { pastBar = YES; continue; }
+                if (!pastBar) continue;
+                CMessageWrap *w = [node isKindOfClass:%c(CMessageWrap)] ? node : ReuseWrapFromObjectDepth(node, 2, [NSMutableSet set]);
+                if (w) { anchorID = ReuseWrapLocalID(w); break; }
+            }
+            NSString *chat0 = ReuseSortChatNameOfWrap(next ?: prevHint);
+            if (showing0 > 0 && anchorID && chat0.length) {
+                NSUserDefaults *ud0 = [NSUserDefaults standardUserDefaults];
+                NSMutableDictionary *all0 = [[ud0 dictionaryForKey:kReuseSortOrigKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+                NSMutableDictionary *m0 = [all0[chat0] mutableCopy] ?: [NSMutableDictionary dictionary];
+                NSString *bk = [NSString stringWithFormat:@"bar:%u", (unsigned int)showing0];
+                if (!m0[bk]) { m0[bk] = @(anchorID); all0[chat0] = m0; [ud0 setObject:all0 forKey:kReuseSortOrigKey]; }
+            }
+        } @catch (__unused NSException *e) {}
         NSMutableArray *moved = [NSMutableArray array];
         for (Class c = [chatVC class]; c && c != [UIViewController class]; c = class_getSuperclass(c)) {
             unsigned int ic = 0;
@@ -5817,11 +5838,13 @@ static NSString *ReuseSortRestoreChat(UIViewController *chatVC, UITableView *tv)
         if (!orig) continue;
         @try { [w setValue:orig forKey:@"m_uiCreateTime"]; [changed addObject:w]; [restoredIDs addObject:@(ReuseWrapLocalID(w))]; [m removeObjectForKey:k]; } @catch (__unused NSException *e) {}
     }
-    if (!changed.count) return @"none loaded";
-    NSString *err = ReuseSortWriteTimes(chat, changed);
-    if (err) return err;
-    if (m.count) all[chat] = m; else [all removeObjectForKey:chat];
-    [ud setObject:all forKey:kReuseSortOrigKey];
+    NSMutableArray *barKeys = [NSMutableArray array];
+    for (NSString *k in m.allKeys) if ([k hasPrefix:@"bar:"]) [barKeys addObject:k];
+    if (!changed.count && !barKeys.count) return @"none loaded";
+    if (changed.count) {
+        NSString *err = ReuseSortWriteTimes(chat, changed);
+        if (err) return err;
+    }
     // 屏幕上也按时间排回去
     for (Class c = [chatVC class]; c && c != [UIViewController class]; c = class_getSuperclass(c)) {
         unsigned int ic = 0;
@@ -5831,7 +5854,7 @@ static NSString *ReuseSortRestoreChat(UIViewController *chatVC, UITableView *tv)
             if (!type || type[0] != '@') continue;
             id v = object_getIvar(chatVC, ivs[k]);
             if (![v isKindOfClass:[NSArray class]] || [(NSArray *)v count] < 2 || [(NSArray *)v count] > 5000) continue;
-            if (ReuseSortIndexOf(v, ReuseWrapLocalID(changed[0])) == NSNotFound) continue;
+            if (changed.count && ReuseSortIndexOf(v, ReuseWrapLocalID(changed[0])) == NSNotFound) continue;
             NSString *ivName = [NSString stringWithUTF8String:ivar_getName(ivs[k])];
             NSArray *re = [ivName isEqualToString:@"m_arrMessageNodeData"] ? ReuseSortRebuildWithBars(v, restoredIDs) : nil;
             if (!re) re = ReuseSortResortedSlots(v);
@@ -5841,6 +5864,38 @@ static NSString *ReuseSortRestoreChat(UIViewController *chatVC, UITableView *tv)
         }
         if (ivs) free(ivs);
     }
+    // 时间条按拖动前记下的锚点放回去（锚点消息没加载就留着记录，下次再恢复）。
+    if (barKeys.count) {
+        @try {
+            NSArray *nodes = [chatVC valueForKey:@"m_arrMessageNodeData"];
+            if ([nodes isKindOfClass:[NSArray class]] && nodes.count) {
+                NSMutableArray *arr = [nodes mutableCopy];
+                for (NSString *bk in barKeys) {
+                    unsigned int showing = (unsigned int)[[bk substringFromIndex:4] longLongValue];
+                    unsigned int anchorID = [m[bk] unsignedIntValue];
+                    NSInteger barAt = NSNotFound;
+                    for (NSUInteger i = 0; i < arr.count; i++) {
+                        id node = arr[i];
+                        Class tc = NSClassFromString(@"ChatTimeViewModel");
+                        if (tc && [node isKindOfClass:tc] &&
+                            (unsigned int)[[node valueForKey:@"showingTime"] doubleValue] == showing) { barAt = (NSInteger)i; break; }
+                    }
+                    NSInteger anchorAt = ReuseSortIndexOf(arr, anchorID);
+                    if (barAt == NSNotFound || anchorAt == NSNotFound) continue;
+                    id barNode = arr[(NSUInteger)barAt];
+                    [arr removeObjectAtIndex:(NSUInteger)barAt];
+                    anchorAt = ReuseSortIndexOf(arr, anchorID);
+                    if (anchorAt == NSNotFound) continue;
+                    [arr insertObject:barNode atIndex:(NSUInteger)anchorAt];
+                    [m removeObjectForKey:bk];
+                }
+                if ([nodes isKindOfClass:[NSMutableArray class]]) [(NSMutableArray *)nodes setArray:arr];
+                else [chatVC setValue:[arr copy] forKey:@"m_arrMessageNodeData"];
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    if (m.count) all[chat] = m; else [all removeObjectForKey:chat];
+    [ud setObject:all forKey:kReuseSortOrigKey];
     [tv reloadData];
     dispatch_async(dispatch_get_main_queue(), ^{ ReuseSortReapplyVisible(chatVC); });
     return m.count ? [NSString stringWithFormat:@"partial %lu left", (unsigned long)m.count] : nil;
@@ -5930,11 +5985,10 @@ static void ReuseSortEnsureRestoreButton(UIViewController *vc) {
         btn.tag = kReuseSortRestoreBtnTag;
         // 0.0-7：不要外圈，图标大小和颜色照旁边的按钮来。
         UIImage *refImg = nil;
-        UIColor *refTint = nil;
         for (UIView *it in items) {
             UIImageView *iv = [it isKindOfClass:[UIButton class]] ? [(UIButton *)it imageView] : ([it isKindOfClass:[UIImageView class]] ? (UIImageView *)it : nil);
             if (!iv) for (UIView *sv in it.subviews) if ([sv isKindOfClass:[UIImageView class]]) { iv = (UIImageView *)sv; break; }
-            if (iv.image) { refImg = iv.image; refTint = iv.tintColor; break; }
+            if (iv.image) { refImg = iv.image; break; }
         }
         CGSize box = refImg ? refImg.size : CGSizeMake(24, 24);
         if (box.width < 12 || box.width > 40 || box.height < 12 || box.height > 40) box = CGSizeMake(24, 24);
@@ -5949,10 +6003,26 @@ static void ReuseSortEnsureRestoreButton(UIViewController *vc) {
             [sym drawInRect:CGRectMake((box.width - d.width) / 2, (box.height - d.height) / 2, d.width, d.height)];
         }] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         [btn setImage:img forState:UIControlStateNormal];
-        btn.tintColor = (refImg && refImg.renderingMode == UIImageRenderingModeAlwaysTemplate && refTint) ? refTint : [UIColor colorWithWhite:0.85 alpha:1.0];
         [btn addTarget:[ReuseSortDragController shared] action:@selector(onRestoreTap:) forControlEvents:UIControlEventTouchUpInside];
         [bar addSubview:btn];
     }
+    // 图标颜色照旁边按钮的图标/文字色，找不到就按深色/浅色给（每次维护都刷，切模式也跟上）。
+    @try {
+        UIColor *tint = nil;
+        for (UIView *it in items) {
+            UIImageView *iv = [it isKindOfClass:[UIButton class]] ? [(UIButton *)it imageView] : ([it isKindOfClass:[UIImageView class]] ? (UIImageView *)it : nil);
+            if (!iv) for (UIView *sv in it.subviews) if ([sv isKindOfClass:[UIImageView class]]) { iv = (UIImageView *)sv; break; }
+            if (iv.image && iv.image.renderingMode == UIImageRenderingModeAlwaysTemplate && iv.tintColor) { tint = iv.tintColor; break; }
+            UILabel *lab = [it isKindOfClass:[UILabel class]] ? (UILabel *)it : nil;
+            if (!lab) for (UIView *sv in it.subviews) if ([sv isKindOfClass:[UILabel class]]) { lab = (UILabel *)sv; break; }
+            if (lab.textColor) { tint = lab.textColor; break; }
+        }
+        if (!tint) {
+            BOOL dark = (bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+            tint = [UIColor colorWithWhite:dark ? 0.85 : 0.2 alpha:1.0];
+        }
+        btn.tintColor = tint;
+    } @catch (__unused NSException *e) {}
     // 原来的按钮加上恢复键一起平均分布（记住原位置，退出多选时放回去）。
     NSUInteger n = items.count + 1;
     CGFloat slot = bar.bounds.size.width / n;
