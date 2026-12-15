@@ -424,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-6";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-7";   // 版本：主.次-补丁，补丁到 9 后次版本+1
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -5176,14 +5176,19 @@ static NSString *ReuseSortRestoreChat(UIViewController *chatVC, UITableView *tv)
 static NSString *ReuseSortChatNameOfWrap(CMessageWrap *w);
 static void ReuseSortRecordOriginals(NSString *chat, NSArray *wraps);
 static void ReuseSortReapplyVisible(UIViewController *chatVC);
+static UIView *ReuseSortFindCheckbox(UIView *root, UITableViewCell *cell, int depth);
 @implementation ReuseSortDragController
 + (instancetype)shared { static ReuseSortDragController *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [self new]; }); return s; }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     if (!ReuseMsgSortEnabled() || self.snapshot) return NO;
     UIView *cell = g.view;
-    if ([touch locationInView:cell].x > 30) return NO;
-    UIView *handle = [cell viewWithTag:kReuseSortHandleTag];
-    return handle && !handle.hidden;
+    if (![cell isKindOfClass:[UITableViewCell class]]) return NO;
+    if (!ReuseSortMultiSelectActiveTitleFirst(ReuseSortChatVCForView(cell))) return NO;
+    // 0.0-7：只认按在多选圆圈上（四周放宽 10pt）；找不到圆圈就认最左边 40pt。
+    CGPoint pt = [touch locationInView:cell];
+    UIView *cb = ReuseSortFindCheckbox(cell, (UITableViewCell *)cell, 4);
+    if (cb) return CGRectContainsPoint(CGRectInset([cb.superview convertRect:cb.frame toView:cell], -10, -10), pt);
+    return pt.x <= 40;
 }
 - (void)onLongPress:(UILongPressGestureRecognizer *)g {
     switch (g.state) {
@@ -5680,9 +5685,28 @@ static void ReuseSortEnsureRestoreButton(UIViewController *vc) {
     if (!btn) {
         btn = [UIButton buttonWithType:UIButtonTypeSystem];
         btn.tag = kReuseSortRestoreBtnTag;
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
-        [btn setImage:[UIImage systemImageNamed:@"arrow.uturn.backward.circle" withConfiguration:cfg] forState:UIControlStateNormal];
-        btn.tintColor = [UIColor labelColor];
+        // 0.0-7：不要外圈，图标大小和颜色照旁边的按钮来。
+        UIImage *refImg = nil;
+        UIColor *refTint = nil;
+        for (UIView *it in items) {
+            UIImageView *iv = [it isKindOfClass:[UIButton class]] ? [(UIButton *)it imageView] : ([it isKindOfClass:[UIImageView class]] ? (UIImageView *)it : nil);
+            if (!iv) for (UIView *sv in it.subviews) if ([sv isKindOfClass:[UIImageView class]]) { iv = (UIImageView *)sv; break; }
+            if (iv.image) { refImg = iv.image; refTint = iv.tintColor; break; }
+        }
+        CGSize box = refImg ? refImg.size : CGSizeMake(24, 24);
+        if (box.width < 12 || box.width > 40 || box.height < 12 || box.height > 40) box = CGSizeMake(24, 24);
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:box.height * 0.82 weight:UIImageSymbolWeightRegular];
+        UIImage *sym = [UIImage systemImageNamed:@"arrow.uturn.backward" withConfiguration:cfg];
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:box];
+        UIImage *img = [[r imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+            CGSize z = sym.size;
+            CGFloat k = MIN(box.width / MAX(z.width, 1), box.height / MAX(z.height, 1));
+            k = MIN(k, 1.0);
+            CGSize d = CGSizeMake(z.width * k, z.height * k);
+            [sym drawInRect:CGRectMake((box.width - d.width) / 2, (box.height - d.height) / 2, d.width, d.height)];
+        }] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        [btn setImage:img forState:UIControlStateNormal];
+        btn.tintColor = (refImg && refImg.renderingMode == UIImageRenderingModeAlwaysTemplate && refTint) ? refTint : [UIColor colorWithWhite:0.85 alpha:1.0];
         [btn addTarget:[ReuseSortDragController shared] action:@selector(onRestoreTap:) forControlEvents:UIControlEventTouchUpInside];
         [bar addSubview:btn];
     }
@@ -5709,20 +5733,6 @@ static char kReuseSortGestureKey;
 static char kReuseSortWrittenKey;
 static char kReuseSortBaseKey;
 static char kReuseSortCheckboxKey;
-static const CGFloat kReuseSortShiftOther = 22;   // 对方消息整行右移（0.0-6：14 → 22）
-static const CGFloat kReuseSortShiftMineRow = 9;  // 自己的消息找不到圆圈时整行最多右移 9pt
-static void ReuseSortShiftView(UIView *v, CGFloat dx) {
-    if (!v) return;
-    NSValue *written = objc_getAssociatedObject(v, &kReuseSortWrittenKey);
-    NSValue *baseV = objc_getAssociatedObject(v, &kReuseSortBaseKey);
-    CGAffineTransform cur = v.transform;
-    CGAffineTransform base = cur;
-    if (written && CGAffineTransformEqualToTransform(cur, [written CGAffineTransformValue]) && baseV) base = [baseV CGAffineTransformValue];
-    CGAffineTransform want = CGAffineTransformConcat(base, CGAffineTransformMakeTranslation(dx, 0));
-    if (!CGAffineTransformEqualToTransform(cur, want)) v.transform = want;
-    objc_setAssociatedObject(v, &kReuseSortWrittenKey, [NSValue valueWithCGAffineTransform:want], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(v, &kReuseSortBaseKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
 static void ReuseSortUnshiftView(UIView *v) {
     if (!v) return;
     NSValue *written = objc_getAssociatedObject(v, &kReuseSortWrittenKey);
@@ -5762,14 +5772,10 @@ static void ReuseSortStartWatch(UIViewController *vc) {
         UIViewController *cvc = gReuseSortWatchVC;
         BOOL still = cvc && cvc.view.window && ReuseMsgSortEnabled() && ReuseSortMultiSelectActiveTitleFirst(cvc);
         if (still) {
-            // 0.0-6：多选中每次都补一遍（微信刷新后会把位置打回去），顺便维护工具栏恢复键
-            ReuseSortReapplyVisible(cvc);
-            ReuseSortEnsureRestoreButton(cvc);
+            ReuseSortEnsureRestoreButton(cvc);   // 0.0-7：只维护工具栏恢复键
             return;
         }
         ReuseSortRemoveRestoreButton();
-        UITableView *tv = cvc ? ReuseFindTableView(cvc.view) : nil;
-        for (UITableViewCell *c in tv.visibleCells) ReuseSortRestoreCell(c);
         [t invalidate];
         gReuseSortWatch = nil;
     }];
@@ -5780,48 +5786,19 @@ static void ReuseSortApplyToCellView(UIView *cellView) {
     UITableViewCell *cell = nil;
     for (UIView *v = cellView.superview; v; v = v.superview) if ([v isKindOfClass:[UITableViewCell class]]) { cell = (UITableViewCell *)v; break; }
     if (!cell) return;
-    ReuseSortHandleView *h = (ReuseSortHandleView *)[cell viewWithTag:kReuseSortHandleTag];
-    UIViewController *vc = ReuseSortChatVCForView(cell);
-    BOOL on = ReuseMsgSortEnabled() && ReuseSortMultiSelectActiveTitleFirst(vc);
-    if (!on) { ReuseSortRestoreCell(cell); return; }
-    ReuseSortStartWatch(vc);
-    if (!h) {
-        h = [[ReuseSortHandleView alloc] initWithFrame:CGRectZero];
-        [cell addSubview:h];
-    }
+    // 0.0-7：不画把柄、不右移，全部用微信原生位置；多选里长按圆圈拖动。
+    [[cell viewWithTag:kReuseSortHandleTag] removeFromSuperview];
+    ReuseSortRestoreCell(cell);   // 清掉旧版本留下的右移（没有就什么都不做）
+    if (!ReuseMsgSortEnabled()) return;
     if (!objc_getAssociatedObject(cell, &kReuseSortGestureKey)) {
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[ReuseSortDragController shared] action:@selector(onLongPress:)];
-        lp.minimumPressDuration = 0.18;
+        lp.minimumPressDuration = 0.3;
         lp.delegate = [ReuseSortDragController shared];
         [cell addGestureRecognizer:lp];
         objc_setAssociatedObject(cell, &kReuseSortGestureKey, lp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // 右移：对方消息整行 14pt；自己的消息头像离右边只有 9pt，只移圆圈（找不到圆圈才整行 9pt）。
-    BOOL mine = ReuseAntiRecallWrapIsMine(ReuseSortWrapForCellView(cellView));
-    if (!mine) {
-        UIView *old = objc_getAssociatedObject(cell, &kReuseSortCheckboxKey);
-        if (old) { ReuseSortUnshiftView(old); objc_setAssociatedObject(cell, &kReuseSortCheckboxKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        ReuseSortShiftView(cell.contentView, kReuseSortShiftOther);
-    } else {
-        UIView *cb = objc_getAssociatedObject(cell, &kReuseSortCheckboxKey);
-        if (!cb || ![cb isDescendantOfView:cell]) {
-            ReuseSortUnshiftView(cell.contentView);
-            cb = ReuseSortFindCheckbox(cell, cell, 4);
-            if (cb) objc_setAssociatedObject(cell, &kReuseSortCheckboxKey, cb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (cb) { ReuseSortUnshiftView(cell.contentView); ReuseSortShiftView(cb, kReuseSortShiftOther); }
-        else ReuseSortShiftView(cell.contentView, kReuseSortShiftMineRow);
-    }
-    h.hidden = NO;
-    h.frame = CGRectMake(0, 0, 20, cell.bounds.size.height);
-    CGRect bubble = ReuseAntiRecallBubbleFrame(cellView);
-    CGFloat cy = cell.bounds.size.height / 2.0;
-    if (!CGRectIsEmpty(bubble)) {
-        CGRect bb = [cellView convertRect:bubble toView:cell];
-        cy = MIN(CGRectGetMinY(bb) + 16, CGRectGetMidY(bb));
-    }
-    h.gripCenterY = cy;
-    [cell bringSubviewToFront:h];
+    UIViewController *vc = ReuseSortChatVCForView(cell);
+    if (vc && ReuseSortMultiSelectActiveTitleFirst(vc)) ReuseSortStartWatch(vc);   // 只为工具栏恢复键
 }
 
 static void ReuseSortReapplyVisible(UIViewController *chatVC) {
