@@ -4657,7 +4657,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                 }
                 if (fabs(add) > 2) {
                     CGFloat total = gReuseMenuShiftApplied + add;
-                    if (fabs(total) <= 100) dy = total;
+                    if (fabs(total) <= 220) dy = total;   // 靠近屏幕底部的消息菜单能离 160 多，上限给足
                     else dy = gReuseMenuShiftApplied;
                 } else dy = gReuseMenuShiftApplied;
             }
