@@ -4671,6 +4671,12 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                 contentView.frame = f;
                 gReuseMenuShiftApplied = dy;
             }
+            // 菜单窗口自己记着一份 menuFrame 做点击判定，不同步的话第二排
+            // 落在原 frame 外面，点了被当成点外面把菜单关掉（第一排还在里面所以没事）。
+            if (contentView.window && [contentView.window respondsToSelector:NSSelectorFromString(@"setMenuFrame:")]) {
+                CGRect mf = [contentView convertRect:contentView.bounds toView:nil];
+                ((void (*)(id, SEL, CGRect))objc_msgSend)(contentView.window, NSSelectorFromString(@"setMenuFrame:"), mf);
+            }
             gReuseMenuDiag = [NSString stringWithFormat:@"menu: side=%@ H=%.1f panel=%@ arrow=%@ strip=%.1f dy=%.1f win=%@ target=%@ gap=%.1f",
                 side, H, NSStringFromCGRect(panelRect), arrowV ? NSStringFromCGRect(arrowV.frame) : @"nil", strip, dy, NSStringFromCGRect(win),
                 NSStringFromCGRect(gReuseMenuTargetWin), gapNow];
