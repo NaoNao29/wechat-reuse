@@ -5458,7 +5458,7 @@ static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessa
         if (nextID) i = ReuseSortIndexOf(W, nextID);
         else { NSInteger p = ReuseSortIndexOf(W, prevID); if (p != NSNotFound) i = p + 1; }
         if (i == NSNotFound) { err = @"target not in nodes"; [diag appendString:err]; break; }
-        if (i == si) { [diag appendString:@"same place, nothing to do"]; break; }
+        if (i == si && barSide == 0) { [diag appendString:@"same place, nothing to do"]; break; }
         CMessageWrap *prev = i > 0 ? W[(NSUInteger)i - 1] : nil;
         CMessageWrap *nx = i < (NSInteger)W.count ? W[(NSUInteger)i] : nil;
         // 算新时间
@@ -5740,15 +5740,24 @@ static NSArray *ReuseSortRebuildWithBars(NSArray *arr, NSSet *restoredIDs) {
     NSMutableArray *bars = [NSMutableArray array];      // @[obj, anchorTime]
     NSMutableArray *pendingBars = [NSMutableArray array];
     NSMutableArray *leading = [NSMutableArray array];   // 第一条消息之前、找不到锚的非消息节点
+    unsigned int pendingAnchor = 0;
     for (id o in arr) {
         CMessageWrap *w = [o isKindOfClass:%c(CMessageWrap)] ? o : ReuseWrapFromObjectDepth(o, 2, [NSMutableSet set]);
         if (!w) { [pendingBars addObject:o]; continue; }
         unsigned int lid = ReuseWrapLocalID(w), t = ReuseSortTime(w);
         [msgs addObject:@[o, @(t), @(lid)]];
-        if (pendingBars.count && ![restoredIDs containsObject:@(lid)]) {
-            for (id b in pendingBars) [bars addObject:@[b, @(t)]];
-            [pendingBars removeAllObjects];
+        if (pendingBars.count) {
+            if (!pendingAnchor || t < pendingAnchor) pendingAnchor = t;
+            if (![restoredIDs containsObject:@(lid)]) {
+                for (id b in pendingBars) [bars addObject:@[b, @(pendingAnchor)]];
+                [pendingBars removeAllObjects];
+                pendingAnchor = 0;
+            }
         }
+    }
+    if (pendingBars.count && pendingAnchor) {
+        for (id b in pendingBars) [bars addObject:@[b, @(pendingAnchor)]];
+        [pendingBars removeAllObjects];
     }
     if (msgs.count < 2) return nil;
     NSArray *sorted = [msgs sortedArrayUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
