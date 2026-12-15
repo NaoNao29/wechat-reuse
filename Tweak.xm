@@ -424,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-3";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-4";   // 版本：主.次-补丁，补丁到 9 后次版本+1
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -432,6 +432,7 @@ static BOOL ReusePlusLongPressEnabled(void);
 static BOOL ReusePlusSwipeClearEnabled(void);
 static BOOL ReuseClownEnabled(void);
 static BOOL ReuseAntiRecallEnabled(void);
+static BOOL ReuseMsgSortEnabled(void);
 static void ReuseAntiRecallRefreshVisibleLabels(void);
 static CGFloat ReuseAntiRecallLabelFontSize(void);
 static CGFloat ReuseAntiRecallLabelWeight(void);
@@ -2798,45 +2799,65 @@ static const CGFloat kReuseCellIconX = 16, kReuseCellIconS = 29, kReuseCellTextX
 @end
 
 // 滑杆外观：4pt 圆头细轨道（左侧分组色、右侧浅灰），白色小圆钮带柔和阴影。按颜色缓存。
-static UIImage *ReuseTrackImage(UIColor *color) {
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(9, 4)];
+// 0.0-4：滑杆美化——轨道 5pt，已选那段是分组色的浅→深渐变；
+// 圆钮改小（直径 16pt），白底 + 分组色细圈 + 柔和阴影，按住时变成 19pt 并带一圈分组色光晕。
+// 圆钮图外面留透明边，点按范围不变小。按颜色缓存。
+static UIImage *ReuseTrackImage(UIColor *color, BOOL gradient) {
+    CGFloat h = 5, w = 11;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h)];
     UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [color setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 9, 4) cornerRadius:2] fill];
-    }];
-    return [img resizableImageWithCapInsets:UIEdgeInsetsMake(0, 4, 0, 4) resizingMode:UIImageResizingModeStretch];
-}
-static UIImage *ReuseThumbImage(void) {
-    static UIImage *img = nil;
-    if (img) return img;
-    CGFloat s = 30, d = 22;
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
-    img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, w, h) cornerRadius:h / 2.0];
+        if (!gradient) { [color setFill]; [p fill]; return; }
         CGContextRef c = ctx.CGContext;
-        CGRect circle = CGRectMake((s - d) / 2.0, (s - d) / 2.0 - 0.5, d, d);
-        CGContextSetShadowWithColor(c, CGSizeMake(0, 1.5), 3, [UIColor colorWithWhite:0 alpha:0.22].CGColor);
+        [p addClip];
+        CGFloat hue = 0, sat = 0, bri = 0, al = 1;
+        UIColor *light = color;
+        if ([color getHue:&hue saturation:&sat brightness:&bri alpha:&al]) light = [UIColor colorWithHue:hue saturation:sat * 0.55 brightness:MIN(1, bri * 1.12) alpha:al];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)@[(__bridge id)light.CGColor, (__bridge id)color.CGColor], NULL);
+        CGContextDrawLinearGradient(c, g, CGPointMake(0, 0), CGPointMake(w, 0), 0);
+        CGGradientRelease(g);
+        CGColorSpaceRelease(cs);
+    }];
+    return [img resizableImageWithCapInsets:UIEdgeInsetsMake(0, 5, 0, 5) resizingMode:UIImageResizingModeStretch];
+}
+static UIImage *ReuseThumbImage(UIColor *color, BOOL highlighted) {
+    CGFloat s = 28, d = highlighted ? 19 : 16;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGRect circle = CGRectMake((s - d) / 2.0, (s - d) / 2.0, d, d);
+        if (highlighted) {
+            [[color colorWithAlphaComponent:0.18] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, -4, -4)] fill];
+        }
+        CGContextSetShadowWithColor(c, CGSizeMake(0, 1), 2.5, [UIColor colorWithWhite:0 alpha:0.25].CGColor);
         [[UIColor whiteColor] setFill];
         [[UIBezierPath bezierPathWithOvalInRect:circle] fill];
         CGContextSetShadowWithColor(c, CGSizeZero, 0, NULL);
-        [[UIColor colorWithWhite:0 alpha:0.06] setStroke];
-        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 0.25, 0.25)];
-        ring.lineWidth = 0.5;
+        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 0.75, 0.75)];
+        ring.lineWidth = 1.5;
+        [color setStroke];
         [ring stroke];
+        [color setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, d / 2.0 - 2.5, d / 2.0 - 2.5)] fill];
     }];
-    return img;
 }
 static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     static NSCache *cache = nil;
     if (!cache) cache = [NSCache new];
     NSString *k = color.description;
-    UIImage *minT = [cache objectForKey:k];
-    if (!minT) { minT = ReuseTrackImage(color); [cache setObject:minT forKey:k]; }
+    NSArray *imgs = [cache objectForKey:k];
+    if (!imgs) {
+        imgs = @[ReuseTrackImage(color, YES), ReuseThumbImage(color, NO), ReuseThumbImage(color, YES)];
+        [cache setObject:imgs forKey:k];
+    }
     static UIImage *maxT = nil;
-    if (!maxT) maxT = ReuseTrackImage([UIColor colorWithWhite:0.55 alpha:0.28]);
-    [slider setMinimumTrackImage:minT forState:UIControlStateNormal];
+    if (!maxT) maxT = ReuseTrackImage([UIColor colorWithWhite:0.55 alpha:0.25], NO);
+    [slider setMinimumTrackImage:imgs[0] forState:UIControlStateNormal];
     [slider setMaximumTrackImage:maxT forState:UIControlStateNormal];
-    [slider setThumbImage:ReuseThumbImage() forState:UIControlStateNormal];
-    [slider setThumbImage:ReuseThumbImage() forState:UIControlStateHighlighted];
+    [slider setThumbImage:imgs[1] forState:UIControlStateNormal];
+    [slider setThumbImage:imgs[2] forState:UIControlStateHighlighted];
 }
 
 @implementation ReuseSettingsViewController
@@ -3043,6 +3064,8 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"detail": ^NSString * { return ReuseBubbleColorName(NO, YES); }, @"dep": bubbleOn},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": @"WeChatReuseEmoticonCornerRadius", @"min": @0, @"max": @30,
               @"get": ^CGFloat { return ReuseEmoticonCornerRadius(); }, @"fmt": num},
+            @{@"k": @"sw", @"t": @"多选拖动排序", @"i": @"line.3.horizontal", @"c": teal, @"tag": @40},
+            @{@"k": @"nav", @"t": @"复制排序诊断", @"i": @"doc.on.doc", @"c": teal, @"sel": @"reuseCopySortDiag"},
         ]},
         @{@"h": @"会话列表", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。", @"rows": @[
             @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": @"WeChatReuseFoldTopCount", @"min": @1, @"max": @20, @"int": @YES,
@@ -3125,6 +3148,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             case 5: sw.on = ReuseSmoothCursorEnabled(); break;
             case 19: sw.on = ReuseAntiRecallEnabled(); break;
             case 30: sw.on = ReuseRoundBubbleEnabled(); break;
+            case 40: sw.on = ReuseMsgSortEnabled(); break;
             default: break;
         }
     } else {
@@ -3177,6 +3201,13 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         [weakSelf.tableView reloadData];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)reuseCopySortDiag {
+    NSString *d = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseSortDiag"];
+    if (d.length) [UIPasteboard generalPasteboard].string = d;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:d.length ? @"已复制" : @"还没有诊断" message:d.length ? @"最近一次排序的诊断信息已复制，发给我就行。" : @"先在多选里拖一次消息。" preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 - (void)reuseShowSelfLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:NO]; }
 - (void)reuseShowSelfDarkBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:YES]; }
@@ -3231,6 +3262,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         case 5: key = @"WeChatReuseSmoothCursorEnabled"; break;
         case 19: key = @"WeChatReuseAntiRecallEnabled"; break;
         case 30: key = @"WeChatReuseRoundBubbleEnabled"; break;
+        case 40: key = @"WeChatReuseMsgSortEnabled"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
@@ -3626,6 +3658,8 @@ static void ReusePanelLayoutFooter(UITableView *tv, UILabel *l) {
 @property (nonatomic, strong) UINavigationController *reuseNav;
 @property (nonatomic, strong) UIPercentDrivenInteractiveTransition *reuseInteractive;
 @property (nonatomic, assign) BOOL reusePresenting;
+@property (nonatomic, strong) UISelectionFeedbackGenerator *reuseBackTick;
+@property (nonatomic, assign) BOOL reuseBackPastLine;
 @end
 static UIViewController *ReusePanelOwner(UIViewController *vc) {
     for (UIViewController *p = vc; p; p = p.parentViewController) {
@@ -3752,16 +3786,34 @@ static UIViewController *ReusePanelOwner(UIViewController *vc) {
     CGFloat w = MAX(pan.view.bounds.size.width, 1);
     CGFloat p = MIN(MAX([pan translationInView:pan.view].x / w, 0), 1);
     switch (pan.state) {
-        case UIGestureRecognizerStateBegan:
+        case UIGestureRecognizerStateBegan: {
+            // 0.0-4：右滑返回的振动——开始轻震，划过返回线再轻点一下，松手返回成功再震一下。
+            UIImpactFeedbackGenerator *imp = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            [imp impactOccurred];
+            self.reuseBackTick = [UISelectionFeedbackGenerator new];
+            [self.reuseBackTick prepare];
+            self.reuseBackPastLine = NO;
             self.reuseInteractive = [[UIPercentDrivenInteractiveTransition alloc] init];
             [self.reuseNav popViewControllerAnimated:YES];
             break;
-        case UIGestureRecognizerStateChanged:
+        }
+        case UIGestureRecognizerStateChanged: {
             [self.reuseInteractive updateInteractiveTransition:p];
+            BOOL past = p > 0.35;
+            if (past != self.reuseBackPastLine) {
+                self.reuseBackPastLine = past;
+                [self.reuseBackTick selectionChanged];
+                [self.reuseBackTick prepare];
+            }
             break;
+        }
         case UIGestureRecognizerStateEnded: {
             CGFloat vx = [pan velocityInView:pan.view].x;
-            if (p > 0.35 || vx > 600) [self.reuseInteractive finishInteractiveTransition];
+            if (p > 0.35 || vx > 600) {
+                [self.reuseInteractive finishInteractiveTransition];
+                UIImpactFeedbackGenerator *imp = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft];
+                [imp impactOccurred];
+            }
             else [self.reuseInteractive cancelInteractiveTransition];
             self.reuseInteractive = nil;
             break;
@@ -4957,9 +5009,456 @@ static BOOL ReuseIsInsideInputToolView(UIView *view) {
 %end
 
 // v73 防撤回标签：消息 cell 排版完，照气泡位置贴/藏红色「已撤回」。
+// ---------- 0.0-4：多选界面拖动排序 ----------
+// 多选界面每条消息最左边加一个拖动把柄（只是画出来的竖排小点，不挡点按）。
+// 按住把柄那一条（左边 26pt）就能拖：消息截图浮起跟手，绿线标出落点，
+// 换落点轻震，松手按新位置改这条消息的发送时间（微信按时间排序），
+// 前后同一秒就把后面几条往后挤 1 秒，再写本机数据库、刷新列表。
+// 写库的方法在运行时找；没找到或出错时，诊断信息存起来，
+// 设置面板「聊天页面」里「复制排序诊断」能复制出来发给我。
+static const NSInteger kReuseSortHandleTag = 987640;
+static NSString * const kReuseSortDiagKey = @"WeChatReuseSortDiag";
+static BOOL ReuseMsgSortEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseMsgSortEnabled"];
+    return v ? [v boolValue] : YES;
+}
+static UIViewController *ReuseSortChatVCForView(UIView *v) {
+    Class c1 = NSClassFromString(@"BaseMsgContentViewController");
+    if (!c1) return nil;
+    for (UIResponder *r = v; r; r = r.nextResponder) {
+        if ([r isKindOfClass:c1]) return (UIViewController *)r;
+    }
+    return nil;
+}
+static BOOL ReuseSortLabelHasPrefix(UIView *v, int depth) {
+    if (!v || depth < 0 || v.hidden) return NO;
+    if ([v isKindOfClass:[UILabel class]]) {
+        NSString *t = ((UILabel *)v).text;
+        if ([t hasPrefix:@"已选择"] || [t hasPrefix:@"选择消息"]) return YES;
+    }
+    for (UIView *s in v.subviews) if (ReuseSortLabelHasPrefix(s, depth - 1)) return YES;
+    return NO;
+}
+// 是否在多选：先试几个常见的属性名（找到能用的就记住），再看标题是不是「已选择…」。
+static BOOL ReuseSortMultiSelectActive(UIViewController *vc) {
+    if (!vc) return NO;
+    static NSMutableDictionary *workingKey = nil;
+    if (!workingKey) workingKey = [NSMutableDictionary dictionary];
+    NSString *cls = NSStringFromClass([vc class]);
+    NSString *known = workingKey[cls];
+    NSArray *keys = known ? (known.length ? @[known] : @[]) : @[@"isMultiSelectMode", @"isInMultiSelectMode", @"m_bIsMultiSelectMode",
+        @"m_isMultiSelectMode", @"m_bMultiSelect", @"m_bMultiSelectMode", @"isMultiSelect", @"multiSelectMode", @"m_bIsInMultiSelect"];
+    for (NSString *k in keys) {
+        id v = nil;
+        @try { v = [vc valueForKey:k]; } @catch (__unused NSException *e) { continue; }
+        if (![v respondsToSelector:@selector(boolValue)]) continue;
+        if (!known) { workingKey[cls] = k; known = k; }
+        if ([v boolValue]) return YES;
+        break;
+    }
+    if (!known) workingKey[cls] = @"";
+    if ([vc.navigationItem.title hasPrefix:@"已选择"]) return YES;
+    if (ReuseSortLabelHasPrefix(vc.navigationItem.titleView, 3)) return YES;
+    if (ReuseSortLabelHasPrefix(vc.navigationController.navigationBar, 5)) return YES;
+    return NO;
+}
+static UIView *ReuseSortMessageCellView(UIView *v, int depth) {
+    static Class cmc = nil;
+    if (!cmc) cmc = NSClassFromString(@"CommonMessageCellView");
+    if (!v || depth < 0) return nil;
+    if (cmc && [v isKindOfClass:cmc]) return v;
+    for (UIView *s in v.subviews) { UIView *f = ReuseSortMessageCellView(s, depth - 1); if (f) return f; }
+    return nil;
+}
+static char kReuseSortWrapCacheKey;
+static CMessageWrap *ReuseSortWrapForCellView(UIView *cellView) {
+    if (!cellView) return nil;
+    id vm = nil;
+    @try { vm = [(CommonMessageCellView *)cellView viewModel]; } @catch (__unused NSException *e) {}
+    id holder = vm ?: cellView;
+    CMessageWrap *w = objc_getAssociatedObject(holder, &kReuseSortWrapCacheKey);
+    if (w) return w;
+    for (NSString *s in @[@"messageWrap", @"msgWrap"]) {
+        SEL sel = NSSelectorFromString(s);
+        if (vm && [vm respondsToSelector:sel]) {
+            @try { id x = ((id (*)(id, SEL))objc_msgSend)(vm, sel); if ([x isKindOfClass:%c(CMessageWrap)]) { w = x; break; } } @catch (__unused NSException *e) {}
+        }
+    }
+    if (!w) w = ReuseWrapFromObject(vm ?: cellView);
+    if (w) objc_setAssociatedObject(holder, &kReuseSortWrapCacheKey, w, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return w;
+}
+static CMessageWrap *ReuseSortWrapForTableCell(UITableViewCell *cell) {
+    return ReuseSortWrapForCellView(ReuseSortMessageCellView(cell, 6));
+}
+static unsigned int ReuseSortTime(CMessageWrap *w) {
+    @try { return [[w valueForKey:@"m_uiCreateTime"] unsignedIntValue]; } @catch (__unused NSException *e) {}
+    return 0;
+}
+
+// 把柄外观：两列三行小圆点，跟随文字颜色。
+@interface ReuseSortHandleView : UIView
+@property (nonatomic, assign) CGFloat gripCenterY;
+@end
+@implementation ReuseSortHandleView
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        self.contentMode = UIViewContentModeRedraw;
+        self.tag = kReuseSortHandleTag;
+    }
+    return self;
+}
+- (void)setGripCenterY:(CGFloat)y { if (fabs(_gripCenterY - y) > 0.5) { _gripCenterY = y; [self setNeedsDisplay]; } }
+- (void)drawRect:(CGRect)rect {
+    [[UIColor colorWithWhite:0.55 alpha:0.75] setFill];
+    CGFloat d = 2.4, stepX = 4.4, stepY = 4.6, x0 = 3;
+    CGFloat y0 = self.gripCenterY - stepY - d / 2.0;
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 2; c++) {
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x0 + c * stepX, y0 + r * stepY, d, d)] fill];
+    }
+}
+@end
+
+@interface ReuseSortDragController : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UITableView *tableView;
+@property (nonatomic, weak) UIViewController *chatVC;
+@property (nonatomic, weak) UITableViewCell *sourceCell;
+@property (nonatomic, strong) CMessageWrap *sourceWrap;
+@property (nonatomic, strong) UIView *snapshot;
+@property (nonatomic, strong) UIView *indicator;
+@property (nonatomic, assign) CGFloat touchOffsetY;
+@property (nonatomic, strong) CADisplayLink *link;
+@property (nonatomic, assign) CGFloat lastY;
+@property (nonatomic, strong) CMessageWrap *targetNext;   // 落在它前面；nil = 落在 targetPrev 后面
+@property (nonatomic, strong) CMessageWrap *targetPrev;
+@property (nonatomic, assign) BOOL hasTarget;
+@property (nonatomic, strong) UISelectionFeedbackGenerator *tick;
++ (instancetype)shared;
+@end
+
+static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessageWrap *src, CMessageWrap *next, CMessageWrap *prevHint);
+
+@implementation ReuseSortDragController
++ (instancetype)shared { static ReuseSortDragController *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [self new]; }); return s; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if (!ReuseMsgSortEnabled() || self.snapshot) return NO;
+    UIView *cell = g.view;
+    if ([touch locationInView:cell].x > 22) return NO;
+    UIView *handle = [cell viewWithTag:kReuseSortHandleTag];
+    return handle && !handle.hidden;
+}
+- (void)onLongPress:(UILongPressGestureRecognizer *)g {
+    switch (g.state) {
+        case UIGestureRecognizerStateBegan: [self beginWith:g]; break;
+        case UIGestureRecognizerStateChanged: self.lastY = [g locationInView:self.tableView].y; [self moveTo:self.lastY]; break;
+        case UIGestureRecognizerStateEnded: [self finish:YES]; break;
+        default: [self finish:NO]; break;
+    }
+}
+- (void)beginWith:(UILongPressGestureRecognizer *)g {
+    UITableViewCell *cell = (UITableViewCell *)g.view;
+    UITableView *tv = nil;
+    for (UIView *v = cell.superview; v; v = v.superview) if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
+    CMessageWrap *w = ReuseSortWrapForTableCell(cell);
+    if (!tv || !w) return;
+    self.tableView = tv;
+    self.chatVC = ReuseSortChatVCForView(tv);
+    self.sourceCell = cell;
+    self.sourceWrap = w;
+    self.hasTarget = NO;
+    UIView *snap = [cell snapshotViewAfterScreenUpdates:NO];
+    snap.frame = [cell convertRect:cell.bounds toView:tv];
+    snap.layer.shadowColor = [UIColor blackColor].CGColor;
+    snap.layer.shadowOpacity = 0.25;
+    snap.layer.shadowRadius = 12;
+    snap.layer.shadowOffset = CGSizeMake(0, 6);
+    [tv addSubview:snap];
+    self.snapshot = snap;
+    CGFloat y = [g locationInView:tv].y;
+    self.touchOffsetY = y - snap.center.y;
+    self.lastY = y;
+    [UIView animateWithDuration:0.2 animations:^{
+        snap.transform = CGAffineTransformMakeScale(1.03, 1.03);
+        cell.alpha = 0.3;
+    }];
+    UIView *ind = [[UIView alloc] initWithFrame:CGRectMake(30, 0, tv.bounds.size.width - 42, 3)];
+    ind.backgroundColor = [UIColor colorWithRed:0.03 green:0.76 blue:0.38 alpha:1];
+    ind.layer.cornerRadius = 1.5;
+    ind.hidden = YES;
+    [tv addSubview:ind];
+    self.indicator = ind;
+    tv.scrollEnabled = NO;
+    UIImpactFeedbackGenerator *imp = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [imp impactOccurred];
+    self.tick = [UISelectionFeedbackGenerator new];
+    [self.tick prepare];
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(onLink)];
+    [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    [self moveTo:y];
+}
+// 手指靠近上下边缘时自动滚动。
+- (void)onLink {
+    UITableView *tv = self.tableView;
+    if (!tv || !self.snapshot) return;
+    CGFloat top = tv.contentOffset.y + tv.adjustedContentInset.top;
+    CGFloat bottom = tv.contentOffset.y + tv.bounds.size.height - tv.adjustedContentInset.bottom;
+    CGFloat dy = 0, edge = 70;
+    if (self.lastY < top + edge) dy = -MAX(2, (top + edge - self.lastY) / 6);
+    else if (self.lastY > bottom - edge) dy = MAX(2, (self.lastY - (bottom - edge)) / 6);
+    if (dy == 0) return;
+    CGFloat minY = -tv.adjustedContentInset.top;
+    CGFloat maxY = MAX(minY, tv.contentSize.height - tv.bounds.size.height + tv.adjustedContentInset.bottom);
+    CGFloat ny = MIN(MAX(tv.contentOffset.y + dy, minY), maxY);
+    CGFloat real = ny - tv.contentOffset.y;
+    if (fabs(real) < 0.1) return;
+    tv.contentOffset = CGPointMake(tv.contentOffset.x, ny);
+    self.lastY += real;
+    [self moveTo:self.lastY];
+}
+- (void)moveTo:(CGFloat)y {
+    UITableView *tv = self.tableView;
+    if (!tv || !self.snapshot) return;
+    self.snapshot.center = CGPointMake(self.snapshot.center.x, y - self.touchOffsetY);
+    // 可见消息按位置排好，同一条消息拆成的几段合成一组。
+    NSArray *cells = [tv.visibleCells sortedArrayUsingComparator:^NSComparisonResult(UITableViewCell *a, UITableViewCell *b) {
+        return a.frame.origin.y < b.frame.origin.y ? NSOrderedAscending : (a.frame.origin.y > b.frame.origin.y ? NSOrderedDescending : NSOrderedSame);
+    }];
+    unsigned int srcID = ReuseWrapLocalID(self.sourceWrap);
+    NSMutableArray *groups = [NSMutableArray array];   // @[wrap, minY, maxY]
+    for (UITableViewCell *c in cells) {
+        CMessageWrap *w = ReuseSortWrapForTableCell(c);
+        if (!w) continue;
+        unsigned int lid = ReuseWrapLocalID(w);
+        if (lid == srcID) continue;
+        NSMutableArray *last = groups.lastObject;
+        if (last && ReuseWrapLocalID(last[0]) == lid) { last[2] = @(CGRectGetMaxY(c.frame)); continue; }
+        [groups addObject:[@[w, @(CGRectGetMinY(c.frame)), @(CGRectGetMaxY(c.frame))] mutableCopy]];
+    }
+    CMessageWrap *next = nil, *prev = nil;
+    CGFloat lineY = 0;
+    for (NSArray *g in groups) {
+        CGFloat mid = ([g[1] doubleValue] + [g[2] doubleValue]) / 2.0;
+        if (mid > y) { next = g[0]; lineY = [g[1] doubleValue]; break; }
+        prev = g[0];
+        lineY = [g[2] doubleValue];
+    }
+    if (!next && !prev) return;
+    BOOL changed = !self.hasTarget || self.targetNext != next || (!next && self.targetPrev != prev);
+    self.targetNext = next;
+    self.targetPrev = prev;
+    self.hasTarget = YES;
+    self.indicator.hidden = NO;
+    self.indicator.frame = CGRectMake(30, lineY - 1.5, tv.bounds.size.width - 42, 3);
+    [tv bringSubviewToFront:self.indicator];
+    [tv bringSubviewToFront:self.snapshot];
+    if (changed) { [self.tick selectionChanged]; [self.tick prepare]; }
+}
+- (void)finish:(BOOL)commit {
+    [self.link invalidate];
+    self.link = nil;
+    UITableView *tv = self.tableView;
+    UITableViewCell *cell = self.sourceCell;
+    UIView *snap = self.snapshot, *ind = self.indicator;
+    self.snapshot = nil;
+    self.indicator = nil;
+    tv.scrollEnabled = YES;
+    [ind removeFromSuperview];
+    [UIView animateWithDuration:0.2 animations:^{
+        snap.alpha = 0;
+        snap.transform = CGAffineTransformIdentity;
+        cell.alpha = 1;
+    } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
+    if (!commit || !self.hasTarget || !self.sourceWrap) return;
+    NSString *err = ReuseSortMove(self.chatVC, tv, self.sourceWrap, self.targetNext, self.targetPrev);
+    UINotificationFeedbackGenerator *n = [UINotificationFeedbackGenerator new];
+    [n notificationOccurred:err ? UINotificationFeedbackTypeError : UINotificationFeedbackTypeSuccess];
+    self.sourceWrap = nil;
+}
+@end
+
+// 在一个数组里把 src 那条挪到 next 前面（next 为 nil 就挪到 prev 后面）。按本地 ID 认。
+static NSInteger ReuseSortIndexOf(NSArray *arr, unsigned int lid) {
+    if (!lid) return NSNotFound;
+    for (NSUInteger i = 0; i < arr.count; i++) {
+        CMessageWrap *w = [arr[i] isKindOfClass:%c(CMessageWrap)] ? arr[i] : ReuseWrapFromObjectDepth(arr[i], 2, [NSMutableSet set]);
+        if (w && ReuseWrapLocalID(w) == lid) return (NSInteger)i;
+    }
+    return NSNotFound;
+}
+static NSArray *ReuseSortReordered(NSArray *arr, unsigned int srcID, unsigned int nextID, unsigned int prevID) {
+    NSInteger s = ReuseSortIndexOf(arr, srcID);
+    if (s == NSNotFound) return nil;
+    NSMutableArray *m = [arr mutableCopy];
+    id obj = m[(NSUInteger)s];
+    [m removeObjectAtIndex:(NSUInteger)s];
+    NSInteger at = NSNotFound;
+    if (nextID) at = ReuseSortIndexOf(m, nextID);
+    else if (prevID) { NSInteger p = ReuseSortIndexOf(m, prevID); if (p != NSNotFound) at = p + 1; }
+    if (at == NSNotFound) return nil;
+    [m insertObject:obj atIndex:(NSUInteger)at];
+    return m;
+}
+static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessageWrap *src, CMessageWrap *next, CMessageWrap *prevHint) {
+    NSMutableString *diag = [NSMutableString stringWithFormat:@"WeChatReuse %@ 排序诊断\n", kReusePluginVersion];
+    NSString *err = nil;
+    @try { do {
+        NSArray *nodes = nil;
+        @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
+        NSMutableArray *W = [NSMutableArray array];
+        for (id node in ([nodes isKindOfClass:[NSArray class]] ? nodes : @[])) {
+            CMessageWrap *w = [node isKindOfClass:%c(CMessageWrap)] ? node : ReuseWrapFromObjectDepth(node, 2, [NSMutableSet set]);
+            if (w) [W addObject:w];
+        }
+        [diag appendFormat:@"nodes=%lu wraps=%lu\n", (unsigned long)nodes.count, (unsigned long)W.count];
+        unsigned int srcID = ReuseWrapLocalID(src), nextID = ReuseWrapLocalID(next), prevID = ReuseWrapLocalID(prevHint);
+        NSInteger si = ReuseSortIndexOf(W, srcID);
+        if (si == NSNotFound) { err = @"src not in nodes"; [diag appendString:err]; break; }
+        CMessageWrap *srcW = W[(NSUInteger)si];
+        [W removeObjectAtIndex:(NSUInteger)si];
+        NSInteger i = NSNotFound;
+        if (nextID) i = ReuseSortIndexOf(W, nextID);
+        else { NSInteger p = ReuseSortIndexOf(W, prevID); if (p != NSNotFound) i = p + 1; }
+        if (i == NSNotFound) { err = @"target not in nodes"; [diag appendString:err]; break; }
+        if (i == si) { [diag appendString:@"same place, nothing to do"]; break; }
+        CMessageWrap *prev = i > 0 ? W[(NSUInteger)i - 1] : nil;
+        CMessageWrap *nx = i < (NSInteger)W.count ? W[(NSUInteger)i] : nil;
+        // 算新时间
+        NSMutableArray *changedWraps = [NSMutableArray array];
+        NSMutableArray *changedTimes = [NSMutableArray array];
+        unsigned int tp = prev ? ReuseSortTime(prev) : 0, tn = nx ? ReuseSortTime(nx) : 0, t = 0;
+        if (prev && nx && tn >= tp + 2) t = tp + (tn - tp) / 2;
+        else if (prev) t = tp + 1;
+        else if (nx && tn > 0) t = tn - 1;
+        else { err = @"no neighbour time"; [diag appendString:err]; break; }
+        [changedWraps addObject:srcW]; [changedTimes addObject:@(t)];
+        if (prev && nx && !(tn >= tp + 2)) {
+            unsigned int cur = t;
+            for (NSInteger j = i; j < (NSInteger)W.count && j < i + 200; j++) {
+                unsigned int tj = ReuseSortTime(W[(NSUInteger)j]);
+                if (tj > cur) break;
+                cur = cur + 1;
+                [changedWraps addObject:W[(NSUInteger)j]]; [changedTimes addObject:@(cur)];
+            }
+        }
+        [diag appendFormat:@"prev=%u next=%u new=%u changed=%lu\n", tp, tn, t, (unsigned long)changedWraps.count];
+        // 写内存里的 wrap
+        for (NSUInteger k = 0; k < changedWraps.count; k++) {
+            @try { [changedWraps[k] setValue:changedTimes[k] forKey:@"m_uiCreateTime"]; } @catch (NSException *e) { [diag appendFormat:@"set time EXC %@\n", e.reason]; }
+        }
+        // 写数据库
+        id mgr = nil;
+        @try { id center = [[%c(MMContext) currentContext] serviceCenter]; mgr = [center getService:NSClassFromString(@"CMessageMgr")]; } @catch (__unused NSException *e) {}
+        [diag appendFormat:@"mgr=%@\n", mgr ? NSStringFromClass([mgr class]) : @"nil"];
+        NSString *used = nil;
+        if (mgr) {
+            for (NSUInteger k = 0; k < changedWraps.count; k++) {
+                CMessageWrap *w = changedWraps[k];
+                NSString *chat = nil;
+                @try { chat = ReuseAntiRecallWrapIsMine(w) ? [w valueForKey:@"m_nsToUsr"] : w.m_nsFromUsr; } @catch (__unused NSException *e) {}
+                SEL s2 = NSSelectorFromString(@"ModifyMsg:MsgWrap:");
+                SEL s3 = NSSelectorFromString(@"ModifyMessage:MsgWrap:");
+                SEL s1 = NSSelectorFromString(@"ModifyMessage:");
+                SEL s4 = NSSelectorFromString(@"UpdateMessage:");
+                @try {
+                    if (chat.length && [mgr respondsToSelector:s2]) { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, s2, chat, w); used = @"ModifyMsg:MsgWrap:"; }
+                    else if (chat.length && [mgr respondsToSelector:s3]) { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, s3, chat, w); used = @"ModifyMessage:MsgWrap:"; }
+                    else if ([mgr respondsToSelector:s1]) { ((void (*)(id, SEL, id))objc_msgSend)(mgr, s1, w); used = @"ModifyMessage:"; }
+                    else if ([mgr respondsToSelector:s4]) { ((void (*)(id, SEL, id))objc_msgSend)(mgr, s4, w); used = @"UpdateMessage:"; }
+                } @catch (NSException *e) { [diag appendFormat:@"write EXC %@\n", e.reason]; err = @"write exception"; }
+            }
+            [diag appendFormat:@"write=%@\n", used ?: @"none"];
+            if (!used) err = @"no write selector";
+            // 候选方法清单（对不上时下一版按这个对准）
+            unsigned int mc = 0;
+            Method *ms = class_copyMethodList([mgr class], &mc);
+            NSMutableArray *cands = [NSMutableArray array];
+            for (unsigned int k = 0; k < mc; k++) {
+                NSString *n = NSStringFromSelector(method_getName(ms[k]));
+                NSString *low = n.lowercaseString;
+                if ([low containsString:@"modify"] || [low containsString:@"update"] || [low containsString:@"createtime"]) [cands addObject:n];
+            }
+            if (ms) free(ms);
+            [diag appendFormat:@"mgr methods: %@\n", [cands componentsJoinedByString:@" | "]];
+        } else err = @"no CMessageMgr";
+        // 改屏幕：聊天 VC 里装着这条消息的数组都按新顺序排
+        unsigned int nxID = ReuseWrapLocalID(nx), pvID = ReuseWrapLocalID(prev);
+        NSMutableArray *moved = [NSMutableArray array];
+        for (Class c = [chatVC class]; c && c != [UIViewController class]; c = class_getSuperclass(c)) {
+            unsigned int ic = 0;
+            Ivar *ivs = class_copyIvarList(c, &ic);
+            for (unsigned int k = 0; k < ic; k++) {
+                const char *type = ivar_getTypeEncoding(ivs[k]);
+                if (!type || type[0] != '@') continue;
+                id v = object_getIvar(chatVC, ivs[k]);
+                if (![v isKindOfClass:[NSArray class]] || [(NSArray *)v count] == 0 || [(NSArray *)v count] > 5000) continue;
+                NSArray *re = ReuseSortReordered(v, srcID, nxID, pvID);
+                if (!re) continue;
+                NSString *name = [NSString stringWithUTF8String:ivar_getName(ivs[k])];
+                if ([v isKindOfClass:[NSMutableArray class]]) [(NSMutableArray *)v setArray:re];
+                else object_setIvar(chatVC, ivs[k], [re copy]);
+                [moved addObject:name];
+            }
+            if (ivs) free(ivs);
+        }
+        [diag appendFormat:@"arrays moved: %@\n", [moved componentsJoinedByString:@", "]];
+        [tv reloadData];
+    } while (0); } @catch (NSException *e) {
+        err = @"exception";
+        [diag appendFormat:@"EXC %@\n", e.reason];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:diag forKey:kReuseSortDiagKey];
+    return err;
+}
+
+// 每次消息 cell 排版时：多选中就贴把柄、装长按；不在多选就藏起来。
+static char kReuseSortGestureKey;
+static char kReuseSortShiftKey;
+static void ReuseSortApplyToCellView(UIView *cellView) {
+    UITableViewCell *cell = nil;
+    for (UIView *v = cellView.superview; v; v = v.superview) if ([v isKindOfClass:[UITableViewCell class]]) { cell = (UITableViewCell *)v; break; }
+    if (!cell) return;
+    ReuseSortHandleView *h = (ReuseSortHandleView *)[cell viewWithTag:kReuseSortHandleTag];
+    BOOL on = ReuseMsgSortEnabled() && ReuseSortMultiSelectActive(ReuseSortChatVCForView(cell));
+    // 整行内容右移 8pt，给把柄腾地方（自己那边头像离右边还有 9pt，放得下）。
+    BOOL shifted = [objc_getAssociatedObject(cell, &kReuseSortShiftKey) boolValue];
+    if (!on) {
+        h.hidden = YES;
+        if (shifted) { cell.contentView.transform = CGAffineTransformIdentity; objc_setAssociatedObject(cell, &kReuseSortShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return;
+    }
+    if (!shifted || cell.contentView.transform.tx != 8) {
+        cell.contentView.transform = CGAffineTransformMakeTranslation(8, 0);
+        objc_setAssociatedObject(cell, &kReuseSortShiftKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!h) {
+        h = [[ReuseSortHandleView alloc] initWithFrame:CGRectZero];
+        [cell addSubview:h];
+    }
+    if (!objc_getAssociatedObject(cell, &kReuseSortGestureKey)) {
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[ReuseSortDragController shared] action:@selector(onLongPress:)];
+        lp.minimumPressDuration = 0.18;
+        lp.delegate = [ReuseSortDragController shared];
+        [cell addGestureRecognizer:lp];
+        objc_setAssociatedObject(cell, &kReuseSortGestureKey, lp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    h.hidden = NO;
+    h.frame = CGRectMake(0, 0, 12, cell.bounds.size.height);
+    CGRect bubble = ReuseAntiRecallBubbleFrame(cellView);
+    CGFloat cy = cell.bounds.size.height / 2.0;
+    if (!CGRectIsEmpty(bubble)) {
+        CGRect b = [cellView convertRect:bubble toView:cell];
+        cy = MIN(CGRectGetMinY(b) + 16, CGRectGetMidY(b));
+    }
+    h.gripCenterY = cy;
+    [cell bringSubviewToFront:h];
+}
+
 %hook CommonMessageCellView
 - (void)layoutSubviews {
     %orig;
+    @try { ReuseSortApplyToCellView(self); } @catch (__unused NSException *e) {}   // 0.0-4 拖动排序把柄
     ReuseAntiRecallLayoutLabel(self);
     ReuseBubbleApply(self);   // 0.0-1 圆角气泡
 }
