@@ -4611,7 +4611,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         @try {
             UIView *arrowV = [contentView respondsToSelector:@selector(arrowImageView)] ? [contentView arrowImageView] : nil;
             CGFloat H = contentView.bounds.size.height;
-            CGFloat dy = 0;
+            CGFloat dy = 0, strip = 0;
             NSString *side = @"?";
             if (arrowV && !CGRectIsEmpty(arrowV.frame) && panelRect.size.height < H - 1) {
                 CGRect af = arrowV.frame;
@@ -4619,10 +4619,16 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                     side = @"above";
                     CGFloat gap = CGRectGetMinY(af) - CGRectGetMaxY(panelRect);
                     if (gap > 12) dy = gap;
+                    // 8.0.81：小三角下面还空出一截（诊断实测 H=167、箭头底=151，空 16），
+                    // 这截就是菜单离消息多出来的距离，往下挪补上。
+                    strip = H - CGRectGetMaxY(af);
+                    if (strip > 6 && strip > dy) dy = strip;
                 } else {                                  // 小三角在上：菜单在消息下方
                     side = @"below";
                     CGFloat gap = CGRectGetMinY(panelRect) - CGRectGetMaxY(af);
                     if (gap > 12) dy = -gap;
+                    strip = CGRectGetMinY(af);
+                    if (strip > 6 && -strip < dy) dy = -strip;
                 }
             } else if (!arrowV && panelRect.size.height < H - 1) {
                 side = @"noarrow";
@@ -4631,8 +4637,8 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
             CGAffineTransform want = CGAffineTransformMakeTranslation(0, dy);
             if (!CGAffineTransformEqualToTransform(contentView.transform, want)) contentView.transform = want;
             CGRect win = contentView.window ? [contentView convertRect:contentView.bounds toView:nil] : CGRectZero;
-            gReuseMenuDiag = [NSString stringWithFormat:@"menu: side=%@ H=%.1f panel=%@ arrow=%@ dy=%.1f win=%@",
-                side, H, NSStringFromCGRect(panelRect), arrowV ? NSStringFromCGRect(arrowV.frame) : @"nil", dy, NSStringFromCGRect(win)];
+            gReuseMenuDiag = [NSString stringWithFormat:@"menu: side=%@ H=%.1f panel=%@ arrow=%@ strip=%.1f dy=%.1f win=%@",
+                side, H, NSStringFromCGRect(panelRect), arrowV ? NSStringFromCGRect(arrowV.frame) : @"nil", strip, dy, NSStringFromCGRect(win)];
         } @catch (__unused NSException *e) {}
         // v52：记下现场图标真正的显示色——复用/小丑图标的染法要用这个
         // （见 ReuseMatchedSymbolIcon）。读第一个可见菜单项的图标 tint，
