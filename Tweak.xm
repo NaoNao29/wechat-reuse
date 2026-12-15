@@ -424,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-1";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-2";   // 版本：主.次-补丁，补丁到 9 后次版本+1
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -2422,8 +2422,25 @@ static CGFloat ReuseBubbleCornerRadius(void) {
     CGFloat r = v ? [v floatValue] : 12.0;
     return MIN(MAX(r, 0), 20);
 }
+// 0.0-2：颜色分浅色/深色两套。浅色：默认（跟随微信）/预设/自定义；
+// 深色：自动（浅色选了预设就用它的深色版，自定义就自动压暗，默认就跟随微信）
+// /深色预设/自定义。存法：预设名，或 "#RRGGBB"。
 static NSArray<NSString *> *ReuseBubbleColorNames(void) {
     return @[@"默认", @"微信绿", @"浅蓝", @"天蓝", @"淡紫", @"樱粉", @"奶黄", @"薄荷", @"浅灰", @"纯白"];
+}
+static NSArray<NSString *> *ReuseBubbleDarkColorNames(void) {
+    return @[@"自动", @"墨绿", @"深蓝", @"海蓝", @"暗紫", @"酒红", @"暗金", @"深青", @"深灰", @"纯黑"];
+}
+static NSDictionary *ReuseBubblePresetHex(void) {
+    return @{@"微信绿": @"#95EC69", @"浅蓝": @"#CDE6FF", @"天蓝": @"#7CC8F8", @"淡紫": @"#DCCFFF",
+             @"樱粉": @"#FFD1E0", @"奶黄": @"#FFF1B8", @"薄荷": @"#C2F0DA", @"浅灰": @"#E9E9EB", @"纯白": @"#FFFFFF",
+             @"墨绿": @"#3EB575", @"深蓝": @"#2F4F7A", @"海蓝": @"#1F6E9C", @"暗紫": @"#4B3F78",
+             @"酒红": @"#7A3E55", @"暗金": @"#6B5A2A", @"深青": @"#2F6B55", @"深灰": @"#3A3A3C", @"纯黑": @"#1C1C1E"};
+}
+// 浅色预设对应的深色版（深色选「自动」时用）。
+static NSDictionary *ReuseBubbleAutoDarkHex(void) {
+    return @{@"微信绿": @"#3EB575", @"浅蓝": @"#2F4F7A", @"天蓝": @"#1F6E9C", @"淡紫": @"#4B3F78",
+             @"樱粉": @"#7A3E55", @"奶黄": @"#6B5A2A", @"薄荷": @"#2F6B55", @"浅灰": @"#3A3A3C", @"纯白": @"#2C2C2E"};
 }
 static UIColor *ReuseHexColor(NSString *hex) {
     if (![hex hasPrefix:@"#"] || hex.length != 7) return nil;
@@ -2431,21 +2448,36 @@ static UIColor *ReuseHexColor(NSString *hex) {
     if (![[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&v]) return nil;
     return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
 }
-static NSString *ReuseBubbleColorRaw(BOOL isSelf) {
-    NSString *v = [[NSUserDefaults standardUserDefaults] stringForKey:(isSelf ? @"WeChatReuseBubbleColorSelf" : @"WeChatReuseBubbleColorOther")];
-    return v.length ? v : @"默认";
+static NSString *ReuseBubbleColorKey(BOOL isSelf, BOOL dark) {
+    return [NSString stringWithFormat:@"WeChatReuseBubbleColor%@%@", isSelf ? @"Self" : @"Other", dark ? @"Dark" : @""];
 }
-static NSString *ReuseBubbleColorName(BOOL isSelf) {
-    NSString *v = ReuseBubbleColorRaw(isSelf);
+static NSString *ReuseBubbleColorRaw(BOOL isSelf, BOOL dark) {
+    NSString *v = [[NSUserDefaults standardUserDefaults] stringForKey:ReuseBubbleColorKey(isSelf, dark)];
+    return v.length ? v : (dark ? @"自动" : @"默认");
+}
+static NSString *ReuseBubbleColorName(BOOL isSelf, BOOL dark) {
+    NSString *v = ReuseBubbleColorRaw(isSelf, dark);
     return [v hasPrefix:@"#"] ? @"自定义" : v;
 }
-// nil = 默认（跟随微信原气泡颜色）。
-static UIColor *ReuseBubbleCustomColor(BOOL isSelf) {
-    NSString *v = ReuseBubbleColorRaw(isSelf);
+static UIColor *ReuseBubbleRawToColor(NSString *v) {
     if ([v hasPrefix:@"#"]) return ReuseHexColor(v);
-    NSDictionary *preset = @{@"微信绿": @"#95EC69", @"浅蓝": @"#CDE6FF", @"天蓝": @"#7CC8F8", @"淡紫": @"#DCCFFF",
-                             @"樱粉": @"#FFD1E0", @"奶黄": @"#FFF1B8", @"薄荷": @"#C2F0DA", @"浅灰": @"#E9E9EB", @"纯白": @"#FFFFFF"};
-    NSString *hex = preset[v];
+    NSString *hex = ReuseBubblePresetHex()[v];
+    return hex ? ReuseHexColor(hex) : nil;
+}
+// 自定义颜色的深色版：亮度压到约 45%，饱和度略降。
+static UIColor *ReuseBubbleDimmed(UIColor *c) {
+    CGFloat h = 0, s = 0, b = 0, a = 1;
+    if (![c getHue:&h saturation:&s brightness:&b alpha:&a]) return c;
+    return [UIColor colorWithHue:h saturation:s * 0.85 brightness:b * 0.45 alpha:1];
+}
+// 浅色/深色各自最终用的颜色；nil = 跟随微信原气泡色。
+static UIColor *ReuseBubbleCustomColor(BOOL isSelf, BOOL dark) {
+    NSString *light = ReuseBubbleColorRaw(isSelf, NO);
+    if (!dark) return ReuseBubbleRawToColor(light);
+    NSString *d = ReuseBubbleColorRaw(isSelf, YES);
+    if (![d isEqualToString:@"自动"]) return ReuseBubbleRawToColor(d);
+    if ([light hasPrefix:@"#"]) { UIColor *c = ReuseHexColor(light); return c ? ReuseBubbleDimmed(c) : nil; }
+    NSString *hex = ReuseBubbleAutoDarkHex()[light];
     return hex ? ReuseHexColor(hex) : nil;
 }
 // 取拉伸图正中一个像素的颜色，按图片对象缓存（同一张图只取一次）。
@@ -2471,54 +2503,115 @@ static UIColor *ReuseImageCenterColor(UIImage *img) {
     [cache setObject:c forKey:img];
     return c;
 }
+// 0.0-2：长气泡微信是好几块图拼的，逐块圆角会断成几段。改成：
+// 以 getBgImageView 为准，把 cell 里所有横向和它重合 80% 以上的图片块
+// （就是同一个气泡的各段）都找出来，透明度设 0 藏起来（不删，关掉开关就恢复），
+// 再按这些块的并集画「一整块」圆角底，放在最底下那块的下面一层。
 static char kReuseBubbleFillKey;
+static char kReuseBubbleHiddenKey;
+static NSHashTable *ReuseBubbleHiddenSet(UIView *cell) {
+    NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
+    if (!t) {
+        t = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(cell, &kReuseBubbleHiddenKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return t;
+}
+static void ReuseBubbleRestore(UIView *cell) {
+    CALayer *fill = objc_getAssociatedObject(cell, &kReuseBubbleFillKey);
+    if (fill) {
+        [fill removeFromSuperlayer];
+        objc_setAssociatedObject(cell, &kReuseBubbleFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
+    for (UIView *v in t.allObjects) v.alpha = 1;
+    [t removeAllObjects];
+}
 static void ReuseBubbleApply(UIView *cell) {
     static Class textCls = nil;
     if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
     if (!textCls || ![cell isKindOfClass:textCls]) return;
+    if (!ReuseRoundBubbleEnabled()) { ReuseBubbleRestore(cell); return; }
     UIImageView *bg = nil;
     @try { bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused id e) { return; }
-    if (![bg isKindOfClass:[UIImageView class]]) return;
-    CALayer *fill = objc_getAssociatedObject(bg, &kReuseBubbleFillKey);
-    if (!ReuseRoundBubbleEnabled()) {
-        if (fill) {
-            [fill removeFromSuperlayer];
-            if ([bg.layer.mask isKindOfClass:[CAShapeLayer class]] && [bg.layer.mask.name isEqualToString:@"reuseBubbleMask"]) bg.layer.mask = nil;
-            objc_setAssociatedObject(bg, &kReuseBubbleFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (![bg isKindOfClass:[UIImageView class]] || !bg.superview || CGRectIsEmpty(bg.bounds)) return;
+    UIImage *bgImage = bg.image;
+    CGRect bgF = [bg convertRect:bg.bounds toView:cell];
+    // 找同一个气泡的所有图片块：图片视图、横向和 bg 重合 ≥80%、不在文字视图里面。
+    NSMutableArray<UIImageView *> *pieces = [NSMutableArray arrayWithObject:bg];
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:cell];
+    while (stack.count) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        for (UIView *sub in v.subviews) {
+            if ([sub isKindOfClass:[UITextView class]] || [NSStringFromClass([sub class]) containsString:@"RichText"]) continue;
+            if (sub != bg && [sub isKindOfClass:[UIImageView class]] && ((UIImageView *)sub).image) {
+                CGRect f = [sub convertRect:sub.bounds toView:cell];
+                CGFloat overlap = MIN(CGRectGetMaxX(f), CGRectGetMaxX(bgF)) - MAX(CGRectGetMinX(f), CGRectGetMinX(bgF));
+                if (overlap >= bgF.size.width * 0.8 && f.size.width <= bgF.size.width * 1.2) [pieces addObject:(UIImageView *)sub];
+            }
+            [stack addObject:sub];
         }
-        return;
     }
-    CGRect b = bg.bounds;
-    if (b.size.width < 2 * kReuseBubbleTail + 4 || b.size.height < 8) return;
+    // 只并入和气泡上下相连（缝隙 ≤2pt）的块，引用消息那种分开的灰框不算。
+    NSMutableArray<UIImageView *> *cands = [pieces mutableCopy];
+    [cands removeObject:bg];
+    [pieces removeAllObjects];
+    [pieces addObject:bg];
+    CGRect u = bgF;
+    BOOL grew = YES;
+    while (grew) {
+        grew = NO;
+        for (UIImageView *p in [cands copy]) {
+            CGRect f = [p convertRect:p.bounds toView:cell];
+            if (CGRectGetMinY(f) <= CGRectGetMaxY(u) + 2 && CGRectGetMaxY(f) >= CGRectGetMinY(u) - 2) {
+                u = CGRectUnion(u, f);
+                [pieces addObject:p];
+                [cands removeObject:p];
+                grew = YES;
+            }
+        }
+    }
+    if (u.size.width < 2 * kReuseBubbleTail + 4 || u.size.height < 8) return;
     BOOL isSender = NO;
     @try {
         id vm = [(CommonMessageCellView *)cell viewModel];
         if (vm) isSender = [(BaseMessageViewModel *)vm isSender];
     } @catch (__unused id e) {}
-    UIColor *color = ReuseBubbleCustomColor(isSender) ?: ReuseImageCenterColor(bg.image);
+    BOOL dark = (cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIColor *color = ReuseBubbleCustomColor(isSender, dark) ?: ReuseImageCenterColor(bgImage);
     if (!color) return;
-    CGRect r = isSender ? CGRectMake(0, 0, b.size.width - kReuseBubbleTail, b.size.height)
-                        : CGRectMake(kReuseBubbleTail, 0, b.size.width - kReuseBubbleTail, b.size.height);
+    CGRect r = isSender ? CGRectMake(u.origin.x, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height)
+                        : CGRectMake(u.origin.x + kReuseBubbleTail, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height);
     CGFloat rad = MIN(ReuseBubbleCornerRadius(), r.size.height / 2.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (!fill) {
+    CALayer *fill = objc_getAssociatedObject(cell, &kReuseBubbleFillKey);
+    UIView *host = bg.superview;
+    if (!fill || fill.superlayer != host.layer) {
+        [fill removeFromSuperlayer];
         fill = [CALayer layer];
-        [bg.layer insertSublayer:fill atIndex:0];
-        objc_setAssociatedObject(bg, &kReuseBubbleFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cell, &kReuseBubbleFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    fill.frame = r;
+    // 放在同层最底下那块气泡图的下面：原来气泡图在文字下面，这样文字一定在圆角底上面。
+    CALayer *lowest = bg.layer;
+    NSUInteger lowestIdx = [host.layer.sublayers indexOfObject:bg.layer];
+    for (UIImageView *p in pieces) {
+        if (p.superview != host) continue;
+        NSUInteger idx = [host.layer.sublayers indexOfObject:p.layer];
+        if (idx < lowestIdx) { lowestIdx = idx; lowest = p.layer; }
+    }
+    NSUInteger fillIdx = [host.layer.sublayers indexOfObject:fill];
+    if (fill.superlayer != host.layer || fillIdx == NSNotFound || fillIdx > lowestIdx) {
+        [host.layer insertSublayer:fill below:lowest];
+    }
+    fill.frame = [cell convertRect:r toView:host];
     fill.cornerRadius = rad;
     fill.backgroundColor = color.CGColor;
-    CAShapeLayer *mask = [bg.layer.mask isKindOfClass:[CAShapeLayer class]] ? (CAShapeLayer *)bg.layer.mask : nil;
-    if (!mask || ![mask.name isEqualToString:@"reuseBubbleMask"]) {
-        mask = [CAShapeLayer layer];
-        mask.name = @"reuseBubbleMask";
-        bg.layer.mask = mask;
-    }
-    mask.frame = b;
-    mask.path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:rad].CGPath;
     [CATransaction commit];
+    NSHashTable *hidden = ReuseBubbleHiddenSet(cell);
+    for (UIView *v in hidden.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;  // cell 复用后不再是气泡块的，恢复
+    [hidden removeAllObjects];
+    for (UIImageView *p in pieces) { p.alpha = 0; [hidden addObject:p]; }
 }
 static void ReuseBubbleRefreshVisible(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -2575,10 +2668,112 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (vc.reuseBgMilk) vc.reuseBgMilk.alpha = isDark ? 0.18 : 0.42;
 }
 
+// ---------- 0.0-2：设置页统一单元格 ----------
+// 所有行（开关 / 选择 / 滑杆）都用这一个类，布局写死：图标 16pt 起、29pt 方块，
+// 文字 59pt 起，上下居中，图标和文字每一行都对齐。滑杆行多一行滑杆，
+// 和文字左对齐；数值是分组色的小胶囊。
+static const CGFloat kReuseCellIconX = 16, kReuseCellIconS = 29, kReuseCellTextX = 59, kReuseCellTopH = 52;
+@interface ReuseSettingCell : UITableViewCell
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *detailLabel;   // 选择行右侧的当前值
+@property (nonatomic, strong) UILabel *badgeLabel;    // 滑杆行右侧的数值胶囊
+@property (nonatomic, strong) UISlider *slider;
+@end
+@implementation ReuseSettingCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
+    if ((self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid])) {
+        _iconView = [[UIImageView alloc] init];
+        [self.contentView addSubview:_iconView];
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.font = [UIFont systemFontOfSize:16];
+        [self.contentView addSubview:_titleLabel];
+        _detailLabel = [[UILabel alloc] init];
+        _detailLabel.font = [UIFont systemFontOfSize:15];
+        _detailLabel.textColor = [UIColor secondaryLabelColor];
+        _detailLabel.textAlignment = NSTextAlignmentRight;
+        [self.contentView addSubview:_detailLabel];
+        _badgeLabel = [[UILabel alloc] init];
+        _badgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+        _badgeLabel.textAlignment = NSTextAlignmentCenter;
+        _badgeLabel.layer.cornerRadius = 11;
+        _badgeLabel.layer.masksToBounds = YES;
+        [self.contentView addSubview:_badgeLabel];
+        _slider = [[UISlider alloc] init];
+        [self.contentView addSubview:_slider];
+        self.separatorInset = UIEdgeInsetsMake(0, kReuseCellTextX, 0, 0);
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    _iconView.frame = CGRectMake(kReuseCellIconX, (kReuseCellTopH - kReuseCellIconS) / 2.0, kReuseCellIconS, kReuseCellIconS);
+    CGFloat right = w - 16;
+    if (!_badgeLabel.hidden) {
+        CGSize bs = [_badgeLabel sizeThatFits:CGSizeMake(200, 22)];
+        CGFloat bw = MAX(bs.width + 18, 44);
+        _badgeLabel.frame = CGRectMake(right - bw, (kReuseCellTopH - 22) / 2.0, bw, 22);
+        right = CGRectGetMinX(_badgeLabel.frame) - 8;
+    }
+    if (!_detailLabel.hidden && _detailLabel.text.length) {
+        CGSize ds = [_detailLabel sizeThatFits:CGSizeMake(160, 22)];
+        CGFloat dw = MIN(ds.width, 160);
+        _detailLabel.frame = CGRectMake(w - 4 - dw, (kReuseCellTopH - 22) / 2.0, dw, 22);
+        right = CGRectGetMinX(_detailLabel.frame) - 8;
+    }
+    _titleLabel.frame = CGRectMake(kReuseCellTextX, (kReuseCellTopH - 22) / 2.0, MAX(right - kReuseCellTextX, 40), 22);
+    _slider.frame = CGRectMake(kReuseCellTextX - 2, kReuseCellTopH - 6, w - kReuseCellTextX - 16 + 4, 30);
+}
+@end
+
+// 滑杆外观：4pt 圆头细轨道（左侧分组色、右侧浅灰），白色小圆钮带柔和阴影。按颜色缓存。
+static UIImage *ReuseTrackImage(UIColor *color) {
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(9, 4)];
+    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [color setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 9, 4) cornerRadius:2] fill];
+    }];
+    return [img resizableImageWithCapInsets:UIEdgeInsetsMake(0, 4, 0, 4) resizingMode:UIImageResizingModeStretch];
+}
+static UIImage *ReuseThumbImage(void) {
+    static UIImage *img = nil;
+    if (img) return img;
+    CGFloat s = 30, d = 22;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
+    img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGRect circle = CGRectMake((s - d) / 2.0, (s - d) / 2.0 - 0.5, d, d);
+        CGContextSetShadowWithColor(c, CGSizeMake(0, 1.5), 3, [UIColor colorWithWhite:0 alpha:0.22].CGColor);
+        [[UIColor whiteColor] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:circle] fill];
+        CGContextSetShadowWithColor(c, CGSizeZero, 0, NULL);
+        [[UIColor colorWithWhite:0 alpha:0.06] setStroke];
+        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 0.25, 0.25)];
+        ring.lineWidth = 0.5;
+        [ring stroke];
+    }];
+    return img;
+}
+static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
+    static NSCache *cache = nil;
+    if (!cache) cache = [NSCache new];
+    NSString *k = color.description;
+    UIImage *minT = [cache objectForKey:k];
+    if (!minT) { minT = ReuseTrackImage(color); [cache setObject:minT forKey:k]; }
+    static UIImage *maxT = nil;
+    if (!maxT) maxT = ReuseTrackImage([UIColor colorWithWhite:0.55 alpha:0.28]);
+    [slider setMinimumTrackImage:minT forState:UIControlStateNormal];
+    [slider setMaximumTrackImage:maxT forState:UIControlStateNormal];
+    [slider setThumbImage:ReuseThumbImage() forState:UIControlStateNormal];
+    [slider setThumbImage:ReuseThumbImage() forState:UIControlStateHighlighted];
+}
+
 @implementation ReuseSettingsViewController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"WeChatReuse";
+    self.title = @"";   // 0.0-2：导航栏不显示标题，头部已经有昵称了，免得重叠
+    self.navigationItem.title = @"";
     // v48：背景彻底重做——磨砂不要了，改成自己画的渐变 + 三团彩色光晕。
     // 磨砂糊的是背后那页白色的微信设置页，糊完还是白，所以怎么修都白；
     // 自己画的底色不依赖背后是什么，浅色粉彩、深色深空，稳稳地好看。
@@ -2675,6 +2870,19 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     // v48：底色不用再反复确认了（渐变是自己画的，系统刷不掉）；
     // 只让渐变层跟上表格大小。
     if (self.reuseBgGradient) self.reuseBgGradient.frame = self.tableView.backgroundView.bounds;
+    // 0.0-2：微信这页表格会钻到导航栏下面，头部被导航栏压住。
+    // 自己按安全区留出顶部，第一次排版时滚到最顶。
+    UITableView *tv = self.tableView;
+    CGFloat top = self.view.safeAreaInsets.top, bottom = self.view.safeAreaInsets.bottom;
+    if (top > 0 && tv.contentInsetAdjustmentBehavior != UIScrollViewContentInsetAdjustmentNever) {
+        tv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    }
+    if (fabs(tv.contentInset.top - top) > 0.5 || fabs(tv.contentInset.bottom - bottom) > 0.5) {
+        BOOL atTop = tv.contentOffset.y <= -tv.contentInset.top + 1;
+        tv.contentInset = UIEdgeInsetsMake(top, 0, bottom, 0);
+        tv.scrollIndicatorInsets = tv.contentInset;
+        if (atTop) tv.contentOffset = CGPointMake(0, -top);
+    }
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
@@ -2750,14 +2958,18 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
             @{@"k": @"nav", @"t": @"背景颜色", @"i": @"paintpalette", @"c": purple, @"sel": @"reuseShowMenuBgColorPicker",
               @"detail": ^NSString * { return ReuseMenuBgColorName(); }},
         ]},
-        @{@"h": @"聊天页面", @"f": @"圆角气泡去掉气泡的小尖角，只对文字消息生效。气泡颜色选浅色，文字更清楚。", @"rows": @[
+        @{@"h": @"聊天页面", @"f": @"圆角气泡去掉小尖角，只对文字消息生效。浅色模式文字是黑的，选浅一点的颜色；深色模式文字是白的，选深一点的。深色选「自动」会跟着浅色的选择自动配深色版。", @"rows": @[
             @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30},
             @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": @"WeChatReuseBubbleCornerRadius", @"min": @0, @"max": @20,
               @"get": ^CGFloat { return ReuseBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
-            @{@"k": @"nav", @"t": @"我的气泡颜色", @"i": @"paintbrush", @"c": teal, @"sel": @"reuseShowSelfBubbleColorPicker",
-              @"detail": ^NSString * { return ReuseBubbleColorName(YES); }, @"dep": bubbleOn},
-            @{@"k": @"nav", @"t": @"对方气泡颜色", @"i": @"paintbrush.pointed", @"c": teal, @"sel": @"reuseShowOtherBubbleColorPicker",
-              @"detail": ^NSString * { return ReuseBubbleColorName(NO); }, @"dep": bubbleOn},
+            @{@"k": @"nav", @"t": @"我的气泡 · 浅色", @"i": @"sun.max", @"c": teal, @"sel": @"reuseShowSelfLightBubbleColorPicker",
+              @"detail": ^NSString * { return ReuseBubbleColorName(YES, NO); }, @"dep": bubbleOn},
+            @{@"k": @"nav", @"t": @"我的气泡 · 深色", @"i": @"moon", @"c": teal, @"sel": @"reuseShowSelfDarkBubbleColorPicker",
+              @"detail": ^NSString * { return ReuseBubbleColorName(YES, YES); }, @"dep": bubbleOn},
+            @{@"k": @"nav", @"t": @"对方气泡 · 浅色", @"i": @"sun.max.fill", @"c": teal, @"sel": @"reuseShowOtherLightBubbleColorPicker",
+              @"detail": ^NSString * { return ReuseBubbleColorName(NO, NO); }, @"dep": bubbleOn},
+            @{@"k": @"nav", @"t": @"对方气泡 · 深色", @"i": @"moon.fill", @"c": teal, @"sel": @"reuseShowOtherDarkBubbleColorPicker",
+              @"detail": ^NSString * { return ReuseBubbleColorName(NO, YES); }, @"dep": bubbleOn},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": @"WeChatReuseEmoticonCornerRadius", @"min": @0, @"max": @30,
               @"get": ^CGFloat { return ReuseEmoticonCornerRadius(); }, @"fmt": num},
         ]},
@@ -2789,80 +3001,49 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
 }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)[[self reuseSections][s][@"rows"] count]; }
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
-    return [[self reuseRowAt:ip][@"k"] isEqualToString:@"sl"] ? 84.0 : 52.0;
+    return [[self reuseRowAt:ip][@"k"] isEqualToString:@"sl"] ? 86.0 : kReuseCellTopH;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSDictionary *row = [self reuseRowAt:ip];
     NSString *k = row[@"k"];
     BOOL enabled = [self reuseRowEnabled:row];
-    UIColor *cellBg = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.55];
-    UIImage *tile = ReuseSettingsTile(row[@"i"], row[@"c"]);
-    if ([k isEqualToString:@"sl"]) {
-        UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"reuseSlider"];
-        if (!c) {
-            c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"reuseSlider"];
-            c.selectionStyle = UITableViewCellSelectionStyleNone;
-            UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(16, 12, 29, 29)];
-            icon.tag = 701;
-            [c.contentView addSubview:icon];
-            UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
-            title.tag = 702;
-            title.font = [UIFont systemFontOfSize:16];
-            title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-            [c.contentView addSubview:title];
-            UILabel *value = [[UILabel alloc] initWithFrame:CGRectZero];
-            value.tag = 703;
-            value.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightRegular];
-            value.textColor = [UIColor secondaryLabelColor];
-            value.textAlignment = NSTextAlignmentRight;
-            value.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-            [c.contentView addSubview:value];
-            UISlider *slider = [[UISlider alloc] initWithFrame:CGRectZero];
-            slider.tag = 704;
-            slider.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-            [slider addTarget:self action:@selector(onReuseRowSliderChanged:) forControlEvents:UIControlEventValueChanged];
-            [c.contentView addSubview:slider];
-        }
-        CGFloat w = c.contentView.bounds.size.width > 0 ? c.contentView.bounds.size.width : tv.bounds.size.width - 40;
-        UIImageView *icon = (UIImageView *)[c.contentView viewWithTag:701];
-        UILabel *title = (UILabel *)[c.contentView viewWithTag:702];
-        UILabel *value = (UILabel *)[c.contentView viewWithTag:703];
-        UISlider *slider = (UISlider *)[c.contentView viewWithTag:704];
-        title.frame = CGRectMake(58, 12, w - 58 - 96, 29);
-        value.frame = CGRectMake(w - 16 - 80, 12, 80, 29);
-        slider.frame = CGRectMake(58, 46, w - 58 - 16, 28);
-        icon.image = tile;
-        title.text = row[@"t"];
-        slider.minimumValue = [row[@"min"] floatValue];
-        slider.maximumValue = [row[@"max"] floatValue];
-        CGFloat (^get)(void) = row[@"get"];
-        CGFloat v = get();
-        slider.value = v;
-        NSString *(^fmt)(CGFloat) = row[@"fmt"];
-        value.text = fmt(v);
-        objc_setAssociatedObject(slider, &kReuseRowIPKey, ip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        slider.enabled = enabled;
-        c.contentView.alpha = enabled ? 1.0 : 0.4;
-        c.backgroundColor = cellBg;
-        return c;
-    }
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"reuseRow"];
-    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"reuseRow"];
-    c.textLabel.text = row[@"t"];
-    c.textLabel.font = [UIFont systemFontOfSize:16];
-    c.imageView.image = tile;
-    c.backgroundColor = cellBg;
-    c.contentView.alpha = enabled ? 1.0 : 0.4;
-    if ([k isEqualToString:@"sw"]) {
-        c.detailTextLabel.text = nil;
-        c.accessoryType = UITableViewCellAccessoryNone;
-        c.selectionStyle = UITableViewCellSelectionStyleNone;
-        UISwitch *sw = [c.accessoryView isKindOfClass:[UISwitch class]] ? (UISwitch *)c.accessoryView : nil;
-        if (!sw) {
-            sw = [[UISwitch alloc] init];
+    UIColor *tint = row[@"c"];
+    NSString *rid = [k isEqualToString:@"sl"] ? @"reuseSliderCell" : ([k isEqualToString:@"sw"] ? @"reuseSwitchCell" : @"reuseNavCell");
+    ReuseSettingCell *c = [tv dequeueReusableCellWithIdentifier:rid];
+    if (!c) {
+        c = [[ReuseSettingCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid];
+        if ([k isEqualToString:@"sl"]) [c.slider addTarget:self action:@selector(onReuseRowSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        if ([k isEqualToString:@"sw"]) {
+            UISwitch *sw = [[UISwitch alloc] init];
             [sw addTarget:self action:@selector(onReuseSettingSwitchFlipped:) forControlEvents:UIControlEventValueChanged];
             c.accessoryView = sw;
         }
+    }
+    c.backgroundColor = [[UIColor systemBackgroundColor] colorWithAlphaComponent:0.55];
+    c.iconView.image = ReuseSettingsTile(row[@"i"], tint);
+    c.titleLabel.text = row[@"t"];
+    c.contentView.alpha = enabled ? 1.0 : 0.4;
+    c.userInteractionEnabled = enabled;
+    c.slider.hidden = ![k isEqualToString:@"sl"];
+    c.badgeLabel.hidden = c.slider.hidden;
+    c.detailLabel.hidden = ![k isEqualToString:@"nav"];
+    if ([k isEqualToString:@"sl"]) {
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        ReuseStyleSlider(c.slider, tint);
+        c.slider.minimumValue = [row[@"min"] floatValue];
+        c.slider.maximumValue = [row[@"max"] floatValue];
+        CGFloat (^get)(void) = row[@"get"];
+        CGFloat v = get();
+        c.slider.value = v;
+        c.slider.enabled = enabled;
+        NSString *(^fmt)(CGFloat) = row[@"fmt"];
+        c.badgeLabel.text = fmt(v);
+        c.badgeLabel.textColor = tint;
+        c.badgeLabel.backgroundColor = [tint colorWithAlphaComponent:0.14];
+        objc_setAssociatedObject(c.slider, &kReuseRowIPKey, ip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if ([k isEqualToString:@"sw"]) {
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = (UISwitch *)c.accessoryView;
         NSInteger tag = [row[@"tag"] integerValue];
         sw.tag = tag;
         switch (tag) {
@@ -2875,14 +3056,13 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
             case 30: sw.on = ReuseRoundBubbleEnabled(); break;
             default: break;
         }
-    } else {  // nav
-        c.accessoryView = nil;
+    } else {
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         c.selectionStyle = enabled ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
         NSString *(^detail)(void) = row[@"detail"];
-        c.detailTextLabel.text = detail ? detail() : nil;
+        c.detailLabel.text = detail ? detail() : nil;
     }
-    c.userInteractionEnabled = enabled;
+    [c setNeedsLayout];
     return c;
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
@@ -2901,9 +3081,12 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     if ([row[@"int"] boolValue]) [d setInteger:(NSInteger)lround(v) forKey:row[@"key"]];
     else [d setFloat:v forKey:row[@"key"]];
-    UILabel *value = (UILabel *)[slider.superview viewWithTag:703];
     NSString *(^fmt)(CGFloat) = row[@"fmt"];
-    value.text = fmt(v);
+    UIView *cv = slider.superview;
+    while (cv && ![cv isKindOfClass:[ReuseSettingCell class]]) cv = cv.superview;
+    ReuseSettingCell *cell = (ReuseSettingCell *)cv;
+    cell.badgeLabel.text = fmt(v);
+    [cell setNeedsLayout];
     void (^after)(void) = row[@"after"];
     if (after) after();
 }
@@ -2924,13 +3107,16 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)reuseShowSelfBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES]; }
-- (void)reuseShowOtherBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:NO]; }
-- (void)reuseShowBubbleColorPickerForSelf:(BOOL)isSelf {
-    NSString *key = isSelf ? @"WeChatReuseBubbleColorSelf" : @"WeChatReuseBubbleColorOther";
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:(isSelf ? @"我的气泡颜色" : @"对方气泡颜色") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+- (void)reuseShowSelfLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:NO]; }
+- (void)reuseShowSelfDarkBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:YES]; }
+- (void)reuseShowOtherLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:NO dark:NO]; }
+- (void)reuseShowOtherDarkBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:NO dark:YES]; }
+- (void)reuseShowBubbleColorPickerForSelf:(BOOL)isSelf dark:(BOOL)dark {
+    NSString *key = ReuseBubbleColorKey(isSelf, dark);
+    NSString *title = [NSString stringWithFormat:@"%@气泡 · %@", isSelf ? @"我的" : @"对方", dark ? @"深色模式" : @"浅色模式"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    for (NSString *name in ReuseBubbleColorNames()) {
+    for (NSString *name in (dark ? ReuseBubbleDarkColorNames() : ReuseBubbleColorNames())) {
         [alert addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             [[NSUserDefaults standardUserDefaults] setObject:name forKey:key];
             [weakSelf.tableView reloadData];
@@ -2940,22 +3126,23 @@ static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     [alert addAction:[UIAlertAction actionWithTitle:@"自定义…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         UIColorPickerViewController *p = [[UIColorPickerViewController alloc] init];
         p.supportsAlpha = NO;
-        p.title = isSelf ? @"我的气泡颜色" : @"对方气泡颜色";
-        UIColor *cur = ReuseBubbleCustomColor(isSelf);
+        p.title = title;
+        UIColor *cur = ReuseBubbleCustomColor(isSelf, dark);
         if (cur) p.selectedColor = cur;
         p.delegate = weakSelf;
-        objc_setAssociatedObject(p, &kReuseBubblePickerSideKey, @(isSelf), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(p, &kReuseBubblePickerSideKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [weakSelf presentViewController:p animated:YES completion:nil];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)reuseSaveBubbleColorFromPicker:(UIColorPickerViewController *)p {
-    BOOL isSelf = [objc_getAssociatedObject(p, &kReuseBubblePickerSideKey) boolValue];
+    NSString *key = objc_getAssociatedObject(p, &kReuseBubblePickerSideKey);
+    if (!key.length) return;
     CGFloat r = 0, g = 0, b = 0, a = 0;
     if (![p.selectedColor getRed:&r green:&g blue:&b alpha:&a]) return;
     NSString *hex = [NSString stringWithFormat:@"#%02X%02X%02X", (int)lround(MIN(MAX(r, 0), 1) * 255), (int)lround(MIN(MAX(g, 0), 1) * 255), (int)lround(MIN(MAX(b, 0), 1) * 255)];
-    [[NSUserDefaults standardUserDefaults] setObject:hex forKey:(isSelf ? @"WeChatReuseBubbleColorSelf" : @"WeChatReuseBubbleColorOther")];
+    [[NSUserDefaults standardUserDefaults] setObject:hex forKey:key];
     [self.tableView reloadData];
     ReuseBubbleRefreshVisible();
 }
