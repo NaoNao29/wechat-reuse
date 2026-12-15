@@ -337,6 +337,13 @@
 @interface MMMenuController : UIViewController
 + (id)sharedMenuController;
 - (void)setMenuVisible:(BOOL)visible animated:(BOOL)animated;
+- (void)setTargetRect:(CGRect)rect inView:(id)view;
+@end
+
+// 时间条（头文件 ChatTimeCellView.h / ChatTimeViewModel.h）：
+// 不是消息，没有 wrap，viewModel 里有 showingTime 和 m_timeText。
+@interface ChatTimeCellView : UIView
+- (id)viewModel;
 @end
 
 // 设置页（头文件 NewSettingViewController.h / WCTableView*.h）：
@@ -424,7 +431,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-7";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-4";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -5158,6 +5165,7 @@ static unsigned int ReuseSortTime(CMessageWrap *w) {
 @property (nonatomic, weak) UIViewController *chatVC;
 @property (nonatomic, weak) UITableViewCell *sourceCell;
 @property (nonatomic, strong) CMessageWrap *sourceWrap;
+@property (nonatomic, strong) id sourceTimeNode;   // 拖的是时间条时，它的 ChatTimeViewModel
 @property (nonatomic, strong) UIView *snapshot;
 @property (nonatomic, strong) UIView *indicator;
 @property (nonatomic, assign) CGFloat touchOffsetY;
@@ -5171,6 +5179,8 @@ static unsigned int ReuseSortTime(CMessageWrap *w) {
 @end
 
 static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessageWrap *src, CMessageWrap *next, CMessageWrap *prevHint);
+static NSString *ReuseSortMoveTime(UIViewController *chatVC, UITableView *tv, id timeNode, CMessageWrap *next, CMessageWrap *prevHint);
+static id ReuseSortTimeNodeForCell(UITableViewCell *cell);
 
 static NSString *ReuseSortRestoreChat(UIViewController *chatVC, UITableView *tv);
 static NSString *ReuseSortChatNameOfWrap(CMessageWrap *w);
@@ -5184,6 +5194,8 @@ static UIView *ReuseSortFindCheckbox(UIView *root, UITableViewCell *cell, int de
     UIView *cell = g.view;
     if (![cell isKindOfClass:[UITableViewCell class]]) return NO;
     if (!ReuseSortMultiSelectActiveTitleFirst(ReuseSortChatVCForView(cell))) return NO;
+    // 时间条没有圆圈，整行都能长按拖。
+    if (ReuseSortTimeNodeForCell((UITableViewCell *)cell)) return YES;
     // 0.0-7：只认按在多选圆圈上（四周放宽 10pt）；找不到圆圈就认最左边 40pt。
     CGPoint pt = [touch locationInView:cell];
     UIView *cb = ReuseSortFindCheckbox(cell, (UITableViewCell *)cell, 4);
@@ -5203,11 +5215,13 @@ static UIView *ReuseSortFindCheckbox(UIView *root, UITableViewCell *cell, int de
     UITableView *tv = nil;
     for (UIView *v = cell.superview; v; v = v.superview) if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
     CMessageWrap *w = ReuseSortWrapForTableCell(cell);
-    if (!tv || !w) return;
+    id timeNode = w ? nil : ReuseSortTimeNodeForCell(cell);
+    if (!tv || (!w && !timeNode)) return;
     self.tableView = tv;
     self.chatVC = ReuseSortChatVCForView(tv);
     self.sourceCell = cell;
     self.sourceWrap = w;
+    self.sourceTimeNode = timeNode;
     self.hasTarget = NO;
     UIView *snap = [cell snapshotViewAfterScreenUpdates:NO];
     snap.frame = [cell convertRect:cell.bounds toView:tv];
@@ -5267,26 +5281,41 @@ static UIView *ReuseSortFindCheckbox(UIView *root, UITableViewCell *cell, int de
         return a.frame.origin.y < b.frame.origin.y ? NSOrderedAscending : (a.frame.origin.y > b.frame.origin.y ? NSOrderedDescending : NSOrderedSame);
     }];
     unsigned int srcID = ReuseWrapLocalID(self.sourceWrap);
-    NSMutableArray *groups = [NSMutableArray array];   // @[wrap, minY, maxY]
+    // 时间条也算一行：绿线能停在时间条上下，落点按它前后的消息算。
+    NSMutableArray *groups = [NSMutableArray array];   // @[wrap或时间节点, minY, maxY, 是否时间条]
     for (UITableViewCell *c in cells) {
         CMessageWrap *w = ReuseSortWrapForTableCell(c);
-        if (!w) continue;
+        if (!w) {
+            id tn = ReuseSortTimeNodeForCell(c);
+            if (tn && tn != self.sourceTimeNode)
+                [groups addObject:[@[tn, @(CGRectGetMinY(c.frame)), @(CGRectGetMaxY(c.frame)), @YES] mutableCopy]];
+            continue;
+        }
         unsigned int lid = ReuseWrapLocalID(w);
         if (lid == srcID) continue;
         NSMutableArray *last = groups.lastObject;
-        if (last && ReuseWrapLocalID(last[0]) == lid) { last[2] = @(CGRectGetMaxY(c.frame)); continue; }
-        [groups addObject:[@[w, @(CGRectGetMinY(c.frame)), @(CGRectGetMaxY(c.frame))] mutableCopy]];
+        if (last && ![last[3] boolValue] && ReuseWrapLocalID(last[0]) == lid) { last[2] = @(CGRectGetMaxY(c.frame)); continue; }
+        [groups addObject:[@[w, @(CGRectGetMinY(c.frame)), @(CGRectGetMaxY(c.frame)), @NO] mutableCopy]];
     }
     CMessageWrap *next = nil, *prev = nil;
     CGFloat lineY = 0;
-    for (NSArray *g in groups) {
+    NSInteger dropAt = (NSInteger)groups.count;
+    for (NSInteger gi = 0; gi < (NSInteger)groups.count; gi++) {
+        NSArray *g = groups[(NSUInteger)gi];
         CGFloat mid = ([g[1] doubleValue] + [g[2] doubleValue]) / 2.0;
-        if (mid > y) { next = g[0]; lineY = [g[1] doubleValue]; break; }
-        prev = g[0];
-        lineY = [g[2] doubleValue];
+        if (mid > y) { dropAt = gi; break; }
     }
+    for (NSInteger gi = dropAt; gi < (NSInteger)groups.count; gi++) {
+        if (![groups[(NSUInteger)gi][3] boolValue]) { next = groups[(NSUInteger)gi][0]; break; }
+    }
+    for (NSInteger gi = dropAt - 1; gi >= 0; gi--) {
+        if (![groups[(NSUInteger)gi][3] boolValue]) { prev = groups[(NSUInteger)gi][0]; break; }
+    }
+    if (dropAt < (NSInteger)groups.count) lineY = [groups[(NSUInteger)dropAt][1] doubleValue];
+    else if (groups.count) lineY = [groups.lastObject[2] doubleValue];
     if (!next && !prev) return;
-    BOOL changed = !self.hasTarget || self.targetNext != next || (!next && self.targetPrev != prev);
+    BOOL changed = !self.hasTarget || self.targetNext != next || (!next && self.targetPrev != prev) ||
+                   fabs((self.indicator.frame.origin.y + 1.5) - lineY) > 0.5;
     self.targetNext = next;
     self.targetPrev = prev;
     self.hasTarget = YES;
@@ -5330,11 +5359,14 @@ static UIView *ReuseSortFindCheckbox(UIView *root, UITableViewCell *cell, int de
         snap.transform = CGAffineTransformIdentity;
         cell.alpha = 1;
     } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
-    if (!commit || !self.hasTarget || !self.sourceWrap) return;
-    NSString *err = ReuseSortMove(self.chatVC, tv, self.sourceWrap, self.targetNext, self.targetPrev);
+    if (!commit || !self.hasTarget || (!self.sourceWrap && !self.sourceTimeNode)) return;
+    NSString *err = self.sourceTimeNode
+        ? ReuseSortMoveTime(self.chatVC, tv, self.sourceTimeNode, self.targetNext, self.targetPrev)
+        : ReuseSortMove(self.chatVC, tv, self.sourceWrap, self.targetNext, self.targetPrev);
     UINotificationFeedbackGenerator *n = [UINotificationFeedbackGenerator new];
     [n notificationOccurred:err ? UINotificationFeedbackTypeError : UINotificationFeedbackTypeSuccess];
     self.sourceWrap = nil;
+    self.sourceTimeNode = nil;
 }
 @end
 
@@ -5542,6 +5574,97 @@ static NSString *ReuseSortWriteTimes(NSString *chat, NSArray *wraps) {
     @try { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, bs, chat, [wraps copy]); }
     @catch (NSException *e) { return [NSString stringWithFormat:@"write EXC %@", e.reason]; }
     return nil;
+}
+
+// 时间条节点：cell 里找 ChatTimeCellView，拿它的 ChatTimeViewModel。
+static UIView *ReuseSortFindTimeCellView(UIView *v, int depth) {
+    static Class cls = nil;
+    if (!cls) cls = NSClassFromString(@"ChatTimeCellView");
+    if (!v || depth < 0 || !cls) return nil;
+    if ([v isKindOfClass:cls]) return v;
+    for (UIView *sv in v.subviews) { UIView *f = ReuseSortFindTimeCellView(sv, depth - 1); if (f) return f; }
+    return nil;
+}
+static id ReuseSortTimeNodeForCell(UITableViewCell *cell) {
+    UIView *cv = ReuseSortFindTimeCellView(cell, 4);
+    if (!cv) return nil;
+    id vm = nil;
+    @try { vm = [(ChatTimeCellView *)cv viewModel]; } @catch (__unused NSException *e) {}
+    Class tc = NSClassFromString(@"ChatTimeViewModel");
+    return (vm && tc && [vm isKindOfClass:tc]) ? vm : nil;
+}
+// 拖时间条：把时间节点在聊天 VC 的数组里挪到 next 消息前面（或 prev 后面）。
+// 时间条本身不是消息、没法写库；能对齐时把 next 消息的时间改成时间条显示的
+// 时间并写库，这样退出重进时微信按时间间隔重新生成的时间条还在这里；
+// 对不齐（显示时间不比 prev 晚）就只挪屏幕上的位置，重进聊天会恢复。
+static NSString *ReuseSortMoveTime(UIViewController *chatVC, UITableView *tv, id timeNode, CMessageWrap *next, CMessageWrap *prevHint) {
+    NSMutableString *diag = [NSMutableString stringWithFormat:@"WeChatReuse %@ 排序诊断（时间条）\n", kReusePluginVersion];
+    NSString *err = nil;
+    @try { do {
+        unsigned int nextID = ReuseWrapLocalID(next), prevID = ReuseWrapLocalID(prevHint);
+        NSMutableArray *moved = [NSMutableArray array];
+        for (Class c = [chatVC class]; c && c != [UIViewController class]; c = class_getSuperclass(c)) {
+            unsigned int ic = 0;
+            Ivar *ivs = class_copyIvarList(c, &ic);
+            for (unsigned int k = 0; k < ic; k++) {
+                const char *type = ivar_getTypeEncoding(ivs[k]);
+                if (!type || type[0] != '@') continue;
+                id v = object_getIvar(chatVC, ivs[k]);
+                if (![v isKindOfClass:[NSArray class]] || [(NSArray *)v count] == 0 || [(NSArray *)v count] > 5000) continue;
+                NSUInteger at = [(NSArray *)v indexOfObjectIdenticalTo:timeNode];
+                if (at == NSNotFound) continue;
+                NSMutableArray *m = [(NSArray *)v mutableCopy];
+                [m removeObjectAtIndex:at];
+                NSInteger ins = NSNotFound;
+                if (nextID) ins = ReuseSortIndexOf(m, nextID);
+                else if (prevID) { NSInteger p = ReuseSortIndexOf(m, prevID); if (p != NSNotFound) ins = p + 1; }
+                if (ins == NSNotFound) continue;
+                [m insertObject:timeNode atIndex:(NSUInteger)ins];
+                if ([v isKindOfClass:[NSMutableArray class]]) [(NSMutableArray *)v setArray:m];
+                else object_setIvar(chatVC, ivs[k], [m copy]);
+                [moved addObject:[NSString stringWithUTF8String:ivar_getName(ivs[k])]];
+            }
+            if (ivs) free(ivs);
+        }
+        [diag appendFormat:@"arrays moved: %@\n", [moved componentsJoinedByString:@", "]];
+        if (!moved.count) { err = @"time node not in arrays"; break; }
+        double showing = 0;
+        @try { showing = [[timeNode valueForKey:@"showingTime"] doubleValue]; } @catch (__unused NSException *e) {}
+        unsigned int tp = prevHint ? ReuseSortTime(prevHint) : 0;
+        [diag appendFormat:@"showing=%.0f prev=%u next=%u\n", showing, tp, next ? ReuseSortTime(next) : 0];
+        if (next && showing > 0 && showing > tp) {
+            NSArray *W = ReuseSortNodeWraps(chatVC);
+            NSInteger ni = ReuseSortIndexOf(W, nextID);
+            NSMutableArray *changedWraps = [NSMutableArray array];
+            NSMutableArray *changedTimes = [NSMutableArray array];
+            if (ni != NSNotFound) {
+                unsigned int cur = (unsigned int)showing;
+                [changedWraps addObject:W[(NSUInteger)ni]]; [changedTimes addObject:@(cur)];
+                for (NSInteger j = ni + 1; j < (NSInteger)W.count && j < ni + 200; j++) {
+                    if (ReuseSortTime(W[(NSUInteger)j]) > cur) break;
+                    cur = cur + 1;
+                    [changedWraps addObject:W[(NSUInteger)j]]; [changedTimes addObject:@(cur)];
+                }
+            }
+            if (changedWraps.count) {
+                ReuseSortRecordOriginals(ReuseSortChatNameOfWrap(changedWraps[0]), changedWraps);
+                for (NSUInteger k = 0; k < changedWraps.count; k++) {
+                    @try { [changedWraps[k] setValue:changedTimes[k] forKey:@"m_uiCreateTime"]; } @catch (__unused NSException *e) {}
+                }
+                NSString *werr = ReuseSortWriteTimes(ReuseSortChatNameOfWrap(changedWraps[0]), changedWraps);
+                [diag appendFormat:@"time write: %@ changed=%lu\n", werr ?: @"ok", (unsigned long)changedWraps.count];
+            }
+        } else {
+            [diag appendString:@"time write skipped, in-memory only\n"];
+        }
+        [tv reloadData];
+        dispatch_async(dispatch_get_main_queue(), ^{ ReuseSortReapplyVisible(chatVC); });
+    } while (0); } @catch (NSException *e) {
+        err = @"exception";
+        [diag appendFormat:@"EXC %@\n", e.reason];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:diag forKey:kReuseSortDiagKey];
+    return err;
 }
 // 数组里带消息的那些位置按（时间, 本地ID）重排，不带消息的节点（时间条等）留在原位。
 static NSArray *ReuseSortResortedSlots(NSArray *arr) {
@@ -5781,15 +5904,39 @@ static void ReuseSortStartWatch(UIViewController *vc) {
     }];
 }
 
-// 每次消息 cell 排版时：多选中就贴把柄、装长按、右移；不在多选就复原。
+// 清掉旧版排序留下的纯右移 transform。微信长按菜单按消息原位置锚定，
+// 气泡被右移留住时菜单就会离消息很远。只清纯水平右移，不碰左滑回复
+// （左移）和缩放/旋转。
+static NSInteger ReuseSortCleanStaleShift(UIView *v) {
+    if (!v) return 0;
+    CGAffineTransform t = v.transform;
+    if (t.a == 1 && t.b == 0 && t.c == 0 && t.d == 1 && t.tx > 0.5 && fabs(t.ty) < 0.5) {
+        v.transform = CGAffineTransformIdentity;
+        return 1;
+    }
+    return 0;
+}
+// 每次消息 cell 排版时：多选中装长按拖动；不在多选就复原并摘掉手势，
+// 不干扰微信自己的长按菜单。
 static void ReuseSortApplyToCellView(UIView *cellView) {
     UITableViewCell *cell = nil;
     for (UIView *v = cellView.superview; v; v = v.superview) if ([v isKindOfClass:[UITableViewCell class]]) { cell = (UITableViewCell *)v; break; }
     if (!cell) return;
-    // 0.0-7：不画把柄、不右移，全部用微信原生位置；多选里长按圆圈拖动。
     [[cell viewWithTag:kReuseSortHandleTag] removeFromSuperview];
-    ReuseSortRestoreCell(cell);   // 清掉旧版本留下的右移（没有就什么都不做）
-    if (!ReuseMsgSortEnabled()) return;
+    ReuseSortRestoreCell(cell);   // 清掉旧版本留下的右移记录（没有就什么都不做）
+    UIViewController *vc = ReuseSortChatVCForView(cell);
+    BOOL multi = ReuseMsgSortEnabled() && vc && ReuseSortMultiSelectActiveTitleFirst(vc);
+    if (!multi) {
+        ReuseSortCleanStaleShift(cell);
+        ReuseSortCleanStaleShift(cell.contentView);
+        ReuseSortCleanStaleShift(cellView);
+        UIGestureRecognizer *lp = objc_getAssociatedObject(cell, &kReuseSortGestureKey);
+        if (lp) {
+            [cell removeGestureRecognizer:lp];
+            objc_setAssociatedObject(cell, &kReuseSortGestureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
     if (!objc_getAssociatedObject(cell, &kReuseSortGestureKey)) {
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[ReuseSortDragController shared] action:@selector(onLongPress:)];
         lp.minimumPressDuration = 0.3;
@@ -5797,8 +5944,7 @@ static void ReuseSortApplyToCellView(UIView *cellView) {
         [cell addGestureRecognizer:lp];
         objc_setAssociatedObject(cell, &kReuseSortGestureKey, lp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    UIViewController *vc = ReuseSortChatVCForView(cell);
-    if (vc && ReuseSortMultiSelectActiveTitleFirst(vc)) ReuseSortStartWatch(vc);   // 只为工具栏恢复键
+    ReuseSortStartWatch(vc);   // 只为工具栏恢复键
 }
 
 static void ReuseSortReapplyVisible(UIViewController *chatVC) {
@@ -5812,9 +5958,43 @@ static void ReuseSortReapplyVisible(UIViewController *chatVC) {
 %hook CommonMessageCellView
 - (void)layoutSubviews {
     %orig;
-    @try { ReuseSortApplyToCellView(self); } @catch (__unused NSException *e) {}   // 0.0-4 拖动排序把柄
+    @try { ReuseSortApplyToCellView(self); } @catch (__unused NSException *e) {}   // 拖动排序
     ReuseAntiRecallLayoutLabel(self);
     ReuseBubbleApply(self);   // 0.0-1 圆角气泡
+}
+%end
+
+// 时间条也能拖：排版时给它所在的 cell 装同一个长按（多选里才装）。
+%hook ChatTimeCellView
+- (void)layoutSubviews {
+    %orig;
+    @try { ReuseSortApplyToCellView(self); } @catch (__unused NSException *e) {}
+}
+%end
+
+// 菜单弹出前再清一遍残留右移，并把锚点记进排序诊断，
+// 万一菜单还是远，复制诊断就能看到锚点对不对。
+%hook MMMenuController
+- (void)setTargetRect:(CGRect)rect inView:(id)view {
+    @try {
+        NSInteger cleaned = 0;
+        UIView *v = [view isKindOfClass:[UIView class]] ? (UIView *)view : nil;
+        int depth = 0;
+        for (UIView *x = v; x && depth < 8; x = x.superview, depth++) {
+            if ([x isKindOfClass:[UITableView class]]) break;
+            cleaned += ReuseSortCleanStaleShift(x);
+            if ([x isKindOfClass:[UITableViewCell class]]) {
+                cleaned += ReuseSortCleanStaleShift(((UITableViewCell *)x).contentView);
+                break;
+            }
+        }
+        NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:kReuseSortDiagKey] ?: @"";
+        NSString *line = [NSString stringWithFormat:@"menu target=%@ in=%@ cleaned=%ld\n", NSStringFromCGRect(rect), NSStringFromClass([view class]), (long)cleaned];
+        NSString *all = [old stringByAppendingString:line];
+        if (all.length > 4000) all = [all substringFromIndex:all.length - 4000];
+        [[NSUserDefaults standardUserDefaults] setObject:all forKey:kReuseSortDiagKey];
+    } @catch (__unused NSException *e) {}
+    %orig;
 }
 %end
 
