@@ -424,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-4";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-5";   // 版本：主.次-补丁，补丁到 9 后次版本+1
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -5031,7 +5031,8 @@ static UIViewController *ReuseSortChatVCForView(UIView *v) {
     return nil;
 }
 static BOOL ReuseSortLabelHasPrefix(UIView *v, int depth) {
-    if (!v || depth < 0 || v.hidden) return NO;
+    // 0.0-5：只认看得见的（隐藏或透明的旧标题不算）
+    if (!v || depth < 0 || v.hidden || v.alpha < 0.01 || !v.window) return NO;
     if ([v isKindOfClass:[UILabel class]]) {
         NSString *t = ((UILabel *)v).text;
         if ([t hasPrefix:@"已选择"] || [t hasPrefix:@"选择消息"]) return YES;
@@ -5057,10 +5058,22 @@ static BOOL ReuseSortMultiSelectActive(UIViewController *vc) {
         break;
     }
     if (!known) workingKey[cls] = @"";
-    if ([vc.navigationItem.title hasPrefix:@"已选择"]) return YES;
-    if (ReuseSortLabelHasPrefix(vc.navigationItem.titleView, 3)) return YES;
-    if (ReuseSortLabelHasPrefix(vc.navigationController.navigationBar, 5)) return YES;
     return NO;
+}
+static NSString *gReuseSortModeVia = @"";
+static BOOL ReuseSortMultiSelectActiveTitleFirst(UIViewController *vc) {
+    if (!vc) return NO;
+    // 0.0-5：标题优先。看到过一次「已选择…」标题，以后就只认标题，
+    // 属性名那条路只在从没见过标题时兜底（防止属性一直是 YES 导致退出后把柄不消失）。
+    static BOOL titleSeen = NO;
+    BOOL t = [vc.navigationItem.title hasPrefix:@"已选择"] ||
+             ReuseSortLabelHasPrefix(vc.navigationItem.titleView, 3) ||
+             ReuseSortLabelHasPrefix(vc.navigationController.navigationBar, 5);
+    if (t) { titleSeen = YES; gReuseSortModeVia = @"title"; return YES; }
+    if (titleSeen) return NO;
+    BOOL k = ReuseSortMultiSelectActive(vc);
+    if (k) gReuseSortModeVia = @"key";
+    return k;
 }
 static UIView *ReuseSortMessageCellView(UIView *v, int depth) {
     static Class cmc = nil;
@@ -5113,7 +5126,7 @@ static unsigned int ReuseSortTime(CMessageWrap *w) {
 - (void)setGripCenterY:(CGFloat)y { if (fabs(_gripCenterY - y) > 0.5) { _gripCenterY = y; [self setNeedsDisplay]; } }
 - (void)drawRect:(CGRect)rect {
     [[UIColor colorWithWhite:0.55 alpha:0.75] setFill];
-    CGFloat d = 2.4, stepX = 4.4, stepY = 4.6, x0 = 3;
+    CGFloat d = 2.4, stepX = 4.4, stepY = 4.6, x0 = 4;
     CGFloat y0 = self.gripCenterY - stepY - d / 2.0;
     for (int r = 0; r < 3; r++) for (int c = 0; c < 2; c++) {
         [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x0 + c * stepX, y0 + r * stepY, d, d)] fill];
@@ -5145,7 +5158,7 @@ static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessa
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     if (!ReuseMsgSortEnabled() || self.snapshot) return NO;
     UIView *cell = g.view;
-    if ([touch locationInView:cell].x > 22) return NO;
+    if ([touch locationInView:cell].x > 20) return NO;
     UIView *handle = [cell viewWithTag:kReuseSortHandleTag];
     return handle && !handle.hidden;
 }
@@ -5353,19 +5366,30 @@ static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessa
         [diag appendFormat:@"mgr=%@\n", mgr ? NSStringFromClass([mgr class]) : @"nil"];
         NSString *used = nil;
         if (mgr) {
-            for (NSUInteger k = 0; k < changedWraps.count; k++) {
-                CMessageWrap *w = changedWraps[k];
-                NSString *chat = nil;
-                @try { chat = ReuseAntiRecallWrapIsMine(w) ? [w valueForKey:@"m_nsToUsr"] : w.m_nsFromUsr; } @catch (__unused NSException *e) {}
-                SEL s2 = NSSelectorFromString(@"ModifyMsg:MsgWrap:");
-                SEL s3 = NSSelectorFromString(@"ModifyMessage:MsgWrap:");
-                SEL s1 = NSSelectorFromString(@"ModifyMessage:");
-                SEL s4 = NSSelectorFromString(@"UpdateMessage:");
+            // 0.0-5：8.x 没有 ModifyMsg 之类，改用微信自己修正消息时间的
+            // batchUpdateAbnormalCreateTimeMsg:arrMsg:（会话名 + wrap 数组）。
+            // 先核对参数是两个对象，不对就不调，免得崩。
+            SEL bs = NSSelectorFromString(@"batchUpdateAbnormalCreateTimeMsg:arrMsg:");
+            Method bm = class_getInstanceMethod([mgr class], bs);
+            const char *enc = bm ? method_getTypeEncoding(bm) : NULL;
+            [diag appendFormat:@"batch enc=%s\n", enc ?: "nil"];
+            BOOL okSig = NO;
+            if (bm && method_getNumberOfArguments(bm) == 4) {
+                char a2[64] = {0}, a3[64] = {0};
+                method_getArgumentType(bm, 2, a2, sizeof(a2));
+                method_getArgumentType(bm, 3, a3, sizeof(a3));
+                okSig = a2[0] == '@' && a3[0] == '@';
+            }
+            NSString *chat = nil;
+            @try {
+                CMessageWrap *w0 = changedWraps.firstObject;
+                chat = ReuseAntiRecallWrapIsMine(w0) ? [w0 valueForKey:@"m_nsToUsr"] : w0.m_nsFromUsr;
+            } @catch (__unused NSException *e) {}
+            [diag appendFormat:@"chat=%@\n", chat.length ? @"ok" : @"nil"];
+            if (okSig && chat.length) {
                 @try {
-                    if (chat.length && [mgr respondsToSelector:s2]) { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, s2, chat, w); used = @"ModifyMsg:MsgWrap:"; }
-                    else if (chat.length && [mgr respondsToSelector:s3]) { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, s3, chat, w); used = @"ModifyMessage:MsgWrap:"; }
-                    else if ([mgr respondsToSelector:s1]) { ((void (*)(id, SEL, id))objc_msgSend)(mgr, s1, w); used = @"ModifyMessage:"; }
-                    else if ([mgr respondsToSelector:s4]) { ((void (*)(id, SEL, id))objc_msgSend)(mgr, s4, w); used = @"UpdateMessage:"; }
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, bs, chat, [changedWraps copy]);
+                    used = @"batchUpdateAbnormalCreateTimeMsg:arrMsg:";
                 } @catch (NSException *e) { [diag appendFormat:@"write EXC %@\n", e.reason]; err = @"write exception"; }
             }
             [diag appendFormat:@"write=%@\n", used ?: @"none"];
@@ -5377,7 +5401,7 @@ static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessa
             for (unsigned int k = 0; k < mc; k++) {
                 NSString *n = NSStringFromSelector(method_getName(ms[k]));
                 NSString *low = n.lowercaseString;
-                if ([low containsString:@"modify"] || [low containsString:@"update"] || [low containsString:@"createtime"]) [cands addObject:n];
+                if ([low containsString:@"modify"] || [low containsString:@"update"] || [low containsString:@"todb"]) [cands addObject:n];
             }
             if (ms) free(ms);
             [diag appendFormat:@"mgr methods: %@\n", [cands componentsJoinedByString:@" | "]];
@@ -5402,7 +5426,7 @@ static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessa
             }
             if (ivs) free(ivs);
         }
-        [diag appendFormat:@"arrays moved: %@\n", [moved componentsJoinedByString:@", "]];
+        [diag appendFormat:@"arrays moved: %@\nmode via: %@\n", [moved componentsJoinedByString:@", "], gReuseSortModeVia];
         [tv reloadData];
     } while (0); } @catch (NSException *e) {
         err = @"exception";
@@ -5412,26 +5436,82 @@ static NSString *ReuseSortMove(UIViewController *chatVC, UITableView *tv, CMessa
     return err;
 }
 
-// 每次消息 cell 排版时：多选中就贴把柄、装长按；不在多选就藏起来。
+// 0.0-5：位移改成「在微信自己的位置上叠加」，记住自己写进去的 transform，
+// 微信改过就以它的为底重新叠加，不再覆盖（0.0-4 覆盖了微信多选时的右移，越拖越往左）。
 static char kReuseSortGestureKey;
-static char kReuseSortShiftKey;
+static char kReuseSortWrittenKey;
+static char kReuseSortBaseKey;
+static char kReuseSortCheckboxKey;
+static const CGFloat kReuseSortShiftOther = 14;   // 对方消息整行右移
+static const CGFloat kReuseSortShiftMineRow = 9;  // 自己的消息找不到圆圈时整行最多右移 9pt
+static void ReuseSortShiftView(UIView *v, CGFloat dx) {
+    if (!v) return;
+    NSValue *written = objc_getAssociatedObject(v, &kReuseSortWrittenKey);
+    NSValue *baseV = objc_getAssociatedObject(v, &kReuseSortBaseKey);
+    CGAffineTransform cur = v.transform;
+    CGAffineTransform base = cur;
+    if (written && CGAffineTransformEqualToTransform(cur, [written CGAffineTransformValue]) && baseV) base = [baseV CGAffineTransformValue];
+    CGAffineTransform want = CGAffineTransformConcat(base, CGAffineTransformMakeTranslation(dx, 0));
+    if (!CGAffineTransformEqualToTransform(cur, want)) v.transform = want;
+    objc_setAssociatedObject(v, &kReuseSortWrittenKey, [NSValue valueWithCGAffineTransform:want], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, &kReuseSortBaseKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void ReuseSortUnshiftView(UIView *v) {
+    if (!v) return;
+    NSValue *written = objc_getAssociatedObject(v, &kReuseSortWrittenKey);
+    NSValue *baseV = objc_getAssociatedObject(v, &kReuseSortBaseKey);
+    if (!written) return;
+    if (baseV && CGAffineTransformEqualToTransform(v.transform, [written CGAffineTransformValue])) v.transform = [baseV CGAffineTransformValue];
+    objc_setAssociatedObject(v, &kReuseSortWrittenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, &kReuseSortBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// 多选圆圈：cell 里最左边那个 16~34pt 见方的小视图。
+static UIView *ReuseSortFindCheckbox(UIView *root, UITableViewCell *cell, int depth) {
+    if (!root || depth < 0) return nil;
+    for (UIView *sv in root.subviews) {
+        if (sv.tag == kReuseSortHandleTag || sv.hidden) continue;
+        CGRect f = [root convertRect:sv.frame toView:cell];
+        if (CGRectGetMinX(f) < 30 && f.size.width >= 16 && f.size.width <= 34 && f.size.height >= 16 && f.size.height <= 34) return sv;
+        UIView *x = ReuseSortFindCheckbox(sv, cell, depth - 1);
+        if (x) return x;
+    }
+    return nil;
+}
+static void ReuseSortRestoreCell(UITableViewCell *cell) {
+    UIView *h = [cell viewWithTag:kReuseSortHandleTag];
+    h.hidden = YES;
+    ReuseSortUnshiftView(cell.contentView);
+    UIView *cb = objc_getAssociatedObject(cell, &kReuseSortCheckboxKey);
+    ReuseSortUnshiftView(cb);
+    objc_setAssociatedObject(cell, &kReuseSortCheckboxKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// 退出多选时有的 cell 不重新排版，每 0.3 秒看一眼，退出了就把可见 cell 全部复原。
+static NSTimer *gReuseSortWatch = nil;
+static __weak UIViewController *gReuseSortWatchVC = nil;
+static void ReuseSortStartWatch(UIViewController *vc) {
+    gReuseSortWatchVC = vc;
+    if (gReuseSortWatch) return;
+    gReuseSortWatch = [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *t) {
+        UIViewController *cvc = gReuseSortWatchVC;
+        BOOL still = cvc && cvc.view.window && ReuseMsgSortEnabled() && ReuseSortMultiSelectActiveTitleFirst(cvc);
+        if (still) return;
+        UITableView *tv = cvc ? ReuseFindTableView(cvc.view) : nil;
+        for (UITableViewCell *c in tv.visibleCells) ReuseSortRestoreCell(c);
+        [t invalidate];
+        gReuseSortWatch = nil;
+    }];
+}
+
+// 每次消息 cell 排版时：多选中就贴把柄、装长按、右移；不在多选就复原。
 static void ReuseSortApplyToCellView(UIView *cellView) {
     UITableViewCell *cell = nil;
     for (UIView *v = cellView.superview; v; v = v.superview) if ([v isKindOfClass:[UITableViewCell class]]) { cell = (UITableViewCell *)v; break; }
     if (!cell) return;
     ReuseSortHandleView *h = (ReuseSortHandleView *)[cell viewWithTag:kReuseSortHandleTag];
-    BOOL on = ReuseMsgSortEnabled() && ReuseSortMultiSelectActive(ReuseSortChatVCForView(cell));
-    // 整行内容右移 8pt，给把柄腾地方（自己那边头像离右边还有 9pt，放得下）。
-    BOOL shifted = [objc_getAssociatedObject(cell, &kReuseSortShiftKey) boolValue];
-    if (!on) {
-        h.hidden = YES;
-        if (shifted) { cell.contentView.transform = CGAffineTransformIdentity; objc_setAssociatedObject(cell, &kReuseSortShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        return;
-    }
-    if (!shifted || cell.contentView.transform.tx != 8) {
-        cell.contentView.transform = CGAffineTransformMakeTranslation(8, 0);
-        objc_setAssociatedObject(cell, &kReuseSortShiftKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    UIViewController *vc = ReuseSortChatVCForView(cell);
+    BOOL on = ReuseMsgSortEnabled() && ReuseSortMultiSelectActiveTitleFirst(vc);
+    if (!on) { ReuseSortRestoreCell(cell); return; }
+    ReuseSortStartWatch(vc);
     if (!h) {
         h = [[ReuseSortHandleView alloc] initWithFrame:CGRectZero];
         [cell addSubview:h];
@@ -5443,13 +5523,29 @@ static void ReuseSortApplyToCellView(UIView *cellView) {
         [cell addGestureRecognizer:lp];
         objc_setAssociatedObject(cell, &kReuseSortGestureKey, lp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // 右移：对方消息整行 14pt；自己的消息头像离右边只有 9pt，只移圆圈（找不到圆圈才整行 9pt）。
+    BOOL mine = ReuseAntiRecallWrapIsMine(ReuseSortWrapForCellView(cellView));
+    if (!mine) {
+        UIView *old = objc_getAssociatedObject(cell, &kReuseSortCheckboxKey);
+        if (old) { ReuseSortUnshiftView(old); objc_setAssociatedObject(cell, &kReuseSortCheckboxKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        ReuseSortShiftView(cell.contentView, kReuseSortShiftOther);
+    } else {
+        UIView *cb = objc_getAssociatedObject(cell, &kReuseSortCheckboxKey);
+        if (!cb || ![cb isDescendantOfView:cell]) {
+            ReuseSortUnshiftView(cell.contentView);
+            cb = ReuseSortFindCheckbox(cell, cell, 4);
+            if (cb) objc_setAssociatedObject(cell, &kReuseSortCheckboxKey, cb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (cb) { ReuseSortUnshiftView(cell.contentView); ReuseSortShiftView(cb, kReuseSortShiftOther); }
+        else ReuseSortShiftView(cell.contentView, kReuseSortShiftMineRow);
+    }
     h.hidden = NO;
-    h.frame = CGRectMake(0, 0, 12, cell.bounds.size.height);
+    h.frame = CGRectMake(0, 0, 14, cell.bounds.size.height);
     CGRect bubble = ReuseAntiRecallBubbleFrame(cellView);
     CGFloat cy = cell.bounds.size.height / 2.0;
     if (!CGRectIsEmpty(bubble)) {
-        CGRect b = [cellView convertRect:bubble toView:cell];
-        cy = MIN(CGRectGetMinY(b) + 16, CGRectGetMidY(b));
+        CGRect bb = [cellView convertRect:bubble toView:cell];
+        cy = MIN(CGRectGetMinY(bb) + 16, CGRectGetMidY(bb));
     }
     h.gripCenterY = cy;
     [cell bringSubviewToFront:h];
