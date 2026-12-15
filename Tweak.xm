@@ -424,7 +424,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-4";   // 版本：主.次-补丁，补丁到 9 后次版本+1
+static NSString * const kReusePluginVersion = @"0.0-3";   // 版本：主.次-补丁，补丁到 9 后次版本+1
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -2509,7 +2509,6 @@ static UIColor *ReuseImageCenterColor(UIImage *img) {
 // 再按这些块的并集画「一整块」圆角底，放在最底下那块的下面一层。
 static char kReuseBubbleFillKey;
 static char kReuseBubbleHiddenKey;
-static char kReuseBubbleRectKey, kReuseBubbleSideKey;
 static NSHashTable *ReuseBubbleHiddenSet(UIView *cell) {
     NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
     if (!t) {
@@ -2524,7 +2523,6 @@ static void ReuseBubbleRestore(UIView *cell) {
         [fill removeFromSuperlayer];
         objc_setAssociatedObject(cell, &kReuseBubbleFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    objc_setAssociatedObject(cell, &kReuseBubbleRectKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
     for (UIView *v in t.allObjects) v.alpha = 1;
     [t removeAllObjects];
@@ -2532,10 +2530,8 @@ static void ReuseBubbleRestore(UIView *cell) {
 // ---------- 0.0-3：微信把长文字拆成好几个 cell，每段约 4 行 ----------
 // 判断这段是不是长消息的一部分：同一个表格里，同一边、横向重合、上下缝隙 ≤3pt 的
 // 相邻文字 cell 算同一个气泡。第一段只圆上面两个角，中间段不圆，最后一段只圆下面；
-// 接缝处各多画 1pt 补平。另外把拆段的 viewModel 记下来（探测用），
-// 设置页「复制气泡探测信息」可以复制，下一版用微信自己记的段号代替位置判断。
-static NSMutableString *gReuseBubbleProbe = nil;
-static NSInteger gReuseBubbleProbeCount = 0;
+// 接缝处各多画 1pt 补平。段号直接读微信的数据（实机探测确认：
+// TextMessageSubViewModel，_splitPosition 1=第一 2=中间 3=最后），不看邻居。
 static id ReuseIvarObject(id obj, const char *name) {
     if (!obj) return nil;
     Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
@@ -2575,68 +2571,16 @@ static NSInteger ReuseBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger 
         return 2;
     }
     if (*outIdx == 0 && *outCount == 1) return 0;
-    if (*outRaw >= 1 && *outRaw <= 3) return *outRaw;   // 3=最后段已实机确认，1/2 待确认
+    if (*outRaw >= 1 && *outRaw <= 3) return *outRaw;   // 1/2/3 已实机确认
     return -1;
-}
-static void ReuseBubbleProbeRecord(UIView *cell, NSInteger pos, NSInteger idx, NSInteger count, NSInteger raw, NSString *geo) {
-    static NSHashTable *seen = nil;
-    if (!seen) seen = [NSHashTable weakObjectsHashTable];
-    if (gReuseBubbleProbeCount >= 12) return;
-    id vm = nil;
-    @try { vm = [(CommonMessageCellView *)cell viewModel]; } @catch (__unused id e) { return; }
-    if (!vm || [seen containsObject:vm]) return;
-    [seen addObject:vm];
-    gReuseBubbleProbeCount++;
-    if (!gReuseBubbleProbe) gReuseBubbleProbe = [NSMutableString string];
-    NSNumber *startH = nil;
-    @try { startH = [vm valueForKey:@"startHeight"]; } @catch (__unused id e) {}
-    NSArray *names = @[@"整条", @"第一", @"中间", @"最后"];
-    [gReuseBubbleProbe appendFormat:@"#%ld 列表=%ld/%ld split=%ld startH=%@ 判定=%@ 几何=%@\n",
-        (long)gReuseBubbleProbeCount, (long)idx, (long)count, (long)raw, startH ?: @"?",
-        pos >= 0 && pos <= 3 ? names[pos] : @"未知", geo];
 }
 static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate);
 static void ReuseBubbleApply(UIView *cell) { ReuseBubbleApplyEx(cell, YES); }
-static UITableView *ReuseBubbleTableOf(UIView *v) {
-    for (UIView *p = v.superview; p; p = p.superview) if ([p isKindOfClass:[UITableView class]]) return (UITableView *)p;
-    return nil;
-}
-// 找上下紧挨着的同一边文字 cell。
-static void ReuseBubbleNeighbors(UIView *cell, CGRect myRect, BOOL isSender, UIView **above, UIView **below) {
-    *above = nil; *below = nil;
-    UITableView *tv = ReuseBubbleTableOf(cell);
-    if (!tv) return;
-    static Class textCls = nil;
-    if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
-    CGRect me = [cell convertRect:myRect toView:tv];
-    for (UITableViewCell *tc in tv.visibleCells) {
-        NSMutableArray *stack = [NSMutableArray arrayWithObject:tc.contentView];
-        while (stack.count) {
-            UIView *v = stack.lastObject; [stack removeLastObject];
-            if ([v isKindOfClass:textCls]) {
-                if (v == cell) continue;
-                NSValue *rv = objc_getAssociatedObject(v, &kReuseBubbleRectKey);
-                NSNumber *side = objc_getAssociatedObject(v, &kReuseBubbleSideKey);
-                if (!rv || side.boolValue != isSender) continue;
-                CGRect o = [v convertRect:rv.CGRectValue toView:tv];
-                CGFloat overlap = MIN(CGRectGetMaxX(o), CGRectGetMaxX(me)) - MAX(CGRectGetMinX(o), CGRectGetMinX(me));
-                if (overlap < MIN(o.size.width, me.size.width) * 0.5) continue;
-                CGFloat gapAbove = CGRectGetMinY(me) - CGRectGetMaxY(o);
-                CGFloat gapBelow = CGRectGetMinY(o) - CGRectGetMaxY(me);
-                if (gapAbove >= -1.5 && gapAbove <= 3) *above = v;
-                if (gapBelow >= -1.5 && gapBelow <= 3) *below = v;
-                continue;
-            }
-            [stack addObjectsFromArray:v.subviews];
-        }
-    }
-}
-static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate) {
+static void ReuseBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     static Class textCls = nil;
     if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
     if (!textCls || ![cell isKindOfClass:textCls]) return;
     if (!ReuseRoundBubbleEnabled()) { ReuseBubbleRestore(cell); return; }
-    objc_setAssociatedObject(cell, &kReuseBubbleRectKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIImageView *bg = nil;
     @try { bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused id e) { return; }
     if (![bg isKindOfClass:[UIImageView class]] || !bg.superview || CGRectIsEmpty(bg.bounds)) return;
@@ -2687,31 +2631,10 @@ static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate) {
     if (!color) return;
     CGRect r = isSender ? CGRectMake(u.origin.x, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height)
                         : CGRectMake(u.origin.x + kReuseBubbleTail, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height);
-    objc_setAssociatedObject(cell, &kReuseBubbleRectKey, [NSValue valueWithCGRect:r], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(cell, &kReuseBubbleSideKey, @(isSender), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UIView *above = nil, *below = nil;
-    ReuseBubbleNeighbors(cell, r, isSender, &above, &below);
     NSInteger sIdx = -1, sCount = 0, sRaw = -1;
     NSInteger pos = ReuseBubbleSplitPos(cell, &sIdx, &sCount, &sRaw);
-    if (pos != 0 || sCount > 1) {
-        NSString *geo = (above && below) ? @"中间" : (above ? @"最后" : (below ? @"第一" : @"单独"));
-        ReuseBubbleProbeRecord(cell, pos, sIdx, sCount, sRaw, geo);
-    }
-    BOOL joinUp, joinDown;
-    if (pos >= 0) {
-        // 微信告诉了位置：完全按它来，不看邻居，打开聊天/切回来都不会错。
-        joinUp = (pos == 2 || pos == 3);
-        joinDown = (pos == 1 || pos == 2);
-        above = nil; below = nil;   // 不再去改邻居
-    } else {
-        joinUp = above != nil;
-        joinDown = below != nil;
-        // 位置不知道又是第一次排版时邻居可能还没好：下一轮再算一次。
-        if (propagate) {
-            __weak UIView *weakCell = cell;
-            dispatch_async(dispatch_get_main_queue(), ^{ if (weakCell) ReuseBubbleApplyEx(weakCell, NO); });
-        }
-    }
+    BOOL joinUp = (pos == 2 || pos == 3);     // 不知道位置（-1）就当整条处理
+    BOOL joinDown = (pos == 1 || pos == 2);
     CACornerMask corners = 0;
     if (!joinUp) corners |= kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     if (!joinDown) corners |= kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
@@ -2749,11 +2672,6 @@ static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate) {
     for (UIView *v in hidden.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;  // cell 复用后不再是气泡块的，恢复
     [hidden removeAllObjects];
     for (UIImageView *p in pieces) { p.alpha = 0; [hidden addObject:p]; }
-    // 邻居先排版时还不知道我在，让它们按新情况重算一次（只传一层，不会来回递归）。
-    if (propagate) {
-        if (above) ReuseBubbleApplyEx(above, NO);
-        if (below) ReuseBubbleApplyEx(below, NO);
-    }
 }
 static void ReuseBubbleRefreshVisible(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -2780,6 +2698,7 @@ static void ReuseBubbleRefreshVisible(void) {
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) CAGradientLayer *reuseBgGradient;
 @property (nonatomic, strong) UIView *reuseBgMilk;
+@property (nonatomic, assign) BOOL reuseEmbedded;   // 0.0-3：嵌在悬浮面板里（不用自己的背景和顶部留白）
 @end
 
 // v49：设置页背景改成输入法那种奶白磨砂质感。
@@ -2821,6 +2740,7 @@ static const CGFloat kReuseCellIconX = 16, kReuseCellIconS = 29, kReuseCellTextX
 @property (nonatomic, strong) UILabel *detailLabel;   // 选择行右侧的当前值
 @property (nonatomic, strong) UILabel *badgeLabel;    // 滑杆行右侧的数值胶囊
 @property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, assign) CGFloat contentYOffset;   // 0.0-3：面板里行是小卡片，内容下移 3pt 居中
 @end
 @implementation ReuseSettingCell
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
@@ -2866,6 +2786,14 @@ static const CGFloat kReuseCellIconX = 16, kReuseCellIconS = 29, kReuseCellTextX
     }
     _titleLabel.frame = CGRectMake(kReuseCellTextX, (kReuseCellTopH - 22) / 2.0, MAX(right - kReuseCellTextX, 40), 22);
     _slider.frame = CGRectMake(kReuseCellTextX - 2, kReuseCellTopH - 6, w - kReuseCellTextX - 16 + 4, 30);
+    if (_contentYOffset != 0) {
+        for (UIView *v in @[_iconView, _titleLabel, _detailLabel, _badgeLabel, _slider]) v.frame = CGRectOffset(v.frame, 0, _contentYOffset);
+    }
+    // 面板里的小卡片背景跟着行高变
+    for (UIView *h in @[self.backgroundView ?: [UIView new], self.selectedBackgroundView ?: [UIView new]]) {
+        UIView *card = h.subviews.firstObject;
+        if (h.tag == 9301 && card) card.frame = CGRectInset(h.bounds, 0, 3);
+    }
 }
 @end
 
@@ -3011,6 +2939,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     [super viewDidLayoutSubviews];
     // v48：底色不用再反复确认了（渐变是自己画的，系统刷不掉）；
     // 只让渐变层跟上表格大小。
+    if (self.reuseEmbedded) return;
     if (self.reuseBgGradient) self.reuseBgGradient.frame = self.tableView.backgroundView.bounds;
     // 0.0-2：微信这页表格会钻到导航栏下面，头部被导航栏压住。
     // 自己按安全区留出顶部，第一次排版时滚到最顶。
@@ -3112,8 +3041,6 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"detail": ^NSString * { return ReuseBubbleColorName(NO, NO); }, @"dep": bubbleOn},
             @{@"k": @"nav", @"t": @"对方气泡 · 深色", @"i": @"moon.fill", @"c": teal, @"sel": @"reuseShowOtherDarkBubbleColorPicker",
               @"detail": ^NSString * { return ReuseBubbleColorName(NO, YES); }, @"dep": bubbleOn},
-            @{@"k": @"nav", @"t": @"复制气泡探测信息", @"i": @"doc.on.clipboard", @"c": teal, @"sel": @"reuseCopyBubbleProbe",
-              @"detail": ^NSString * { return gReuseBubbleProbeCount ? [NSString stringWithFormat:@"已记 %ld 段", (long)gReuseBubbleProbeCount] : @"还没有"; }},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": @"WeChatReuseEmoticonCornerRadius", @"min": @0, @"max": @30,
               @"get": ^CGFloat { return ReuseEmoticonCornerRadius(); }, @"fmt": num},
         ]},
@@ -3251,15 +3178,6 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)reuseCopyBubbleProbe {
-    NSString *text = gReuseBubbleProbe.length ? [NSString stringWithFormat:@"WeChatReuse %@ 气泡探测\n%@", kReusePluginVersion, gReuseBubbleProbe] : nil;
-    if (text) [UIPasteboard generalPasteboard].string = text;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:text ? @"已复制" : @"还没有探测到"
-        message:text ? @"粘贴发给 Hark 就行。" : @"先打开圆角气泡，去聊天里翻到一条被拆成好几段的长消息，再回来点这里。"
-        preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-}
 - (void)reuseShowSelfLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:NO]; }
 - (void)reuseShowSelfDarkBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:YES]; }
 - (void)reuseShowOtherLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:NO dark:NO]; }
@@ -3382,15 +3300,531 @@ static UIViewController *ReuseFindSettingsVC(void) {
 
 // 推二级设置页（带去重：一次点按可能同时走 sel 和 didSelectRow 两条路）。
 static BOOL gReuseRestoreKeyboard = NO;  // v43：长按+推设置页前键盘是不是开着，返回时要不要弹回来。
+
+// ---------- 0.0-3：长按加号 / 神秘入口 → 液态玻璃悬浮面板 ----------
+// 参照抖音插件的双指面板：聊天页中间弹一张悬浮卡片，卡片本身是系统液态玻璃
+// （UIGlassEffect，iOS 26 起，运行时查找；更低的系统用系统材质毛玻璃）。
+// 卡片里自带导航：首页 7 个分类，点进去在卡片里推二级页，面板上任意位置右滑返回。
+// 打开从 88% 弹性放大，点外面或 ✕ 关闭。二级页直接复用设置页的行表和单元格，
+// 设置键全部不变。
+static UIColor *ReusePanelDyn(UIColor *light, UIColor *dark) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        return t.userInterfaceStyle == UIUserInterfaceStyleDark ? dark : light;
+    }];
+}
+static UIVisualEffect *ReuseLiquidGlassEffect(void) {
+    Class gc = NSClassFromString(@"UIGlassEffect");
+    SEL sel = NSSelectorFromString(@"effectWithStyle:");
+    if (gc && [gc respondsToSelector:sel]) {
+        @try {
+            id eff = ((id (*)(id, SEL, NSInteger))objc_msgSend)(gc, sel, 0);
+            if ([eff isKindOfClass:[UIVisualEffect class]]) return eff;
+        } @catch (__unused NSException *e) {}
+    }
+    return nil;
+}
+static UIViewController *ReusePanelOwner(UIViewController *vc);
+static void ReusePanelStyleTable(UITableView *tv) {
+    tv.backgroundColor = [UIColor clearColor];
+    tv.backgroundView = nil;
+    tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+    tv.showsVerticalScrollIndicator = NO;
+    tv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    tv.contentInset = UIEdgeInsetsMake(2, 0, 14, 0);
+    if (@available(iOS 15.0, *)) tv.sectionHeaderTopPadding = 0;
+}
+// 每行一张 14pt 小圆角卡片，上下各留 3pt 缝。
+static void ReusePanelStyleCell(ReuseSettingCell *c) {
+    c.backgroundColor = [UIColor clearColor];
+    c.contentYOffset = 3;
+    c.separatorInset = UIEdgeInsetsMake(0, 10000, 0, 0);
+    if (![c.backgroundView.subviews.firstObject isKindOfClass:[UIView class]] || c.backgroundView.tag != 9301) {
+        UIView *holder = [[UIView alloc] init];
+        holder.tag = 9301;
+        UIView *card = [[UIView alloc] init];
+        card.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        card.layer.cornerRadius = 14;
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:1 alpha:0.62], [UIColor colorWithWhite:1 alpha:0.10]);
+        [holder addSubview:card];
+        c.backgroundView = holder;
+        UIView *selHolder = [[UIView alloc] init];
+        selHolder.tag = 9301;
+        UIView *selCard = [[UIView alloc] init];
+        selCard.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        selCard.layer.cornerRadius = 14;
+        selCard.layer.cornerCurve = kCACornerCurveContinuous;
+        selCard.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:0.85 alpha:0.7], [UIColor colorWithWhite:1 alpha:0.18]);
+        [selHolder addSubview:selCard];
+        c.selectedBackgroundView = selHolder;
+    }
+    for (UIView *h in @[c.backgroundView, c.selectedBackgroundView]) {
+        UIView *card = h.subviews.firstObject;
+        card.frame = CGRectInset(CGRectMake(0, 0, MAX(h.bounds.size.width, 1), MAX(h.bounds.size.height, 1)), 0, 3);
+    }
+}
+// 页面顶栏：左返回（二级页）、中间标题（可带副标题）、右 ✕。
+static UIButton *ReusePanelRoundButton(NSString *symbol, void (^handler)(void)) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem primaryAction:[UIAction actionWithHandler:^(__unused UIAction *a) { if (handler) handler(); }]];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold];
+    [b setImage:[UIImage systemImageNamed:symbol withConfiguration:cfg] forState:UIControlStateNormal];
+    b.tintColor = [UIColor labelColor];
+    b.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:0 alpha:0.06], [UIColor colorWithWhite:1 alpha:0.14]);
+    b.layer.cornerRadius = 15;
+    b.frame = CGRectMake(0, 0, 30, 30);
+    return b;
+}
+static UIView *ReusePanelHeaderBar(UIViewController *vc, NSString *title, NSString *subtitle, BOOL showBack) {
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 340, 56)];
+    bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UILabel *t = [[UILabel alloc] init];
+    t.text = title;
+    t.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.tag = 9401;
+    [bar addSubview:t];
+    if (subtitle.length) {
+        UILabel *s = [[UILabel alloc] init];
+        s.text = subtitle;
+        s.font = [UIFont systemFontOfSize:11];
+        s.textColor = [UIColor secondaryLabelColor];
+        s.textAlignment = NSTextAlignmentCenter;
+        s.tag = 9402;
+        [bar addSubview:s];
+    }
+    __weak UIViewController *weakVC = vc;
+    UIButton *close = ReusePanelRoundButton(@"xmark", ^{
+        UIViewController *owner = ReusePanelOwner(weakVC);
+        [owner dismissViewControllerAnimated:YES completion:nil];
+    });
+    close.tag = 9403;
+    [bar addSubview:close];
+    if (showBack) {
+        UIButton *back = ReusePanelRoundButton(@"chevron.left", ^{ [weakVC.navigationController popViewControllerAnimated:YES]; });
+        back.tag = 9404;
+        [bar addSubview:back];
+    }
+    return bar;
+}
+static void ReusePanelLayoutHeaderBar(UIView *bar, CGFloat width) {
+    bar.frame = CGRectMake(0, 0, width, 56);
+    UILabel *t = (UILabel *)[bar viewWithTag:9401];
+    UILabel *s = (UILabel *)[bar viewWithTag:9402];
+    if (s) {
+        t.frame = CGRectMake(56, 11, width - 112, 21);
+        s.frame = CGRectMake(56, 32, width - 112, 14);
+    } else {
+        t.frame = CGRectMake(56, 17, width - 112, 22);
+    }
+    [bar viewWithTag:9403].frame = CGRectMake(width - 16 - 30, 13, 30, 30);
+    [bar viewWithTag:9404].frame = CGRectMake(16, 13, 30, 30);
+}
+static UILabel *ReusePanelFooterLabel(NSString *text) {
+    UILabel *l = [[UILabel alloc] init];
+    l.text = text;
+    l.numberOfLines = 0;
+    l.font = [UIFont systemFontOfSize:12];
+    l.textColor = [UIColor secondaryLabelColor];
+    return l;
+}
+static void ReusePanelLayoutFooter(UITableView *tv, UILabel *l) {
+    if (!l) return;
+    CGFloat w = tv.bounds.size.width;
+    CGSize sz = [l sizeThatFits:CGSizeMake(w - 24, CGFLOAT_MAX)];
+    CGFloat h = l.text.length ? ceil(sz.height) + 16 : 1;
+    UIView *holder = tv.tableFooterView;
+    if (!holder || holder.tag != 9501) {
+        holder = [[UIView alloc] init];
+        holder.tag = 9501;
+        [holder addSubview:l];
+    }
+    if (fabs(holder.bounds.size.height - h) > 0.5 || fabs(holder.bounds.size.width - w) > 0.5 || tv.tableFooterView != holder) {
+        holder.frame = CGRectMake(0, 0, w, h);
+        l.frame = CGRectMake(12, 8, w - 24, h - 16);
+        tv.tableFooterView = holder;
+    }
+}
+
+// 二级页：设置页的子类，只显示一个分类，背景透明、行做成小卡片。
+@interface ReusePanelPageController : ReuseSettingsViewController
+@property (nonatomic, assign) NSInteger reuseSectionIndex;
+@property (nonatomic, strong) UIView *reuseHeaderBar;
+@property (nonatomic, strong) UILabel *reuseFooterLabel;
+@end
+@implementation ReusePanelPageController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.reuseEmbedded = YES;
+    self.reuseBgGradient = nil;
+    self.reuseBgMilk = nil;
+    [self.tableView removeFromSuperview];
+    UITableView *tv = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
+    ReusePanelStyleTable(tv);
+    tv.dataSource = self;
+    tv.delegate = self;
+    [self.view addSubview:tv];
+    self.tableView = tv;
+    self.view.backgroundColor = [UIColor clearColor];
+    NSDictionary *sec = [super reuseSections][self.reuseSectionIndex];
+    self.reuseHeaderBar = ReusePanelHeaderBar(self, sec[@"h"], nil, YES);
+    [self.view addSubview:self.reuseHeaderBar];
+    self.reuseFooterLabel = ReusePanelFooterLabel(sec[@"f"]);
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    ReusePanelLayoutHeaderBar(self.reuseHeaderBar, b.size.width);
+    self.tableView.frame = CGRectMake(12, 56, b.size.width - 24, b.size.height - 56);
+    ReusePanelLayoutFooter(self.tableView, self.reuseFooterLabel);
+}
+- (NSArray<NSDictionary *> *)reuseSections {
+    NSArray *all = [super reuseSections];
+    if (self.reuseSectionIndex < 0 || self.reuseSectionIndex >= (NSInteger)all.count) return @[];
+    return @[all[self.reuseSectionIndex]];
+}
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return nil; }
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return nil; }
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    return [super tableView:tv heightForRowAtIndexPath:ip] + 6;
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [super tableView:tv cellForRowAtIndexPath:ip];
+    if ([c isKindOfClass:[ReuseSettingCell class]]) ReusePanelStyleCell((ReuseSettingCell *)c);
+    return c;
+}
+@end
+
+// 首页：7 个分类，每行图标 + 名字 + 箭头。
+@interface ReusePanelRootController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UIView *reuseHeaderBar;
+@property (nonatomic, strong) UILabel *reuseFooterLabel;
+@property (nonatomic, strong) NSArray<NSDictionary *> *reuseSections;
+@end
+@implementation ReusePanelRootController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+    ReuseSettingsViewController *model = [[ReuseSettingsViewController alloc] init];
+    self.reuseSections = [model reuseSections];
+    UITableView *tv = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
+    ReusePanelStyleTable(tv);
+    tv.dataSource = self;
+    tv.delegate = self;
+    [self.view addSubview:tv];
+    self.tableView = tv;
+    NSString *nick = ReuseSelfNickName();
+    self.reuseHeaderBar = ReusePanelHeaderBar(self, nick.length ? nick : @"WeChatReuse",
+        [NSString stringWithFormat:@"微信聊天增强 · %@", kReusePluginVersion], NO);
+    [self.view addSubview:self.reuseHeaderBar];
+    self.reuseFooterLabel = ReusePanelFooterLabel(@"所有设置即改即生效，无需重启微信");
+    self.reuseFooterLabel.textAlignment = NSTextAlignmentCenter;
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    ReusePanelLayoutHeaderBar(self.reuseHeaderBar, b.size.width);
+    self.tableView.frame = CGRectMake(12, 56, b.size.width - 24, b.size.height - 56);
+    ReusePanelLayoutFooter(self.tableView, self.reuseFooterLabel);
+}
++ (NSDictionary *)reuseCategoryIcon:(NSString *)name {
+    static NSDictionary *m = nil;
+    if (!m) m = @{
+        @"输入框": @[@"keyboard", [UIColor systemBlueColor]],
+        @"防撤回": @[@"arrow.uturn.backward.circle", [UIColor systemRedColor]],
+        @"小丑改消息": @[@"theatermasks", [UIColor systemOrangeColor]],
+        @"光标": @[@"character.cursor.ibeam", [UIColor systemIndigoColor]],
+        @"长按菜单": @[@"hand.tap", [UIColor systemPurpleColor]],
+        @"聊天页面": @[@"bubble.left.and.bubble.right", [UIColor systemTealColor]],
+        @"会话列表": @[@"list.bullet.rectangle", [UIColor systemGreenColor]],
+    };
+    NSArray *v = m[name];
+    return v ? @{@"i": v[0], @"c": v[1]} : @{@"i": @"gearshape", @"c": [UIColor systemGrayColor]};
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.reuseSections.count; }
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip { return kReuseCellTopH + 6; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    ReuseSettingCell *c = [tv dequeueReusableCellWithIdentifier:@"reusePanelCat"];
+    if (!c) c = [[ReuseSettingCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"reusePanelCat"];
+    NSString *name = self.reuseSections[ip.row][@"h"];
+    NSDictionary *icon = [[self class] reuseCategoryIcon:name];
+    c.iconView.image = ReuseSettingsTile(icon[@"i"], icon[@"c"]);
+    c.titleLabel.text = name;
+    c.slider.hidden = YES;
+    c.badgeLabel.hidden = YES;
+    c.detailLabel.hidden = YES;
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    c.selectionStyle = UITableViewCellSelectionStyleDefault;
+    ReusePanelStyleCell(c);
+    [c setNeedsLayout];
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    ReusePanelPageController *page = [[ReusePanelPageController alloc] init];
+    page.reuseSectionIndex = ip.row;
+    [self.navigationController pushViewController:page animated:YES];
+}
+@end
+
+// 卡片内推页动画：新页从右边滑进，旧页往左退 30% 并淡出（不露黑底）；
+// 返回反过来，可以跟手。
+@interface ReusePanelNavAnimator : NSObject <UIViewControllerAnimatedTransitioning>
+@property (nonatomic, assign) BOOL push;
+@end
+@implementation ReusePanelNavAnimator
+- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)ctx { return 0.34; }
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)ctx {
+    UIView *container = [ctx containerView];
+    UIViewController *fromVC = [ctx viewControllerForKey:UITransitionContextFromViewControllerKey];
+    UIViewController *toVC = [ctx viewControllerForKey:UITransitionContextToViewControllerKey];
+    UIView *from = fromVC.view, *to = toVC.view;
+    CGFloat w = container.bounds.size.width;
+    to.frame = [ctx finalFrameForViewController:toVC];
+    if (self.push) {
+        [container addSubview:to];
+        to.transform = CGAffineTransformMakeTranslation(w, 0);
+    } else {
+        [container insertSubview:to belowSubview:from];
+        to.transform = CGAffineTransformMakeTranslation(-w * 0.3, 0);
+        to.alpha = 0;
+    }
+    BOOL interactive = [ctx isInteractive];
+    UIViewAnimationOptions opt = interactive ? UIViewAnimationOptionCurveLinear : UIViewAnimationOptionCurveEaseOut;
+    BOOL push = self.push;
+    [UIView animateWithDuration:[self transitionDuration:ctx] delay:0 options:opt animations:^{
+        if (push) {
+            from.transform = CGAffineTransformMakeTranslation(-w * 0.3, 0);
+            from.alpha = 0;
+            to.transform = CGAffineTransformIdentity;
+        } else {
+            from.transform = CGAffineTransformMakeTranslation(w, 0);
+            to.transform = CGAffineTransformIdentity;
+            to.alpha = 1;
+        }
+    } completion:^(__unused BOOL f) {
+        BOOL cancelled = [ctx transitionWasCancelled];
+        from.transform = CGAffineTransformIdentity;
+        from.alpha = 1;
+        to.transform = CGAffineTransformIdentity;
+        to.alpha = 1;
+        if (cancelled) [to removeFromSuperview];
+        [ctx completeTransition:!cancelled];
+    }];
+}
+@end
+
+// 悬浮面板本体。
+@interface ReusePanelController : UIViewController <UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning, UINavigationControllerDelegate, UIGestureRecognizerDelegate>
+@property (nonatomic, strong) UIView *reuseDim;
+@property (nonatomic, strong) UIView *reuseShadow;
+@property (nonatomic, strong) UIView *reuseCard;
+@property (nonatomic, strong) UINavigationController *reuseNav;
+@property (nonatomic, strong) UIPercentDrivenInteractiveTransition *reuseInteractive;
+@property (nonatomic, assign) BOOL reusePresenting;
+@end
+static UIViewController *ReusePanelOwner(UIViewController *vc) {
+    for (UIViewController *p = vc; p; p = p.parentViewController) {
+        if ([p isKindOfClass:[ReusePanelController class]]) return p;
+    }
+    return nil;
+}
+@implementation ReusePanelController
+- (instancetype)init {
+    if ((self = [super init])) {
+        self.modalPresentationStyle = UIModalPresentationOverFullScreen;
+        self.transitioningDelegate = self;
+    }
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+    self.reuseDim = [[UIView alloc] initWithFrame:self.view.bounds];
+    self.reuseDim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.reuseDim.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:0 alpha:0.18], [UIColor colorWithWhite:0 alpha:0.35]);
+    [self.reuseDim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(reuseClose)]];
+    [self.view addSubview:self.reuseDim];
+    // 阴影单独一层（卡片要裁圆角，裁了就没阴影）。
+    self.reuseShadow = [[UIView alloc] init];
+    self.reuseShadow.userInteractionEnabled = NO;
+    self.reuseShadow.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.reuseShadow.layer.shadowOpacity = 0.22;
+    self.reuseShadow.layer.shadowRadius = 24;
+    self.reuseShadow.layer.shadowOffset = CGSizeMake(0, 10);
+    [self.view addSubview:self.reuseShadow];
+    // 卡片：圆角裁切容器（液态玻璃自己不认 layer 圆角，必须外面裁）。
+    self.reuseCard = [[UIView alloc] init];
+    self.reuseCard.layer.cornerRadius = 30;
+    self.reuseCard.layer.cornerCurve = kCACornerCurveContinuous;
+    self.reuseCard.clipsToBounds = YES;
+    self.reuseCard.layer.borderWidth = 0.8;
+    self.reuseCard.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+    [self.view addSubview:self.reuseCard];
+    UIVisualEffect *glass = ReuseLiquidGlassEffect();
+    UIVisualEffectView *bg = [[UIVisualEffectView alloc] initWithEffect:glass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    bg.frame = self.reuseCard.bounds;
+    bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    bg.userInteractionEnabled = NO;
+    // 淡淡一层底色 + 顶部高光，聊天背景花的时候字也看得清。
+    UIView *tint = [[UIView alloc] initWithFrame:bg.bounds];
+    tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tint.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:1 alpha:0.28], [UIColor colorWithWhite:0 alpha:0.22]);
+    CAGradientLayer *sheen = [CAGradientLayer layer];
+    sheen.colors = @[(__bridge id)[UIColor colorWithWhite:1 alpha:0.22].CGColor, (__bridge id)[UIColor colorWithWhite:1 alpha:0].CGColor];
+    sheen.startPoint = CGPointMake(0.5, 0);
+    sheen.endPoint = CGPointMake(0.5, 0.3);
+    sheen.frame = CGRectMake(0, 0, 2000, 2000);
+    [tint.layer addSublayer:sheen];
+    [bg.contentView addSubview:tint];
+    [self.reuseCard addSubview:bg];
+
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[[ReusePanelRootController alloc] init]];
+    [nav setNavigationBarHidden:YES animated:NO];
+    nav.delegate = self;
+    nav.view.backgroundColor = [UIColor clearColor];
+    nav.interactivePopGestureRecognizer.enabled = NO;
+    [self addChildViewController:nav];
+    nav.view.frame = self.reuseCard.bounds;
+    nav.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.reuseCard addSubview:nav.view];
+    [nav didMoveToParentViewController:self];
+    self.reuseNav = nav;
+    // 面板上任意位置右滑返回。
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(reuseBackPan:)];
+    pan.delegate = self;
+    [nav.view addGestureRecognizer:pan];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    UIEdgeInsets sa = self.view.safeAreaInsets;
+    CGFloat w = MIN(CGRectGetWidth(b) - 40, 340);
+    CGFloat h = MIN(CGRectGetHeight(b) - sa.top - sa.bottom - 160, 560);
+    h = MAX(h, 340);
+    CGPoint c = CGPointMake(CGRectGetMidX(b), sa.top + (CGRectGetHeight(b) - sa.top - sa.bottom) / 2.0);
+    self.reuseCard.bounds = CGRectMake(0, 0, w, h);
+    self.reuseCard.center = c;
+    self.reuseShadow.bounds = self.reuseCard.bounds;
+    self.reuseShadow.center = c;
+    self.reuseShadow.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.reuseShadow.bounds cornerRadius:30].CGPath;
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    self.reuseCard.layer.borderColor = [UIColor colorWithWhite:1 alpha:self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? 0.22 : 0.45].CGColor;
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    // 长按加号前键盘开着的，关面板后弹回来（面板盖在聊天页上，聊天页不会再走 viewDidAppear）。
+    if (gReuseRestoreKeyboard) {
+        gReuseRestoreKeyboard = NO;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                UITextView *tv = ReuseFindChatInputTextView();
+                if (tv) [tv becomeFirstResponder];
+            } @catch (__unused NSException *e) {}
+        });
+    }
+}
+- (void)reuseClose { [self dismissViewControllerAnimated:YES completion:nil]; }
+
+// 右滑返回
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return YES;
+    if (self.reuseNav.viewControllers.count < 2) return NO;
+    CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
+    return v.x > 0 && fabs(v.x) > fabs(v.y) * 1.2;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    for (UIView *v = touch.view; v && v != g.view; v = v.superview) {
+        if ([v isKindOfClass:[UISlider class]] || [v isKindOfClass:[UISwitch class]]) return NO;
+    }
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
+    return [other.view isKindOfClass:[UITableView class]];
+}
+- (void)reuseBackPan:(UIPanGestureRecognizer *)pan {
+    CGFloat w = MAX(pan.view.bounds.size.width, 1);
+    CGFloat p = MIN(MAX([pan translationInView:pan.view].x / w, 0), 1);
+    switch (pan.state) {
+        case UIGestureRecognizerStateBegan:
+            self.reuseInteractive = [[UIPercentDrivenInteractiveTransition alloc] init];
+            [self.reuseNav popViewControllerAnimated:YES];
+            break;
+        case UIGestureRecognizerStateChanged:
+            [self.reuseInteractive updateInteractiveTransition:p];
+            break;
+        case UIGestureRecognizerStateEnded: {
+            CGFloat vx = [pan velocityInView:pan.view].x;
+            if (p > 0.35 || vx > 600) [self.reuseInteractive finishInteractiveTransition];
+            else [self.reuseInteractive cancelInteractiveTransition];
+            self.reuseInteractive = nil;
+            break;
+        }
+        default:
+            [self.reuseInteractive cancelInteractiveTransition];
+            self.reuseInteractive = nil;
+            break;
+    }
+}
+- (id<UIViewControllerAnimatedTransitioning>)navigationController:(UINavigationController *)nc animationControllerForOperation:(UINavigationControllerOperation)op fromViewController:(UIViewController *)fromVC toViewController:(UIViewController *)toVC {
+    if (op == UINavigationControllerOperationNone) return nil;
+    ReusePanelNavAnimator *a = [ReusePanelNavAnimator new];
+    a.push = (op == UINavigationControllerOperationPush);
+    return a;
+}
+- (id<UIViewControllerInteractiveTransitioning>)navigationController:(UINavigationController *)nc interactionControllerForAnimationController:(id<UIViewControllerAnimatedTransitioning>)ac {
+    return self.reuseInteractive;
+}
+
+// 面板弹出 / 收起
+- (id<UIViewControllerAnimatedTransitioning>)animationControllerForPresentedController:(UIViewController *)p presentingController:(UIViewController *)pc sourceController:(UIViewController *)s {
+    self.reusePresenting = YES; return self;
+}
+- (id<UIViewControllerAnimatedTransitioning>)animationControllerForDismissedController:(UIViewController *)d {
+    self.reusePresenting = NO; return self;
+}
+- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)ctx { return self.reusePresenting ? 0.5 : 0.28; }
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)ctx {
+    UIView *container = [ctx containerView];
+    NSArray *parts = @[self.reuseCard, self.reuseShadow];
+    if (self.reusePresenting) {
+        self.view.frame = container.bounds;
+        [container addSubview:self.view];
+        [self.view layoutIfNeeded];
+        self.reuseDim.alpha = 0;
+        for (UIView *v in parts) { v.alpha = 0; v.transform = CGAffineTransformMakeScale(0.88, 0.88); }
+        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.4 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self.reuseDim.alpha = 1;
+            for (UIView *v in parts) { v.alpha = 1; v.transform = CGAffineTransformIdentity; }
+        } completion:^(__unused BOOL f) { [ctx completeTransition:![ctx transitionWasCancelled]]; }];
+    } else {
+        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            self.reuseDim.alpha = 0;
+            for (UIView *v in parts) { v.alpha = 0; v.transform = CGAffineTransformMakeScale(0.9, 0.9); }
+        } completion:^(__unused BOOL f) {
+            [self.view removeFromSuperview];
+            [ctx completeTransition:![ctx transitionWasCancelled]];
+        }];
+    }
+}
+@end
 static void ReusePushSettingsPage(UIViewController *fromVC) {
-    if (!fromVC || !fromVC.navigationController) return;
-    if ([fromVC.navigationController.topViewController isKindOfClass:[ReuseSettingsViewController class]]) return;
+    // 0.0-3：两个入口（长按加号、设置里的神秘入口）都改成弹液态玻璃悬浮面板。
+    if (!fromVC) return;
+    UIViewController *top = fromVC.navigationController ?: fromVC;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if ([top isKindOfClass:[ReusePanelController class]]) return;
     static NSTimeInterval lastPush = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (now - lastPush < 1.0) return;
     lastPush = now;
-    ReuseSettingsViewController *vc = [[ReuseSettingsViewController alloc] init];
-    [fromVC.navigationController pushViewController:vc animated:YES];
+    [top presentViewController:[[ReusePanelController alloc] init] animated:YES completion:nil];
 }
 
 // ---------- 设置页 v16：只有一行「消息复用」，点进去是二级页 ----------
