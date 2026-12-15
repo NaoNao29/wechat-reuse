@@ -474,6 +474,7 @@ static char kReuseSmoothCursorManagerKey;
 static NSString *gReuseMenuDiag = nil;   // 最近一次长按菜单的几何信息，诊断里带上
 static CGRect gReuseMenuTargetWin = {{0, 0}, {0, 0}};   // 长按目标在窗口里的位置，菜单贴多近按它算
 static NSTimeInterval gReuseMenuTargetAt = 0;
+static CGFloat gReuseMenuShiftApplied = 0;   // 这次菜单已经挪了多少（挪 frame 不用 transform，不然第二排按钮点不到）
 static char kReuseMenuGlassKey;
 static char kReuseMenuTintKey;
 // v52：菜单现场图标真正的显示色（从第一个菜单项的图标 tint 读到，
@@ -4644,7 +4645,6 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                 [NSDate timeIntervalSinceReferenceDate] - gReuseMenuTargetAt < 3 &&
                 !CGRectIsEmpty(gReuseMenuTargetWin) && contentView.window;
             if (targetFresh && ([side isEqualToString:@"above"] || [side isEqualToString:@"below"])) {
-                CGFloat curTy = contentView.transform.ty;
                 CGFloat add = 0;
                 if ([side isEqualToString:@"above"]) {
                     CGFloat panelBottomWin = win.origin.y + CGRectGetMaxY(panelRect);
@@ -4656,12 +4656,21 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                     add = -(gapNow - 8);
                 }
                 if (fabs(add) > 2) {
-                    CGFloat total = curTy + add;
+                    CGFloat total = gReuseMenuShiftApplied + add;
                     if (fabs(total) <= 100) dy = total;
-                } else dy = curTy;
+                    else dy = gReuseMenuShiftApplied;
+                } else dy = gReuseMenuShiftApplied;
             }
-            CGAffineTransform want = CGAffineTransformMakeTranslation(0, dy);
-            if (!CGAffineTransformEqualToTransform(contentView.transform, want)) contentView.transform = want;
+            // 挪 frame 不用 transform：transform 挪完第二排按钮的点击落点对不上，
+            // 点了没反应还把菜单关掉。frame 挪了点击区域跟着走。
+            if (!CGAffineTransformIsIdentity(contentView.transform)) contentView.transform = CGAffineTransformIdentity;
+            CGFloat delta = dy - gReuseMenuShiftApplied;
+            if (fabs(delta) > 0.5 && contentView.superview) {
+                CGRect f = contentView.frame;
+                f.origin.y += delta;
+                contentView.frame = f;
+                gReuseMenuShiftApplied = dy;
+            }
             gReuseMenuDiag = [NSString stringWithFormat:@"menu: side=%@ H=%.1f panel=%@ arrow=%@ strip=%.1f dy=%.1f win=%@ target=%@ gap=%.1f",
                 side, H, NSStringFromCGRect(panelRect), arrowV ? NSStringFromCGRect(arrowV.frame) : @"nil", strip, dy, NSStringFromCGRect(win),
                 NSStringFromCGRect(gReuseMenuTargetWin), gapNow];
@@ -6182,6 +6191,7 @@ static void ReuseSortReapplyVisible(UIViewController *chatVC) {
             gReuseMenuTargetWin = [v convertRect:rect toView:nil];
             gReuseMenuTargetAt = [NSDate timeIntervalSinceReferenceDate];
         }
+        gReuseMenuShiftApplied = 0;
         NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:kReuseSortDiagKey] ?: @"";
         NSString *line = [NSString stringWithFormat:@"menu target=%@ in=%@ cleaned=%ld\n", NSStringFromCGRect(rect), NSStringFromClass([view class]), (long)cleaned];
         NSString *all = [old stringByAppendingString:line];
