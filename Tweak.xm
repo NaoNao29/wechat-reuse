@@ -472,6 +472,8 @@ static void ReuseSmoothCursorSetupForInputView(UIView *view);
 static void ReuseSmoothCursorTeardownAll(void);
 static char kReuseSmoothCursorManagerKey;
 static NSString *gReuseMenuDiag = nil;   // 最近一次长按菜单的几何信息，诊断里带上
+static CGRect gReuseMenuTargetWin = {{0, 0}, {0, 0}};   // 长按目标在窗口里的位置，菜单贴多近按它算
+static NSTimeInterval gReuseMenuTargetAt = 0;
 static char kReuseMenuGlassKey;
 static char kReuseMenuTintKey;
 // v52：菜单现场图标真正的显示色（从第一个菜单项的图标 tint 读到，
@@ -4634,11 +4636,35 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                 side = @"noarrow";
             }
             if (fabs(dy) > 200) dy = 0;
+            CGRect win = contentView.window ? [contentView convertRect:contentView.bounds toView:nil] : CGRectZero;
+            // 按长按目标的实际位置算距离：面板边离目标边留 8pt，多远挪多少
+            // （8.0.81 光补小三角下面那截还不够，锚点本身也离得远）。
+            CGFloat gapNow = -999;
+            BOOL targetFresh = gReuseMenuTargetAt > 0 &&
+                [NSDate timeIntervalSinceReferenceDate] - gReuseMenuTargetAt < 3 &&
+                !CGRectIsEmpty(gReuseMenuTargetWin) && contentView.window;
+            if (targetFresh && ([side isEqualToString:@"above"] || [side isEqualToString:@"below"])) {
+                CGFloat curTy = contentView.transform.ty;
+                CGFloat add = 0;
+                if ([side isEqualToString:@"above"]) {
+                    CGFloat panelBottomWin = win.origin.y + CGRectGetMaxY(panelRect);
+                    gapNow = CGRectGetMinY(gReuseMenuTargetWin) - panelBottomWin;
+                    add = gapNow - 8;
+                } else {
+                    CGFloat panelTopWin = win.origin.y + CGRectGetMinY(panelRect);
+                    gapNow = panelTopWin - CGRectGetMaxY(gReuseMenuTargetWin);
+                    add = -(gapNow - 8);
+                }
+                if (fabs(add) > 2) {
+                    CGFloat total = curTy + add;
+                    if (fabs(total) <= 100) dy = total;
+                } else dy = curTy;
+            }
             CGAffineTransform want = CGAffineTransformMakeTranslation(0, dy);
             if (!CGAffineTransformEqualToTransform(contentView.transform, want)) contentView.transform = want;
-            CGRect win = contentView.window ? [contentView convertRect:contentView.bounds toView:nil] : CGRectZero;
-            gReuseMenuDiag = [NSString stringWithFormat:@"menu: side=%@ H=%.1f panel=%@ arrow=%@ strip=%.1f dy=%.1f win=%@",
-                side, H, NSStringFromCGRect(panelRect), arrowV ? NSStringFromCGRect(arrowV.frame) : @"nil", strip, dy, NSStringFromCGRect(win)];
+            gReuseMenuDiag = [NSString stringWithFormat:@"menu: side=%@ H=%.1f panel=%@ arrow=%@ strip=%.1f dy=%.1f win=%@ target=%@ gap=%.1f",
+                side, H, NSStringFromCGRect(panelRect), arrowV ? NSStringFromCGRect(arrowV.frame) : @"nil", strip, dy, NSStringFromCGRect(win),
+                NSStringFromCGRect(gReuseMenuTargetWin), gapNow];
         } @catch (__unused NSException *e) {}
         // v52：记下现场图标真正的显示色——复用/小丑图标的染法要用这个
         // （见 ReuseMatchedSymbolIcon）。读第一个可见菜单项的图标 tint，
@@ -6081,6 +6107,10 @@ static void ReuseSortReapplyVisible(UIViewController *chatVC) {
                 cleaned += ReuseSortCleanStaleShift(((UITableViewCell *)x).contentView);
                 break;
             }
+        }
+        if (v && v.window) {
+            gReuseMenuTargetWin = [v convertRect:rect toView:nil];
+            gReuseMenuTargetAt = [NSDate timeIntervalSinceReferenceDate];
         }
         NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:kReuseSortDiagKey] ?: @"";
         NSString *line = [NSString stringWithFormat:@"menu target=%@ in=%@ cleaned=%ld\n", NSStringFromCGRect(rect), NSStringFromClass([view class]), (long)cleaned];
