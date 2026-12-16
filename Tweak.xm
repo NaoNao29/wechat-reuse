@@ -447,6 +447,7 @@
 - (void)AsyncOnAddMsg:(id)session MsgWrap:(id)wrap;
 - (void)AddMsg:(id)session MsgWrap:(id)wrap;
 - (void)AsyncOnAddMsgForSession:(id)session MsgWrap:(id)wrap;
+- (void)AsyncOnPreAddMsg:(id)session MsgWrap:(id)wrap;
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
@@ -6364,6 +6365,20 @@ static __weak UIViewController *gReuseSearchVC = nil;
     return h;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
+        @try {
+            UIView *cellView = g.view;
+            UIView *bg = [(CommonMessageCellView *)cellView getBgImageView];
+            if (bg) {
+                CGRect bf = [bg convertRect:bg.bounds toView:cellView];
+                CGPoint p = [touch locationInView:cellView];
+                if (!CGRectContainsPoint(CGRectInset(bf, -6, -6), p)) return NO;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    return YES;
+}
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
         CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
@@ -6376,6 +6391,22 @@ static __weak UIViewController *gReuseSearchVC = nil;
 - (void)onChatSearchTap:(UIBarButtonItem *)item {
     UIViewController *vc = gReuseSearchVC;
     ReuseDiagLog([NSString stringWithFormat:@"search tap vc=%@", vc ? NSStringFromClass([vc class]) : @"nil"]);
+    @try {
+        Class infoCls = NSClassFromString(@"ChatRoomInfoViewController");
+        id contact = nil;
+        if ([vc respondsToSelector:@selector(getChatContact)]) contact = [vc performSelector:@selector(getChatContact)];
+        ReuseDiagLog([NSString stringWithFormat:@"search simulate infoCls=%@ contact=%@", infoCls, contact ? @"ok" : @"nil"]);
+        if (infoCls && contact) {
+            UIViewController *info = [[infoCls alloc] init];
+            [info setValue:contact forKey:@"m_chatRoomContact"];
+            [vc.navigationController pushViewController:info animated:NO];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if ([info respondsToSelector:@selector(onSearchButton:)])
+                    [info performSelector:@selector(onSearchButton:) withObject:nil];
+            });
+            return;
+        }
+    } @catch (__unused NSException *e) {}
     if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
         [(BaseMsgContentViewController *)vc onSearchButton:nil];
 }
@@ -6399,6 +6430,7 @@ static __weak UIViewController *gReuseSearchVC = nil;
     BOOL left = (g.direction == UISwipeGestureRecognizerDirectionLeft);
     NSString *action = ReuseSwipeActionName(left);
     ReuseDiagLog([NSString stringWithFormat:@"swipe left=%d action=%@", left, action]);
+    ReuseHapticTick();
     if ([action isEqualToString:@"无"]) return;
     UIView *cellView = g.view ?: objc_getAssociatedObject(g, &kReuseSwipeInstalledKey);
     CMessageWrap *wrap = ReuseWrapForCellView(cellView);
@@ -6425,8 +6457,15 @@ static __weak UIViewController *gReuseSearchVC = nil;
                 if ([v isKindOfClass:toolCls]) { tool = v; break; }
                 [stack addObjectsFromArray:v.subviews];
             }
-            if (tool && [tool respondsToSelector:@selector(replyMessage:)])
+            if (tool && [tool respondsToSelector:@selector(replyMessage:)]) {
                 [(MMInputToolView *)tool replyMessage:wrap];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    @try {
+                        id tv = [tool valueForKey:@"textView"];
+                        if ([tv respondsToSelector:@selector(becomeFirstResponder)]) [tv becomeFirstResponder];
+                    } @catch (__unused NSException *e) {}
+                });
+            }
         } else if ([action isEqualToString:@"复读"]) {
             NSString *t = ReuseTextFromWrap(wrap);
             if (t.length && [chatVC respondsToSelector:@selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:)])
@@ -6561,7 +6600,7 @@ static void ReuseCheckGroupLeave(id wrap) {
         NSString *content = nil;
         @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         if (![content isKindOfClass:[NSString class]]) return;
-        if ([content containsString:@"群聊"])
+        if ([content containsString:@"群聊"] || [content containsString:@"退出"])
             ReuseDiagLog([NSString stringWithFormat:@"leave-check content=%@", content.length > 600 ? [content substringToIndex:600] : content]);
         NSString *tip = nil;
         if ([content containsString:@"退出了群聊"] && [content containsString:@"sysmsgtemplate"]) {
@@ -6684,6 +6723,34 @@ static void ReuseShowToast(NSString *text) {
 %end
 
 %hook MMTitleView
+- (void)layoutSubviews {
+    %orig;
+    if (!ReuseHideGroupOrigNameEnabled()) return;
+    @try {
+        NSMutableArray *labels = [NSMutableArray array];
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:self];
+        while (stack.count) {
+            UIView *v = stack.lastObject; [stack removeLastObject];
+            if ([v isKindOfClass:[UILabel class]]) [labels addObject:v];
+            [stack addObjectsFromArray:v.subviews];
+        }
+        CGFloat maxFont = 0;
+        for (UILabel *l in labels) maxFont = MAX(maxFont, l.font.pointSize);
+        BOOL hid = NO;
+        for (UILabel *l in labels) {
+            if (l.font.pointSize < maxFont - 1 && l.text.length &&
+                ![l.text containsString:@"正在输入"]) { l.hidden = YES; hid = YES; }
+        }
+        if (hid) {
+            for (UILabel *l in labels) {
+                if (l.hidden) continue;
+                CGRect f = l.frame;
+                f.origin.y = (self.bounds.size.height - f.size.height) / 2;
+                l.frame = f;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+}
 - (void)setSubTitle:(id)subTitle {
     ReuseDiagLog([NSString stringWithFormat:@"MMTitleView setSubTitle=%@", subTitle ?: @"nil"]);
     if (ReuseHideGroupOrigNameEnabled() && [subTitle isKindOfClass:[NSString class]] &&
@@ -6705,6 +6772,10 @@ static void ReuseShowToast(NSString *text) {
     ReuseCheckGroupLeave(wrap);
 }
 - (void)AsyncOnAddMsgForSession:(id)session MsgWrap:(id)wrap {
+    %orig;
+    ReuseCheckGroupLeave(wrap);
+}
+- (void)AsyncOnPreAddMsg:(id)session MsgWrap:(id)wrap {
     %orig;
     ReuseCheckGroupLeave(wrap);
 }
