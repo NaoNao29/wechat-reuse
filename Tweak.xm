@@ -6087,8 +6087,17 @@ static NSTimer *gReuseSortWatch = nil;
 static __weak UIViewController *gReuseSortWatchVC = nil;
 static void ReuseSortStartWatch(UIViewController *vc) {
     gReuseSortWatchVC = vc;
+    // 刚进多选就先排一次，再在工具栏滑入动画期间密一点重试，
+    // 不然恢复键要等 0.3 秒的定时器才出现、按钮布局有延迟。
+    ReuseSortEnsureRestoreButton(vc);
+    for (NSNumber *d in @[@0.05, @0.1, @0.2, @0.35]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([d doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIViewController *cvc = gReuseSortWatchVC;
+            if (cvc && cvc.view.window && ReuseSortMultiSelectActiveTitleFirst(cvc)) ReuseSortEnsureRestoreButton(cvc);
+        });
+    }
     if (gReuseSortWatch) return;
-    gReuseSortWatch = [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *t) {
+    gReuseSortWatch = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
         UIViewController *cvc = gReuseSortWatchVC;
         BOOL still = cvc && cvc.view.window && ReuseMsgSortEnabled() && ReuseSortMultiSelectActiveTitleFirst(cvc);
         if (still) {
