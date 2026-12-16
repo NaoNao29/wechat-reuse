@@ -445,6 +445,8 @@
 // 消息管理（头文件 CMessageMgr.h）：新消息进来走 AsyncOnAddMsg:MsgWrap:
 @interface CMessageMgr : NSObject
 - (void)AsyncOnAddMsg:(id)session MsgWrap:(id)wrap;
+- (void)AddMsg:(id)session MsgWrap:(id)wrap;
+- (void)AsyncOnAddMsgForSession:(id)session MsgWrap:(id)wrap;
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
@@ -468,6 +470,7 @@ static NSString *ReuseSwipeActionName(BOOL left);
 static void ReuseApplyCellExtras(UIView *cellView);
 static void ReuseQuoteTapWillJump(UIView *cellView);
 static void ReuseInstallChatSearchButton(UIViewController *vc);
+static void ReuseHideNavSubtitle(UIViewController *vc);
 static void ReuseAntiRecallRefreshVisibleLabels(void);
 static CGFloat ReuseAntiRecallLabelFontSize(void);
 static CGFloat ReuseAntiRecallLabelWeight(void);
@@ -2843,7 +2846,7 @@ static UIImage *ReuseThumbImage(BOOL highlighted) {
     static UIImage *normal = nil, *pressed = nil;
     if (highlighted && pressed) return pressed;
     if (!highlighted && normal) return normal;
-    CGFloat s = 32, dw = highlighted ? 22 : 20, dh = highlighted ? 16 : 14;
+    CGFloat s = 32, dw = highlighted ? 20 : 18, dh = highlighted ? 20 : 18;
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
     UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextRef c = ctx.CGContext;
@@ -4156,6 +4159,15 @@ static char kReusePlusSwipeKey;
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
+    __weak typeof(self) weakChat = self;
+    for (NSNumber *d in @[@0.1, @0.4, @1.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakChat) strongChat = weakChat;
+            if (!strongChat) return;
+            @try { ReuseInstallChatSearchButton(strongChat); } @catch (__unused NSException *e) {}
+            @try { ReuseHideNavSubtitle(strongChat); } @catch (__unused NSException *e) {}
+        });
+    }
     if (!gReuseRestoreKeyboard) return;
     gReuseRestoreKeyboard = NO;
     __weak typeof(self) weakSelf = self;
@@ -6314,10 +6326,12 @@ static char kReuseReturnBtnKey;
 static CGPoint gReuseQuoteReturnOffset;
 static __weak UITableView *gReuseQuoteTable = nil;
 
-@interface ReuseFeatureHelper : NSObject
+@interface ReuseFeatureHelper : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
 - (void)onSwipe:(UISwipeGestureRecognizer *)g;
+- (void)onPan:(UIPanGestureRecognizer *)g;
 - (void)onReturnTap:(UIButton *)b;
+- (void)onChatSearchTap:(UIBarButtonItem *)item;
 @end
 @implementation ReuseFeatureHelper
 + (instancetype)shared {
@@ -6325,6 +6339,30 @@ static __weak UITableView *gReuseQuoteTable = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ h = [ReuseFeatureHelper new]; });
     return h;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
+        CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
+        return fabs(v.x) > fabs(v.y) * 1.5;
+    }
+    return YES;
+}
+- (void)onChatSearchTap:(UIBarButtonItem *)item {
+    UIViewController *vc = objc_getAssociatedObject(item, &kReuseReturnBtnKey);
+    if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
+        [(BaseMsgContentViewController *)vc onSearchButton:nil];
+}
+- (void)onPan:(UIPanGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateChanged) return;
+    CGPoint t = [g translationInView:g.view];
+    if (fabs(t.x) < 70 || fabs(t.x) < fabs(t.y) * 1.5) return;
+    [g setTranslation:CGPointZero inView:g.view];
+    g.enabled = NO; g.enabled = YES;
+    UISwipeGestureRecognizer *fake = [[UISwipeGestureRecognizer alloc] init];
+    fake.direction = t.x < 0 ? UISwipeGestureRecognizerDirectionLeft : UISwipeGestureRecognizerDirectionRight;
+    objc_setAssociatedObject(fake, &kReuseSwipeInstalledKey, g.view, OBJC_ASSOCIATION_ASSIGN);
+    [self onSwipe:fake];
 }
 - (void)onReturnTap:(UIButton *)b {
     UITableView *tv = gReuseQuoteTable;
@@ -6335,7 +6373,7 @@ static __weak UITableView *gReuseQuoteTable = nil;
     BOOL left = (g.direction == UISwipeGestureRecognizerDirectionLeft);
     NSString *action = ReuseSwipeActionName(left);
     if ([action isEqualToString:@"无"]) return;
-    UIView *cellView = g.view;
+    UIView *cellView = g.view ?: objc_getAssociatedObject(g, &kReuseSwipeInstalledKey);
     CMessageWrap *wrap = ReuseWrapFromObject(cellView);
     if (!wrap) return;
     @try {
@@ -6386,11 +6424,10 @@ static void ReuseApplyCellExtras(UIView *cellView) {
     }
     if (!objc_getAssociatedObject(cellView, &kReuseSwipeInstalledKey)) {
         objc_setAssociatedObject(cellView, &kReuseSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionLeft), @(UISwipeGestureRecognizerDirectionRight)]) {
-            UISwipeGestureRecognizer *g = [[UISwipeGestureRecognizer alloc] initWithTarget:[ReuseFeatureHelper shared] action:@selector(onSwipe:)];
-            g.direction = (UISwipeGestureRecognizerDirection)dir.unsignedIntegerValue;
-            [cellView addGestureRecognizer:g];
-        }
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:[ReuseFeatureHelper shared] action:@selector(onPan:)];
+        pan.cancelsTouchesInView = NO;
+        pan.delegate = [ReuseFeatureHelper shared];
+        [cellView addGestureRecognizer:pan];
     }
 }
 
@@ -6401,10 +6438,15 @@ static void ReuseQuoteTapWillJump(UIView *cellView) {
     for (UIView *v = cellView; v; v = v.superview) {
         if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
     }
-    if (!tv || !tv.superview) return;
+    if (!tv) return;
     gReuseQuoteReturnOffset = tv.contentOffset;
     gReuseQuoteTable = tv;
-    UIView *host = tv.superview;
+    UIView *host = nil;
+    for (UIResponder *r = cellView; r; r = r.nextResponder) {
+        if ([r isKindOfClass:[UIViewController class]]) { host = [(UIViewController *)r view]; break; }
+    }
+    if (!host) host = tv.superview;
+    if (!host) return;
     UIButton *old = objc_getAssociatedObject(host, &kReuseReturnBtnKey);
     [old removeFromSuperview];
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -6417,6 +6459,7 @@ static void ReuseQuoteTapWillJump(UIView *cellView) {
     b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     [b addTarget:[ReuseFeatureHelper shared] action:@selector(onReturnTap:) forControlEvents:UIControlEventTouchUpInside];
     [host addSubview:b];
+    [host bringSubviewToFront:b];
     objc_setAssociatedObject(host, &kReuseReturnBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [b removeFromSuperview];
@@ -6430,13 +6473,64 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     for (UIBarButtonItem *it in items) if (it.tag == 987660) return;
     UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]
                                                                 style:UIBarButtonItemStylePlain
-                                                               target:vc
-                                                               action:@selector(onSearchButton:)];
+                                                               target:[ReuseFeatureHelper shared]
+                                                               action:@selector(onChatSearchTap:)];
     search.tag = 987660;
+    objc_setAssociatedObject(search, &kReuseReturnBtnKey, vc, OBJC_ASSOCIATION_ASSIGN);
     [items addObject:search];
     vc.navigationItem.rightBarButtonItems = items;
 }
+// 备注名下方原群名：扫导航栏标题区，小字那行藏起来
+static void ReuseHideNavSubtitle(UIViewController *vc) {
+    if (!ReuseHideGroupOrigNameEnabled()) return;
+    UIView *bar = vc.navigationController.navigationBar;
+    if (!bar) return;
+    NSMutableArray *labels = [NSMutableArray array];
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:bar];
+    while (stack.count) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        if ([v isKindOfClass:[UILabel class]] && [(UILabel *)v text].length) [labels addObject:v];
+        [stack addObjectsFromArray:v.subviews];
+    }
+    if (labels.count < 2) return;
+    CGFloat maxFont = 0;
+    for (UILabel *l in labels) maxFont = MAX(maxFont, l.font.pointSize);
+    for (UILabel *l in labels) {
+        if (l.font.pointSize < maxFont - 1 && ![l.text containsString:@"正在输入"]) l.hidden = YES;
+    }
+}
 
+static void ReuseShowToast(NSString *text);
+static void ReuseCheckGroupLeave(id wrap) {
+    if (!ReuseGroupLeaveTipEnabled()) return;
+    static NSTimeInterval lastAt = 0;
+    static NSString *lastText = nil;
+    @try {
+        NSString *content = nil;
+        @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+        if (![content isKindOfClass:[NSString class]]) return;
+        NSString *tip = nil;
+        if ([content containsString:@"退出了群聊"]) {
+            NSRange r = [content rangeOfString:@"退出了群聊"];
+            NSString *name = r.location > 0 ? [content substringToIndex:r.location] : @"有人";
+            name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            // XML 里的内容取最后一段纯文字
+            NSRange gt = [name rangeOfString:@">" options:NSBackwardsSearch];
+            if (gt.location != NSNotFound) name = [name substringFromIndex:gt.location + 1];
+            if (name.length > 30 || !name.length) name = @"有人";
+            tip = [NSString stringWithFormat:@"%@退出了群聊", name];
+        } else if ([content containsString:@"你已退出该群聊"]) {
+            tip = @"你已退出该群聊";
+        } else if ([content containsString:@"移出了群聊"]) {
+            tip = @"有人被移出了群聊";
+        }
+        if (!tip) return;
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if ([tip isEqualToString:lastText] && now - lastAt < 5) return;
+        lastText = tip; lastAt = now;
+        ReuseShowToast(tip);
+    } @catch (__unused NSException *e) {}
+}
 static void ReuseShowToast(NSString *text) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = nil;
@@ -6447,15 +6541,15 @@ static void ReuseShowToast(NSString *text) {
         if (!win) return;
         UILabel *l = [[UILabel alloc] init];
         l.text = text;
-        l.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-        l.textColor = [UIColor whiteColor];
-        l.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.78];
+        l.font = [UIFont systemFontOfSize:13];
+        l.textColor = [UIColor colorWithWhite:0.62 alpha:1];
+        l.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.35];
         l.textAlignment = NSTextAlignmentCenter;
         l.layer.cornerRadius = 18;
         l.layer.masksToBounds = YES;
         CGSize sz = [l sizeThatFits:CGSizeMake(win.bounds.size.width - 80, 60)];
         CGFloat w = MIN(sz.width + 36, win.bounds.size.width - 40);
-        l.frame = CGRectMake((win.bounds.size.width - w) / 2.0, 90, w, 36);
+        l.frame = CGRectMake((win.bounds.size.width - w) / 2.0, win.bounds.size.height - 190, w, 30);
         l.alpha = 0;
         [win addSubview:l];
         [UIView animateWithDuration:0.25 animations:^{ l.alpha = 1; } completion:^(__unused BOOL fin) {
@@ -6468,8 +6562,57 @@ static void ReuseShowToast(NSString *text) {
 
 %hook CommonMessageCellView
 - (void)handleTapReferMessage {
-    @try { ReuseQuoteTapWillJump(self); } @catch (__unused NSException *e) {}
-    %orig;
+    if (!ReuseQuoteLocateEnabled()) { %orig; return; }
+    @try {
+        ReuseQuoteTapWillJump(self);
+        // 从引用消息内容里抠被引用消息的 svr id，在已加载节点里找它滚过去
+        CMessageWrap *wrap = ReuseWrapFromObject(self);
+        NSString *content = nil;
+        @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+        long long svrId = 0;
+        if ([content isKindOfClass:[NSString class]]) {
+            for (NSString *tag in @[@"<svrid>", @"<svrId>", @"<refermsg>"]) {
+                NSRange r = [content rangeOfString:tag];
+                if (r.location != NSNotFound) {
+                    NSString *rest = [content substringFromIndex:r.location + r.length];
+                    if ([tag isEqualToString:@"<refermsg>"]) {
+                        NSRange r2 = [rest rangeOfString:@"<svrid>"];
+                        if (r2.location == NSNotFound) continue;
+                        rest = [rest substringFromIndex:r2.location + r2.length];
+                    }
+                    svrId = [rest longLongValue];
+                    if (svrId) break;
+                }
+            }
+        }
+        UIViewController *chatVC = nil;
+        UITableView *tv = nil;
+        for (UIView *v = self; v; v = v.superview) {
+            if ([v isKindOfClass:[UITableView class]]) tv = (UITableView *)v;
+        }
+        for (UIResponder *r = self; r; r = r.nextResponder) {
+            if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { chatVC = (UIViewController *)r; break; }
+        }
+        BOOL jumped = NO;
+        if (svrId && chatVC && tv) {
+            NSArray *nodes = nil;
+            @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
+            if ([nodes isKindOfClass:[NSArray class]]) {
+                for (NSUInteger i = 0; i < nodes.count; i++) {
+                    CMessageWrap *w = ReuseWrapFromObject(nodes[i]);
+                    long long sid = 0;
+                    @try { sid = [[w valueForKey:@"m_n64MesSvrID"] longLongValue]; } @catch (__unused NSException *e) {}
+                    if (sid == svrId) {
+                        [tv scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)i inSection:0]
+                                  atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
+                        jumped = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!jumped) ReuseShowToast(@"原消息还没加载，往上翻一翻再点");
+    } @catch (__unused NSException *e) { %orig; }
 }
 %end
 
@@ -6487,19 +6630,15 @@ static void ReuseShowToast(NSString *text) {
 %hook CMessageMgr
 - (void)AsyncOnAddMsg:(id)session MsgWrap:(id)wrap {
     %orig;
-    if (!ReuseGroupLeaveTipEnabled()) return;
-    @try {
-        NSString *content = nil;
-        @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
-        if ([content isKindOfClass:[NSString class]] && [content containsString:@"退出了群聊"]) {
-            NSString *name = content;
-            NSRange r = [content rangeOfString:@"退出了群聊"];
-            if (r.location != NSNotFound && r.location > 0) name = [content substringToIndex:r.location];
-            name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (name.length > 30) name = @"有人";
-            ReuseShowToast([NSString stringWithFormat:@"%@退出了群聊", name.length ? name : @"有人"]);
-        }
-    } @catch (__unused NSException *e) {}
+    ReuseCheckGroupLeave(wrap);
+}
+- (void)AddMsg:(id)session MsgWrap:(id)wrap {
+    %orig;
+    ReuseCheckGroupLeave(wrap);
+}
+- (void)AsyncOnAddMsgForSession:(id)session MsgWrap:(id)wrap {
+    %orig;
+    ReuseCheckGroupLeave(wrap);
 }
 %end
 
