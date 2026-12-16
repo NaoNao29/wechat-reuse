@@ -476,6 +476,7 @@ static void ReuseApplyCellExtras(UIView *cellView);
 static void ReuseQuoteTapWillJump(UIView *cellView);
 static void ReuseQuoteLocate(UIView *cellView);
 static void ReuseInstallChatSearchButton(UIViewController *vc);
+static void ReuseRoomEnterRefresh(UIViewController *chatVC);
 static void ReuseHideNavSubtitle(UIViewController *vc);
 static void ReuseAntiRecallRefreshVisibleLabels(void);
 static CGFloat ReuseAntiRecallLabelFontSize(void);
@@ -4250,6 +4251,7 @@ static char kReusePlusSwipeKey;
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
+    @try { ReuseRoomEnterRefresh(self); } @catch (__unused NSException *e) {}
     __weak typeof(self) weakChat = self;
     for (NSNumber *d in @[@0.1, @0.4, @1.0]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -6429,6 +6431,52 @@ static __weak UIViewController *gReuseSearchVC = nil;
 static BOOL gReuseSearchIntercept = NO;
 static __weak UIViewController *gReuseSearchInfoVC = nil;
 static __weak UIViewController *gReuseSearchChatVC = nil;
+// 在页面里的列表中找到某行（任一 label 文字包含给定文字之一），模拟点击。
+static BOOL ReuseTapInfoRowWithText(UIViewController *page, NSArray *texts) {
+    UITableView *tv = nil;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:page.view];
+    while (stack.count && !tv) {
+        UIView *v = stack.firstObject; [stack removeObjectAtIndex:0];
+        if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    if (!tv) { ReuseDiagLog(@"search: info has no tableView"); return NO; }
+    [tv reloadData];
+    [tv layoutIfNeeded];
+    NSInteger secs = tv.numberOfSections, total = 0;
+    for (NSInteger sct = 0; sct < secs; sct++) {
+        NSInteger rows = [tv numberOfRowsInSection:sct];
+        for (NSInteger r = 0; r < rows; r++, total++) {
+            NSIndexPath *ip = [NSIndexPath indexPathForRow:r inSection:sct];
+            UITableViewCell *c = [tv cellForRowAtIndexPath:ip];
+            if (!c) {
+                [tv scrollToRowAtIndexPath:ip atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+                [tv layoutIfNeeded];
+                c = [tv cellForRowAtIndexPath:ip];
+            }
+            if (!c) continue;
+            NSMutableArray *ls = [NSMutableArray arrayWithObject:c];
+            BOOL hit = NO;
+            while (ls.count && !hit) {
+                UIView *v = ls.lastObject; [ls removeLastObject];
+                [ls addObjectsFromArray:v.subviews];
+                if (![v isKindOfClass:[UILabel class]]) continue;
+                NSString *t = [(UILabel *)v text];
+                for (NSString *want in texts) if (t.length && [t containsString:want]) { hit = YES; break; }
+            }
+            if (!hit) continue;
+            ReuseDiagLog([NSString stringWithFormat:@"search: tap info row s=%ld r=%ld", (long)sct, (long)r]);
+            if ([tv.delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+                [tv.delegate tableView:tv didSelectRowAtIndexPath:ip];
+                return YES;
+            }
+            ReuseDiagLog(@"search: delegate lacks didSelectRow");
+            return NO;
+        }
+    }
+    ReuseDiagLog([NSString stringWithFormat:@"search: row not found secs=%ld rows=%ld", (long)secs, (long)total]);
+    return NO;
+}
 // 把后台那个透明群详情页从导航栈里摘掉
 static void ReuseSearchDropInfoVC(void) {
     UIViewController *info = gReuseSearchInfoVC;
@@ -6521,34 +6569,119 @@ static BOOL ReuseSendTextVia(UIViewController *chatVC, NSString *chat, NSString 
     }
     return NO;
 }
-static BOOL ReuseForwardWrap(CMessageWrap *wrap, NSString *chat) {
+// 诊断：扫一遍名字里带 Forward 的类和它们的 forward 方法（每次启动只扫一次）
+static void ReuseScanForwardAPIs(void) {
+    static BOOL done = NO;
+    if (done) return; done = YES;
+    unsigned int n = 0;
+    Class *all = objc_copyClassList(&n);
+    NSMutableArray *out = [NSMutableArray array];
+    for (unsigned int i = 0; i < n && out.count < 40; i++) {
+        const char *cn = class_getName(all[i]);
+        if (!cn || !strstr(cn, "orward")) continue;
+        if (strncmp(cn, "NS", 2) == 0 || strncmp(cn, "UI", 2) == 0 || strncmp(cn, "_", 1) == 0) continue;
+        NSMutableArray *ms = [NSMutableArray array];
+        for (int meta = 0; meta < 2; meta++) {
+            Class c = meta ? object_getClass((id)all[i]) : all[i];
+            unsigned int mc = 0; Method *ml = class_copyMethodList(c, &mc);
+            for (unsigned int j = 0; j < mc && ms.count < 10; j++) {
+                NSString *mn = NSStringFromSelector(method_getName(ml[j]));
+                if ([mn rangeOfString:@"orward" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                    [mn rangeOfString:@"send" options:NSCaseInsensitiveSearch].location != NSNotFound)
+                    [ms addObject:[NSString stringWithFormat:@"%@%@", meta ? @"+" : @"-", mn]];
+            }
+            free(ml);
+        }
+        if (ms.count) [out addObject:[NSString stringWithFormat:@"%s{%@}", cn, [ms componentsJoinedByString:@" "]]];
+    }
+    free(all);
+    ReuseDiagLog([NSString stringWithFormat:@"fwd scan: %@", [out componentsJoinedByString:@" | "]]);
+}
+// 去掉群消息正文前面的「wxid_xxx:\n」
+static NSString *ReuseStripSenderPrefix(NSString *c) {
+    if (![c isKindOfClass:[NSString class]]) return c;
+    NSRange r = [c rangeOfString:@":\n"];
+    if (r.location != NSNotFound && r.location > 0 && r.location < 64) {
+        NSString *head = [c substringToIndex:r.location];
+        if ([head rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location == NSNotFound &&
+            [head rangeOfString:@"<"].location == NSNotFound)
+            return [c substringFromIndex:r.location + 2];
+    }
+    return c;
+}
+// 方案 A：完整复制原消息（类型、原始 XML、附件路径等字段都不变），换成当前对话后交给 CMessageMgr 发
+static BOOL ReuseCloneAndSend(CMessageWrap *wrap, NSString *chat) {
     id mgr = ReuseMsgMgr();
-    if (!mgr || !chat.length) return NO;
-    id contact = nil;
+    NSString *me = ReuseSelfUserName();
+    if (!mgr || !me.length || !chat.length || ![mgr respondsToSelector:@selector(AddMsg:MsgWrap:)]) {
+        ReuseDiagLog(@"repeat clone: mgr/me/chat missing"); return NO;
+    }
+    id nw = nil;
     @try {
-        id center = [[%c(MMContext) currentContext] serviceCenter];
-        id cm = [center getService:%c(CContactMgr)];
-        if ([cm respondsToSelector:@selector(getContactByName:)]) contact = [cm getContactByName:chat];
-    } @catch (__unused NSException *e) {}
-    // 微信内部转发接口，按常见名字依次试；都没有就把相关方法名写进诊断
-    NSArray *tries = @[@"ForwardMessage:ToContact:", @"forwardMessage:toContact:", @"ForwardMessage:ToUsr:", @"forwardMsg:toUser:"];
-    for (NSString *n in tries) {
-        SEL sel = NSSelectorFromString(n);
-        if (![mgr respondsToSelector:sel]) continue;
-        id target = [n containsString:@"Contact"] ? contact : chat;
-        if (!target) continue;
-        @try { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, sel, wrap, target);
-               ReuseDiagLog([NSString stringWithFormat:@"repeat forward via %@", n]); return YES; }
-        @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat %@ EXC %@", n, e.reason]); }
+        if ([wrap respondsToSelector:@selector(copyWithZone:)]) nw = [wrap copy];
+    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat copy EXC %@", e.reason]); nw = nil; }
+    if (!nw) {
+        // 不支持 copy：同类型新建一条，把 m_ 开头的字段逐个抄过去
+        unsigned int type = 0;
+        @try { type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {}
+        SEL initT = NSSelectorFromString(@"initWithMsgType:");
+        if (![[wrap class] instancesRespondToSelector:initT]) { ReuseDiagLog(@"repeat clone: no initWithMsgType:"); return NO; }
+        nw = ((id (*)(id, SEL, int))objc_msgSend)([[wrap class] alloc], initT, (int)type);
+        NSSet *skip = [NSSet setWithArray:@[@"m_uiMesLocalID", @"m_n64MesSvrID", @"m_nsFromUsr", @"m_nsToUsr", @"m_uiCreateTime", @"m_uiStatus", @"m_nsRealChatUsr", @"m_uiMessageType"]];
+        for (Class c = [wrap class]; c && c != [NSObject class]; c = class_getSuperclass(c)) {
+            unsigned int ic = 0; Ivar *iv = class_copyIvarList(c, &ic);
+            for (unsigned int i = 0; i < ic; i++) {
+                const char *nm = ivar_getName(iv[i]);
+                if (!nm) continue;
+                NSString *key = [NSString stringWithUTF8String:nm];
+                if ([key hasPrefix:@"_"]) key = [key substringFromIndex:1];
+                if (![key hasPrefix:@"m_"] || [skip containsObject:key]) continue;
+                @try { id val = [wrap valueForKey:key]; if (val) [nw setValue:val forKey:key]; } @catch (__unused NSException *e) {}
+            }
+            free(iv);
+        }
     }
-    unsigned int mc = 0; Method *ms = class_copyMethodList([mgr class], &mc);
-    NSMutableArray *names = [NSMutableArray array];
-    for (unsigned int i = 0; i < mc; i++) {
-        NSString *n = NSStringFromSelector(method_getName(ms[i]));
-        if ([n rangeOfString:@"orward" options:NSCaseInsensitiveSearch].location != NSNotFound) [names addObject:n];
+    @try {
+        NSString *content = [wrap valueForKey:@"m_nsContent"];
+        @try { [nw setValue:@0 forKey:@"m_uiMesLocalID"]; } @catch (__unused NSException *e) {}
+        @try { [nw setValue:@0 forKey:@"m_n64MesSvrID"]; } @catch (__unused NSException *e) {}
+        @try { [nw setValue:nil forKey:@"m_nsRealChatUsr"]; } @catch (__unused NSException *e) {}
+        [nw setValue:me forKey:@"m_nsFromUsr"];
+        [nw setValue:chat forKey:@"m_nsToUsr"];
+        if ([content isKindOfClass:[NSString class]]) [nw setValue:ReuseStripSenderPrefix(content) forKey:@"m_nsContent"];
+        [nw setValue:@((unsigned int)[[NSDate date] timeIntervalSince1970]) forKey:@"m_uiCreateTime"];
+        @try { [nw setValue:@1 forKey:@"m_uiStatus"]; } @catch (__unused NSException *e) {}
+        [(CMessageMgr *)mgr AddMsg:chat MsgWrap:nw];
+        ReuseDiagLog(@"repeat via clone AddMsg");
+        return YES;
+    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat clone EXC %@", e.reason]); }
+    return NO;
+}
+// 引用消息的退路：用微信自己的「引用发送」，正文 + 引用原消息
+static BOOL ReuseResendQuote(UIViewController *chatVC, CMessageWrap *wrap) {
+    if (!chatVC || ![chatVC respondsToSelector:@selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:)]) return NO;
+    NSString *content = nil;
+    @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+    if (![content isKindOfClass:[NSString class]]) return NO;
+    NSString *refer = ReuseXMLFirstTag(content, @"refermsg");
+    long long sid = [ReuseXMLFirstTag(refer ?: @"", @"svrid") longLongValue];
+    NSString *text = ReuseTextFromWrap(wrap);
+    if (!text.length) return NO;
+    id referWrap = nil;
+    NSArray *nodes = nil;
+    @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
+    for (id node in ([nodes isKindOfClass:[NSArray class]] ? nodes : @[])) {
+        CMessageWrap *w = ReuseWrapFromObject(node);
+        long long s2 = 0;
+        @try { s2 = [[w valueForKey:@"m_n64MesSvrID"] longLongValue]; } @catch (__unused NSException *e) {}
+        if (sid && s2 == sid) { referWrap = w; break; }
     }
-    free(ms);
-    ReuseDiagLog([NSString stringWithFormat:@"repeat: no forward api; mgr forward methods=%@", [names componentsJoinedByString:@","]]);
+    if (!referWrap) { ReuseDiagLog(@"repeat quote: refer msg not loaded"); return NO; }
+    @try {
+        [(BaseMsgContentViewController *)chatVC AsyncSendMessage:text replyingMsg:referWrap referPartialInfo:nil isPasted:NO];
+        ReuseDiagLog(@"repeat quote via AsyncSendMessage replyingMsg");
+        return YES;
+    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat quote EXC %@", e.reason]); }
     return NO;
 }
 static void ReuseRepeatSend(UIViewController *chatVC, CMessageWrap *wrap) {
@@ -6556,18 +6689,18 @@ static void ReuseRepeatSend(UIViewController *chatVC, CMessageWrap *wrap) {
     @try { type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {}
     NSString *chat = ReuseSortChatNameOfWrap(wrap);
     if (!chat.length && chatVC) chat = ReuseSortChatNameForVC(chatVC);
-    ReuseDiagLog([NSString stringWithFormat:@"repeat type=%u chat=%@", type, chat.length ? @"ok" : @"nil"]);
+    NSString *content = nil;
+    @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+    BOOL isQuote = [content isKindOfClass:[NSString class]] && [content containsString:@"<refermsg>"];
+    ReuseDiagLog([NSString stringWithFormat:@"repeat type=%u quote=%d chat=%@", type, isQuote, chat.length ? @"ok" : @"nil"]);
     BOOL ok = NO;
     if (type == 1) {
         NSString *t = ReuseTextFromWrap(wrap);
         if (t.length) ok = ReuseSendTextVia(chatVC, chat, t);
     } else {
-        ok = ReuseForwardWrap(wrap, chat);
-        // 引用消息转发不了时，至少把回复正文发出去
-        if (!ok && type == 49) {
-            NSString *t = ReuseTextFromWrap(wrap);
-            if (t.length && ![t hasPrefix:@"<"]) ok = ReuseSendTextVia(chatVC, chat, t);
-        }
+        ReuseScanForwardAPIs();
+        ok = ReuseCloneAndSend(wrap, chat);
+        if (!ok && isQuote) ok = ReuseResendQuote(chatVC, wrap);
     }
     if (!ok) ReuseShowToast(@"复读没发出去，回传「功能诊断」给我");
 }
@@ -6663,8 +6796,8 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
         CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
-        // 更灵敏：水平分量占主即可起手（之前要 1.5 倍，偏钝）。
-        BOOL ok = fabs(v.x) > fabs(v.y) * 1.2;
+        // 0.0-6 r3：1.2 倍太敏感，上下滑也常被当成横滑。改成水平速度是竖直的 2 倍以上才起手。
+        BOOL ok = fabs(v.x) > fabs(v.y) * 2.0 && fabs(v.x) > 80;
         return ok;
     }
     return YES;
@@ -6719,19 +6852,11 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         gReuseSearchChatVC = vc;
         gReuseSearchIntercept = YES;
         [nav pushViewController:info animated:NO];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            BOOL called = NO;
-            for (NSString *selName in @[@"onSearchButton:", @"onSearchChatContent", @"onSearchMsg", @"onClickSearchMsg"]) {
-                SEL sel = NSSelectorFromString(selName);
-                if (![info respondsToSelector:sel]) continue;
-                ReuseDiagLog([NSString stringWithFormat:@"search call info %@", selName]);
-                if ([selName hasSuffix:@":"]) ((void (*)(id, SEL, id))objc_msgSend)(info, sel, nil);
-                else ((void (*)(id, SEL))objc_msgSend)(info, sel);
-                called = YES;
-                break;
-            }
-            // 1 秒内没出现搜索页：撤掉群详情页，退回普通搜索
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // 0.0-6 r3：群详情的 onSearchButton: 是「搜群成员」。改成在群详情列表里找到
+        // 文字为「查找聊天内容」的那一行，模拟点它（调列表 delegate 的 didSelectRow）。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            BOOL called = ReuseTapInfoRowWithText(info, @[@"查找聊天内容", @"查找聊天记录", @"Search Chat History"]);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (!gReuseSearchIntercept) return;
                 gReuseSearchIntercept = NO;
                 ReuseDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
@@ -6760,7 +6885,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         objc_setAssociatedObject(g, &kTargetsKey, targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (g.state == UIGestureRecognizerStateChanged) {
-        if (fabs(t.x) < fabs(t.y) * 1.2) return;   // 竖向为主，交给列表滚动
+        if (fabs(t.x) < fabs(t.y) * 1.5) return;   // 竖向为主，交给列表滚动
         // 整条消息跟手平移（长消息被微信切成几段时，几段一起动）；过触发线后加阻尼。
         CGFloat x = t.x;
         CGFloat over = fabs(x) - TRIG;
@@ -6775,7 +6900,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
     if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
         objc_setAssociatedObject(g, &kReuseSwipeInstalledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(g, &kTargetsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        BOOL fire = (g.state == UIGestureRecognizerStateEnded) && fabs(t.x) >= TRIG && fabs(t.x) >= fabs(t.y) * 1.2;
+        BOOL fire = (g.state == UIGestureRecognizerStateEnded) && fabs(t.x) >= TRIG && fabs(t.x) >= fabs(t.y) * 1.5;
         BOOL left = t.x < 0;
         NSArray *moved = targets;
         // 先弹回原位，弹完再执行动作（引用要弹键盘，放在动画后面才不会被收掉）
@@ -6783,12 +6908,8 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
                             options:UIViewAnimationOptionAllowUserInteraction
                          animations:^{ for (UIView *v in moved) v.transform = CGAffineTransformIdentity; }
                          completion:nil];
-        if (fire) {
-            __weak UIView *wcell = cell;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (wcell) ReusePerformSwipeAction(left, wcell);
-            });
-        }
+        // 松手立即执行（键盘和回弹同时出来，不再等动画）
+        if (fire) ReusePerformSwipeAction(left, cell);
         return;
     }
 }
@@ -6838,7 +6959,8 @@ static void ReuseApplyCellExtras(UIView *cellView) {
     if (!objc_getAssociatedObject(cellView, &kReuseSwipeInstalledKey)) {
         objc_setAssociatedObject(cellView, &kReuseSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:[ReuseFeatureHelper shared] action:@selector(onPan:)];
-        pan.cancelsTouchesInView = NO;
+        // 横滑一旦被认定，就取消这次触摸，不会再「点进」图片/视频/文件
+        pan.cancelsTouchesInView = YES;
         pan.delegate = [ReuseFeatureHelper shared];
         [cellView addGestureRecognizer:pan];
     }
@@ -7024,7 +7146,12 @@ static void ReuseInsertRoomTip(NSString *room, NSString *text) {
     }
     ReuseShowToast(text);
 }
-static void ReuseRoomMemberDiff(NSString *room, id roomContact) {
+// 0.0-6 r3 防谎报：
+//  - 一个人要在相隔 ≥60 秒的两次名单里都不在，才算退群（第一次只记「疑似」）；
+//  - 名单人数比基准少一成以上：多半没加载全，不比也不更新基准；
+//  - 一次确认超过 3 人：只写诊断不提示。
+static NSString * const kReuseRoomPendingKey = @"WeChatReuseRoomPending";
+static void ReuseRoomMemberDiff(NSString *room, id roomContact, NSString *why) {
     if (!ReuseGroupLeaveTipEnabled() || ![room hasSuffix:@"@chatroom"]) return;
     if (!roomContact) {
         @try {
@@ -7034,30 +7161,105 @@ static void ReuseRoomMemberDiff(NSString *room, id roomContact) {
         } @catch (__unused NSException *e) {}
     }
     NSArray *now = ReuseRoomMemberIDs(roomContact);
-    if (now.count < 2) return;   // 拿不到或明显不全，不比
+    if (now.count < 2) return;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSMutableDictionary *all = [[ud dictionaryForKey:kReuseRoomMembersKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *pendAll = [[ud dictionaryForKey:kReuseRoomPendingKey] mutableCopy] ?: [NSMutableDictionary dictionary];
     NSArray *before = all[room];
-    all[room] = now;
-    [ud setObject:all forKey:kReuseRoomMembersKey];
     if (![before isKindOfClass:[NSArray class]] || !before.count) {
-        ReuseDiagLog([NSString stringWithFormat:@"leave: first snapshot %@ n=%lu", room, (unsigned long)now.count]);
+        all[room] = now; [ud setObject:all forKey:kReuseRoomMembersKey];
+        ReuseDiagLog([NSString stringWithFormat:@"leave[%@]: first snapshot %@ n=%lu", why, room, (unsigned long)now.count]);
         return;
     }
+    if ((double)now.count < (double)before.count * 0.9) {
+        ReuseDiagLog([NSString stringWithFormat:@"leave[%@]: %@ list looks partial before=%lu now=%lu, skip", why, room, (unsigned long)before.count, (unsigned long)now.count]);
+        return;
+    }
+    NSSet *nowSet = [NSSet setWithArray:now];
     NSMutableSet *gone = [NSMutableSet setWithArray:before];
-    [gone minusSet:[NSSet setWithArray:now]];
+    [gone minusSet:nowSet];
     NSString *me = ReuseSelfUserName();
     if (me) [gone removeObject:me];
-    ReuseDiagLog([NSString stringWithFormat:@"leave: diff %@ before=%lu now=%lu gone=%lu", room, (unsigned long)before.count, (unsigned long)now.count, (unsigned long)gone.count]);
-    if (!gone.count || gone.count > 20) return;   // 一次少一大片多半是数据没加载全
+    NSMutableDictionary *pend = [pendAll[room] isKindOfClass:[NSDictionary class]] ? [pendAll[room] mutableCopy] : [NSMutableDictionary dictionary];
+    // 又出现的人撤销疑似
+    for (NSString *u in [pend allKeys]) if ([nowSet containsObject:u]) [pend removeObjectForKey:u];
+    NSTimeInterval t = [[NSDate date] timeIntervalSince1970];
+    NSMutableArray *confirmed = [NSMutableArray array];
     for (NSString *u in gone) {
+        NSNumber *first = pend[u];
+        if (!first) pend[u] = @(t);
+        else if (t - first.doubleValue >= 60) [confirmed addObject:u];
+    }
+    for (NSString *u in confirmed) [pend removeObjectForKey:u];
+    // 新基准 = 现在的名单 + 还在疑似中的人（下次还要拿他们来比）
+    NSMutableArray *base = [now mutableCopy];
+    for (NSString *u in pend) if (![nowSet containsObject:u]) [base addObject:u];
+    all[room] = base; pendAll[room] = pend;
+    [ud setObject:all forKey:kReuseRoomMembersKey];
+    [ud setObject:pendAll forKey:kReuseRoomPendingKey];
+    ReuseDiagLog([NSString stringWithFormat:@"leave[%@]: %@ before=%lu now=%lu gone=%@ pending=%lu confirmed=%@", why, room,
+                  (unsigned long)before.count, (unsigned long)now.count, [[gone allObjects] componentsJoinedByString:@","],
+                  (unsigned long)pend.count, [confirmed componentsJoinedByString:@","]]);
+    if (!confirmed.count) return;
+    if (confirmed.count > 3) { ReuseDiagLog(@"leave: >3 confirmed at once, no tip"); return; }
+    for (NSString *u in confirmed) {
         NSString *name = ReuseDisplayNameForUser(u) ?: @"有人";
         NSString *tip = [NSString stringWithFormat:@"\"%@\"退出了群聊", name];
         dispatch_async(dispatch_get_main_queue(), ^{ ReuseInsertRoomTip(room, tip); });
     }
 }
+// 让微信从服务器刷新一次群成员（等同打开群详情）。接口名没头文件，按常见名字试，并把相关方法写进诊断。
+static void ReuseRoomRefreshMembers(NSString *room) {
+    static BOOL scanned = NO;
+    NSArray *clsNames = @[@"CGroupMgr", @"ChatRoomMgr", @"MMChatRoomMgr", @"CChatRoomMgr", @"GroupMemberMgr"];
+    NSArray *sels = @[@"GetChatRoomMemberDetail:", @"getChatRoomMemberDetail:", @"UpdateChatRoomMember:", @"updateChatRoomMember:",
+                      @"GetChatRoomMember:", @"getChatRoomMember:", @"QueryChatRoomMember:", @"syncChatRoomMember:"];
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *cn in clsNames) {
+        Class c = NSClassFromString(cn);
+        if (!c) continue;
+        id svc = nil;
+        @try { svc = [[[%c(MMContext) currentContext] serviceCenter] getService:c]; } @catch (__unused NSException *e) {}
+        if (!scanned) {
+            unsigned int mc = 0; Method *ml = class_copyMethodList(c, &mc);
+            NSMutableArray *ms = [NSMutableArray array];
+            for (unsigned int j = 0; j < mc && ms.count < 25; j++) {
+                NSString *mn = NSStringFromSelector(method_getName(ml[j]));
+                if ([mn rangeOfString:@"Member" options:NSCaseInsensitiveSearch].location != NSNotFound) [ms addObject:mn];
+            }
+            free(ml);
+            [found addObject:[NSString stringWithFormat:@"%@(svc=%d){%@}", cn, svc != nil, [ms componentsJoinedByString:@","]]];
+        }
+        if (!svc) continue;
+        for (NSString *sn in sels) {
+            SEL sel = NSSelectorFromString(sn);
+            if (![svc respondsToSelector:sel]) continue;
+            @try { ((void (*)(id, SEL, id))objc_msgSend)(svc, sel, room);
+                   ReuseDiagLog([NSString stringWithFormat:@"leave: refresh via %@ %@", cn, sn]); }
+            @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"leave refresh EXC %@", e.reason]); }
+            break;
+        }
+    }
+    if (!scanned) { scanned = YES; ReuseDiagLog([NSString stringWithFormat:@"leave scan: %@", [found componentsJoinedByString:@" | "]]); }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ReuseRoomMemberDiff(room, nil, @"enter");
+    });
+}
+// 进群聊天时刷新名单；同一个群 2 分钟内只刷一次
+static void ReuseRoomEnterRefresh(UIViewController *chatVC) {
+    if (!ReuseGroupLeaveTipEnabled()) return;
+    NSString *room = ReuseSortChatNameForVC(chatVC);
+    if (![room hasSuffix:@"@chatroom"]) return;
+    static NSMutableDictionary *last = nil;
+    if (!last) last = [NSMutableDictionary dictionary];
+    NSTimeInterval nowT = [NSDate timeIntervalSinceReferenceDate];
+    NSNumber *t = last[room];
+    if (t && nowT - t.doubleValue < 120) return;
+    last[room] = @(nowT);
+    ReuseRoomRefreshMembers(room);
+}
 // 每个群最多 20 秒比一次，避免消息刷屏时反复读名单
-static void ReuseRoomMemberDiffThrottled(NSString *room) {
+static void ReuseRoomMemberDiffThrottled(NSString *room, NSString *why) {
     if (![room hasSuffix:@"@chatroom"]) return;
     static NSMutableDictionary *last = nil;
     if (!last) last = [NSMutableDictionary dictionary];
@@ -7067,57 +7269,13 @@ static void ReuseRoomMemberDiffThrottled(NSString *room) {
         if (t && nowT - t.doubleValue < 20) return;
         last[room] = @(nowT);
     }
-    dispatch_async(dispatch_get_main_queue(), ^{ ReuseRoomMemberDiff(room, nil); });
+    dispatch_async(dispatch_get_main_queue(), ^{ ReuseRoomMemberDiff(room, nil, why); });
 }
 
 static void ReuseCheckGroupLeave(id wrap) {
+    // 0.0-6 r3：不再看系统消息文字（邀请/撤销/改名这类模板也会被当成退群，造成谎报），只靠名单对比。
     if (!ReuseGroupLeaveTipEnabled()) return;
-    @try { ReuseRoomMemberDiffThrottled(ReuseSortChatNameOfWrap(wrap)); } @catch (__unused NSException *e) {}
-    static NSTimeInterval lastAt = 0;
-    static NSString *lastText = nil;
-    @try {
-        NSString *content = nil;
-        @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
-        if (![content isKindOfClass:[NSString class]]) return;
-        if ([content containsString:@"sysmsg"] || [content containsString:@"退出"])
-            ReuseDiagLog([NSString stringWithFormat:@"leave-check content=%@", content.length > 600 ? [content substringToIndex:600] : content]);
-        NSString *tip = nil;
-        if ([content containsString:@"delchatroommember"] || [content containsString:@"quitChatRoom"] ||
-            [content containsString:@"QuitChatRoom"]) {
-            tip = @"有人退出了群聊";
-        }
-        if ([content containsString:@"退出了群聊"] && [content containsString:@"sysmsgtemplate"]) {
-            NSString *name = @"有人";
-            NSRange nr = [content rangeOfString:@"<nickname><![CDATA["];
-            if (nr.location != NSNotFound) {
-                NSString *rest = [content substringFromIndex:nr.location + nr.length];
-                NSRange end = [rest rangeOfString:@"]]>"];
-                if (end.location != NSNotFound && end.location > 0 && end.location < 40)
-                    name = [rest substringToIndex:end.location];
-            }
-            tip = [NSString stringWithFormat:@"%@退出了群聊", name];
-        } else if ([content containsString:@"退出了群聊"]) {
-            NSRange r = [content rangeOfString:@"退出了群聊"];
-            NSString *name = r.location > 0 ? [content substringToIndex:r.location] : @"有人";
-            name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            // XML 里的内容取最后一段纯文字
-            NSRange gt = [name rangeOfString:@">" options:NSBackwardsSearch];
-            if (gt.location != NSNotFound) name = [name substringFromIndex:gt.location + 1];
-            if (name.length > 30 || !name.length) name = @"有人";
-            tip = [NSString stringWithFormat:@"%@退出了群聊", name];
-        } else if ([content containsString:@"你已退出该群聊"] || [content containsString:@"你已退出群聊"]) {
-            tip = @"你已退出该群聊";
-        } else if ([content containsString:@"移出了群聊"] || [content containsString:@"移出群聊"] || [content containsString:@"踢出"]) {
-            tip = @"有人被移出了群聊";
-        } else if ([content containsString:@"removed"] && [content containsString:@"group chat"]) {
-            tip = @"有人被移出了群聊";
-        }
-        if (!tip) return;
-        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-        if ([tip isEqualToString:lastText] && now - lastAt < 5) return;
-        lastText = tip; lastAt = now;
-        ReuseShowToast(tip);
-    } @catch (__unused NSException *e) {}
+    @try { ReuseRoomMemberDiffThrottled(ReuseSortChatNameOfWrap(wrap), @"msg"); } @catch (__unused NSException *e) {}
 }
 static void ReuseShowToast(NSString *text) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -7162,44 +7320,87 @@ static long long ReuseQuoteReferSvrId(UIView *cellView) {
     sid = [sid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     return sid.longLongValue;
 }
-// 在已加载的消息节点里找 svrid，找到就滚过去并闪一下
+// 在已加载的消息里找 svrid，找到就滚过去并闪一下。
+// 0.0-6 r3：节点下标 ≠ 行号（时间条等也占行），之前三次都跳到第 0 行。
+// 改成：按下标比例估一个行号滚过去，再读屏幕上可见行的消息核对 svrid；
+// 没对上就按创建时间判断往上还是往下，一屏一屏挪，最多 40 次。
+static long long ReuseWrapSvrId(id w) {
+    long long sid = 0;
+    @try { sid = [[w valueForKey:@"m_n64MesSvrID"] longLongValue]; } @catch (__unused NSException *e) {}
+    return sid;
+}
+static unsigned int ReuseWrapTime(id w) {
+    unsigned int t = 0;
+    @try { t = [[w valueForKey:@"m_uiCreateTime"] unsignedIntValue]; } @catch (__unused NSException *e) {}
+    return t;
+}
+static void ReuseQuoteFlash(UITableView *tv, NSIndexPath *ip) {
+    [tv scrollToRowAtIndexPath:ip atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UITableViewCell *c = [tv cellForRowAtIndexPath:ip];
+        if (!c) return;
+        UIView *flash = [[UIView alloc] initWithFrame:c.bounds];
+        flash.backgroundColor = [[UIColor systemYellowColor] colorWithAlphaComponent:0.25];
+        flash.userInteractionEnabled = NO;
+        [c addSubview:flash];
+        [UIView animateWithDuration:0.9 delay:0.3 options:0 animations:^{ flash.alpha = 0; }
+                         completion:^(__unused BOOL f) { [flash removeFromSuperview]; }];
+    });
+}
 static BOOL ReuseQuoteTryScroll(UIViewController *chatVC, UITableView *tv, long long svrId) {
     NSArray *nodes = nil;
     @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
     if (![nodes isKindOfClass:[NSArray class]]) return NO;
+    NSInteger idx = -1; unsigned int targetTime = 0;
     for (NSUInteger i = 0; i < nodes.count; i++) {
         CMessageWrap *w = ReuseWrapFromObject(nodes[i]);
-        long long sid = 0;
-        @try { sid = [[w valueForKey:@"m_n64MesSvrID"] longLongValue]; } @catch (__unused NSException *e) {}
-        if (sid != svrId) continue;
-        NSInteger sections = tv.numberOfSections;
-        NSIndexPath *ip = nil;
-        // 节点下标和行号一一对应时走第 0 组；多组时按顺序累加找。
-        if (sections <= 1) {
-            if ((NSInteger)i < [tv numberOfRowsInSection:0]) ip = [NSIndexPath indexPathForRow:(NSInteger)i inSection:0];
-        } else {
-            NSInteger left = (NSInteger)i;
-            for (NSInteger sct = 0; sct < sections; sct++) {
-                NSInteger rows = [tv numberOfRowsInSection:sct];
-                if (left < rows) { ip = [NSIndexPath indexPathForRow:left inSection:sct]; break; }
-                left -= rows;
-            }
-        }
-        if (!ip) return NO;
-        [tv scrollToRowAtIndexPath:ip atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UITableViewCell *c = [tv cellForRowAtIndexPath:ip];
-            if (!c) return;
-            UIView *flash = [[UIView alloc] initWithFrame:c.bounds];
-            flash.backgroundColor = [[UIColor systemYellowColor] colorWithAlphaComponent:0.25];
-            flash.userInteractionEnabled = NO;
-            [c addSubview:flash];
-            [UIView animateWithDuration:0.9 delay:0.3 options:0 animations:^{ flash.alpha = 0; }
-                             completion:^(__unused BOOL f) { [flash removeFromSuperview]; }];
-        });
-        ReuseDiagLog([NSString stringWithFormat:@"quote jump row=%ld", (long)ip.row]);
-        return YES;
+        if (ReuseWrapSvrId(w) == svrId) { idx = (NSInteger)i; targetTime = ReuseWrapTime(w); break; }
     }
+    if (idx < 0) return NO;   // 还没加载
+    NSInteger sections = tv.numberOfSections, total = 0;
+    for (NSInteger sct = 0; sct < sections; sct++) total += [tv numberOfRowsInSection:sct];
+    ReuseDiagLog([NSString stringWithFormat:@"quote idx=%ld nodes=%lu rows=%ld secs=%ld", (long)idx, (unsigned long)nodes.count, (long)total, (long)sections]);
+    if (total <= 0) return NO;
+    NSIndexPath *(^ipForFlat)(NSInteger) = ^NSIndexPath *(NSInteger flat) {
+        if (flat < 0) flat = 0;
+        if (flat >= total) flat = total - 1;
+        for (NSInteger sct = 0; sct < sections; sct++) {
+            NSInteger rows = [tv numberOfRowsInSection:sct];
+            if (flat < rows) return [NSIndexPath indexPathForRow:flat inSection:sct];
+            flat -= rows;
+        }
+        return nil;
+    };
+    CGPoint saved = tv.contentOffset;
+    NSInteger flat = nodes.count ? (NSInteger)((double)idx * (double)total / (double)nodes.count) : idx;
+    for (int step = 0; step < 40; step++) {
+        NSIndexPath *ip = ipForFlat(flat);
+        if (!ip) break;
+        [tv scrollToRowAtIndexPath:ip atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+        [tv layoutIfNeeded];
+        NSArray *vis = [tv.indexPathsForVisibleRows sortedArrayUsingSelector:@selector(compare:)];
+        unsigned int minT = UINT_MAX, maxT = 0;
+        for (NSIndexPath *vip in vis) {
+            UITableViewCell *c = [tv cellForRowAtIndexPath:vip];
+            UIView *cv = ReuseFindMsgCellViewIn(c.contentView, 5);
+            CMessageWrap *w = cv ? ReuseWrapForCellView(cv) : nil;
+            if (!w) continue;
+            if (ReuseWrapSvrId(w) == svrId) {
+                ReuseDiagLog([NSString stringWithFormat:@"quote jump row=%ld sec=%ld step=%d", (long)vip.row, (long)vip.section, step]);
+                ReuseQuoteFlash(tv, vip);
+                return YES;
+            }
+            unsigned int t = ReuseWrapTime(w);
+            if (t) { if (t < minT) minT = t; if (t > maxT) maxT = t; }
+        }
+        NSInteger page = MAX((NSInteger)vis.count, 3);
+        if (targetTime && minT != UINT_MAX && targetTime < minT) flat -= page;       // 目标更早：往上
+        else if (targetTime && targetTime > maxT) flat += page;                      // 目标更晚：往下
+        else flat += (step % 2 ? -(step + 1) : (step + 1));                          // 时间相同/读不到：左右摆着找
+        if (flat < 0 && step > 0 && targetTime < minT) break;
+    }
+    tv.contentOffset = saved;
+    ReuseDiagLog(@"quote: loaded but row not matched");
     return NO;
 }
 // 没加载到：把列表推到顶，让微信自己加载更早的消息，再找；最多 10 轮。
@@ -7257,7 +7458,7 @@ static void ReuseQuoteLocate(UIView *cellView) {
         NSString *u = [(id)self valueForKey:@"m_nsUsrName"];
         if ([u isKindOfClass:[NSString class]] && [u hasSuffix:@"@chatroom"] && list) {
             __weak id ws = self;
-            dispatch_async(dispatch_get_main_queue(), ^{ if (ws) ReuseRoomMemberDiff(u, ws); });
+            dispatch_async(dispatch_get_main_queue(), ^{ if (ws) ReuseRoomMemberDiff(u, ws, @"set"); });
         }
     } @catch (__unused NSException *e) {}
 }
@@ -7303,7 +7504,7 @@ static CGFloat ReuseImageVisualCenterOffset(UIImage *img, CGFloat viewH) {
             CGImageRef cg = img.CGImage;
             size_t W = cg ? CGImageGetWidth(cg) : 0, H = cg ? CGImageGetHeight(cg) : 0;
             if (W && H && W <= 256 && H <= 256) {
-                uint8_t *buf = (uint8_t *)calloc(W * H, 1);
+                uint8_t *buf = calloc(W * H, 1);
                 CGContextRef ctx = CGBitmapContextCreate(buf, W, H, 8, W, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
                 if (ctx) {
                     CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), cg);
