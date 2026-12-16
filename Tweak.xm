@@ -2399,6 +2399,11 @@ static UIImage *ReuseSelfAvatarImage(UIViewController *selfVC, NSString *usrName
     return nil;
 }
 
+// 设置页统一主色（微信绿）：图标、滑杆、数值胶囊全用这一个，不再每组一个颜色。
+static UIColor *ReuseAccentColor(void) {
+    return [UIColor colorWithRed:0.027 green:0.757 blue:0.376 alpha:1.0];
+}
+
 // ---------- 0.0-1：设置页图标方块 ----------
 // 系统设置那种：29pt 彩色圆角方块，中间白色 SF Symbol。按图标名+颜色缓存。
 static UIImage *ReuseSettingsTile(NSString *symbol, UIColor *color) {
@@ -2727,23 +2732,13 @@ static void ReuseBubbleRefreshVisible(void) {
 static void ReuseRefreshSettingsBackground(ReuseSettingsViewController *vc) {
     if (!vc.reuseBgGradient) return;
     BOOL isDark = (vc.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    if (isDark) {
-        vc.reuseBgGradient.colors = @[
-            (id)[UIColor colorWithRed:0.10 green:0.13 blue:0.28 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.18 green:0.13 blue:0.32 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.28 green:0.13 blue:0.26 alpha:1].CGColor,
-        ];
-    } else {
-        vc.reuseBgGradient.colors = @[
-            (id)[UIColor colorWithRed:0.78 green:0.88 blue:0.97 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.88 green:0.83 blue:0.97 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.97 green:0.83 blue:0.90 alpha:1].CGColor,
-        ];
-    }
+    UIColor *bg = isDark ? [UIColor colorWithRed:0.07 green:0.07 blue:0.08 alpha:1]
+                         : [UIColor colorWithRed:0.95 green:0.95 blue:0.97 alpha:1];
+    vc.reuseBgGradient.colors = @[(id)bg.CGColor, (id)bg.CGColor];
     // v50：光晕移除了，颜色也不用换了。
     // 奶白层：浅色盖得多一点（0.42），深色盖得少一点（0.18），
     // 颜色压淡、压匀，就是输入法键盘那个磨砂质感。
-    if (vc.reuseBgMilk) vc.reuseBgMilk.alpha = isDark ? 0.18 : 0.42;
+    if (vc.reuseBgMilk) vc.reuseBgMilk.alpha = 0;
 }
 
 // ---------- 0.0-2：设置页统一单元格 ----------
@@ -2865,7 +2860,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     NSString *k = color.description;
     NSArray *imgs = [cache objectForKey:k];
     if (!imgs) {
-        imgs = @[ReuseTrackImage(color, YES), ReuseThumbImage(color, NO), ReuseThumbImage(color, YES)];
+        imgs = @[ReuseTrackImage(color, NO), ReuseThumbImage(color, NO), ReuseThumbImage(color, YES)];
         [cache setObject:imgs forKey:k];
     }
     static UIImage *maxT = nil;
@@ -2936,7 +2931,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         [header addSubview:avatarView];
     } else {
         UIView *badge = [[UIView alloc] initWithFrame:CGRectMake(0, 16, 60, 60)];
-        badge.backgroundColor = [UIColor systemBlueColor];
+        badge.backgroundColor = ReuseAccentColor();
         badge.layer.cornerRadius = 30;
         badge.center = CGPointMake(header.bounds.size.width / 2.0, 46);
         badge.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
@@ -3007,10 +3002,9 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
 - (NSArray<NSDictionary *> *)reuseSections {
     static NSArray *secs = nil;
     if (secs) return secs;
-    UIColor *green = [UIColor systemGreenColor], *red = [UIColor systemRedColor],
-            *orange = [UIColor systemOrangeColor], *blue = [UIColor systemBlueColor],
-            *purple = [UIColor systemPurpleColor], *teal = [UIColor systemTealColor],
-            *indigo = [UIColor systemIndigoColor];
+    UIColor *accent = ReuseAccentColor();
+    UIColor *green = accent, *red = accent, *orange = accent, *blue = accent,
+            *purple = accent, *teal = accent, *indigo = accent;
     NSString *(^pct)(CGFloat) = ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d%%", (int)lround(v * 100)]; };
     NSString *(^num)(CGFloat) = ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d", (int)lround(v)]; };
     NSString *(^sec)(CGFloat) = ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%.2f 秒", v]; };
@@ -3586,16 +3580,16 @@ static void ReusePanelLayoutFooter(UITableView *tv, UILabel *l) {
 + (NSDictionary *)reuseCategoryIcon:(NSString *)name {
     static NSDictionary *m = nil;
     if (!m) m = @{
-        @"输入框": @[@"keyboard", [UIColor systemBlueColor]],
-        @"防撤回": @[@"arrow.uturn.backward.circle", [UIColor systemRedColor]],
-        @"小丑改消息": @[@"theatermasks", [UIColor systemOrangeColor]],
-        @"光标": @[@"character.cursor.ibeam", [UIColor systemIndigoColor]],
-        @"长按菜单": @[@"hand.tap", [UIColor systemPurpleColor]],
-        @"聊天页面": @[@"bubble.left.and.bubble.right", [UIColor systemTealColor]],
-        @"会话列表": @[@"list.bullet.rectangle", [UIColor systemGreenColor]],
+        @"输入框": @[@"keyboard", ReuseAccentColor()],
+        @"防撤回": @[@"arrow.uturn.backward.circle", ReuseAccentColor()],
+        @"小丑改消息": @[@"theatermasks", ReuseAccentColor()],
+        @"光标": @[@"character.cursor.ibeam", ReuseAccentColor()],
+        @"长按菜单": @[@"hand.tap", ReuseAccentColor()],
+        @"聊天页面": @[@"bubble.left.and.bubble.right", ReuseAccentColor()],
+        @"会话列表": @[@"list.bullet.rectangle", ReuseAccentColor()],
     };
     NSArray *v = m[name];
-    return v ? @{@"i": v[0], @"c": v[1]} : @{@"i": @"gearshape", @"c": [UIColor systemGrayColor]};
+    return v ? @{@"i": v[0], @"c": v[1]} : @{@"i": @"gearshape", @"c": ReuseAccentColor()};
 }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.reuseSections.count; }
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip { return kReuseCellTopH + 6; }
