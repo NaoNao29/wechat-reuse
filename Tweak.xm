@@ -468,6 +468,7 @@ static BOOL ReuseChatSearchButtonEnabled(void);
 static BOOL ReuseGroupLeaveTipEnabled(void);
 static NSString *ReuseSwipeActionName(BOOL left);
 static void ReuseDiagLog(NSString *line);
+static CMessageWrap *ReuseWrapForCellView(UIView *cellView);
 static void ReuseApplyCellExtras(UIView *cellView);
 static void ReuseQuoteTapWillJump(UIView *cellView);
 static void ReuseInstallChatSearchButton(UIViewController *vc);
