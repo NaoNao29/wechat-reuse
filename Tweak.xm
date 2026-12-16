@@ -467,7 +467,6 @@ static BOOL ReuseRoundAvatarEnabled(void);
 static CGFloat ReuseAvatarCornerRadius(void);
 static BOOL ReuseQuoteLocateEnabled(void);
 static BOOL ReuseChatSearchButtonEnabled(void);
-static BOOL ReuseGroupLeaveTipEnabled(void);
 static NSString *ReuseSwipeActionName(BOOL left);
 static void ReuseDiagLog(NSString *line);
 static void ReuseShowToast(NSString *text);
@@ -476,7 +475,6 @@ static void ReuseApplyCellExtras(UIView *cellView);
 static void ReuseQuoteTapWillJump(UIView *cellView);
 static void ReuseQuoteLocate(UIView *cellView);
 static void ReuseInstallChatSearchButton(UIViewController *vc);
-static void ReuseRoomEnterRefresh(UIViewController *chatVC);
 static void ReuseHideNavSubtitle(UIViewController *vc);
 static void ReuseAntiRecallRefreshVisibleLabels(void);
 static CGFloat ReuseAntiRecallLabelFontSize(void);
@@ -3165,7 +3163,6 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"dep": ^BOOL { return ReuseRoundAvatarEnabled(); }},
             @{@"k": @"sw", @"t": @"快速定位引用", @"i": @"arrow.uturn.up", @"c": teal, @"tag": @44},
             @{@"k": @"sw", @"t": @"聊天页搜索按钮", @"i": @"magnifyingglass", @"c": teal, @"tag": @45},
-            @{@"k": @"sw", @"t": @"退出群聊提示", @"i": @"person.2.slash", @"c": teal, @"tag": @46},
             @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"reuseShowSwipeRightPicker",
               @"detail": ^NSString * { return ReuseSwipeActionName(NO); }},
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"reuseShowSwipeLeftPicker",
@@ -3259,7 +3256,6 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             case 43: sw.on = ReuseRoundAvatarEnabled(); break;
             case 44: sw.on = ReuseQuoteLocateEnabled(); break;
             case 45: sw.on = ReuseChatSearchButtonEnabled(); break;
-            case 46: sw.on = ReuseGroupLeaveTipEnabled(); break;
             default: break;
         }
     } else {
@@ -3315,9 +3311,9 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
 }
 - (void)reuseCopyFeatureDiag {
     NSString *d = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseFeatureDiag"] ?: @"";
-    NSString *head = [NSString stringWithFormat:@"WeChatReuse %@ 功能诊断\n开关 原群名=%d 头像=%d 定位=%d 搜索=%d 退群=%d 右滑=%@ 左滑=%@\n",
+    NSString *head = [NSString stringWithFormat:@"WeChatReuse %@ 功能诊断\n开关 原群名=%d 头像=%d 定位=%d 搜索=%d 右滑=%@ 左滑=%@\n",
         kReusePluginVersion, ReuseHideGroupOrigNameEnabled(), ReuseRoundAvatarEnabled(), ReuseQuoteLocateEnabled(),
-        ReuseChatSearchButtonEnabled(), ReuseGroupLeaveTipEnabled(), ReuseSwipeActionName(NO), ReuseSwipeActionName(YES)];
+        ReuseChatSearchButtonEnabled(), ReuseSwipeActionName(NO), ReuseSwipeActionName(YES)];
     [UIPasteboard generalPasteboard].string = [head stringByAppendingString:d];
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"已复制" message:@"粘贴发给我就行。" preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
@@ -3397,7 +3393,6 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         case 43: key = @"WeChatReuseRoundAvatar"; break;
         case 44: key = @"WeChatReuseQuoteLocate"; break;
         case 45: key = @"WeChatReuseChatSearchButton"; break;
-        case 46: key = @"WeChatReuseGroupLeaveTip"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
@@ -4251,7 +4246,6 @@ static char kReusePlusSwipeKey;
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
-    @try { ReuseRoomEnterRefresh(self); } @catch (__unused NSException *e) {}
     __weak typeof(self) weakChat = self;
     for (NSNumber *d in @[@0.1, @0.4, @1.0]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -5262,10 +5256,6 @@ static BOOL ReuseQuoteLocateEnabled(void) {
 }
 static BOOL ReuseChatSearchButtonEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseChatSearchButton"];
-    return v ? [v boolValue] : YES;
-}
-static BOOL ReuseGroupLeaveTipEnabled(void) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseGroupLeaveTip"];
     return v ? [v boolValue] : YES;
 }
 static void ReuseDiagLog(NSString *line) {
@@ -7078,205 +7068,6 @@ static void ReuseHideNavSubtitle(UIViewController *vc) {
 }
 
 static void ReuseShowToast(NSString *text);
-// ---------- 退群提示（0.0-6 重做）----------
-// 微信不会把「某人自己退群」推给其它成员，盯消息抓不到。改成记住每个群的成员名单，
-// 名单一更新就和上次对比：少了的人，在该群聊天里插一条「XX 退出了群聊」（插不了就弹提示）。
-static NSString * const kReuseRoomMembersKey = @"WeChatReuseRoomMembers";
-static NSArray *ReuseRoomMemberIDs(id roomContact) {
-    id raw = nil;
-    for (NSString *k in @[@"m_nsChatRoomMemList", @"m_arrChatRoomMemberList"]) {
-        @try { raw = [roomContact valueForKey:k]; } @catch (__unused NSException *e) { raw = nil; }
-        if (raw) break;
-    }
-    if ([raw isKindOfClass:[NSString class]]) {
-        NSMutableArray *ids = [NSMutableArray array];
-        for (NSString *x in [(NSString *)raw componentsSeparatedByString:@";"]) {
-            NSString *t = [x stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (t.length) [ids addObject:t];
-        }
-        return ids;
-    }
-    if ([raw isKindOfClass:[NSArray class]]) {
-        NSMutableArray *ids = [NSMutableArray array];
-        for (id m in (NSArray *)raw) {
-            NSString *u = [m isKindOfClass:[NSString class]] ? m : nil;
-            if (!u) { @try { u = [m valueForKey:@"m_nsUsrName"]; } @catch (__unused NSException *e) {} }
-            if (!u) { @try { u = [m valueForKey:@"userName"]; } @catch (__unused NSException *e) {} }
-            if ([u isKindOfClass:[NSString class]] && u.length) [ids addObject:u];
-        }
-        return ids;
-    }
-    return nil;
-}
-static NSString *ReuseDisplayNameForUser(NSString *usr) {
-    @try {
-        id center = [[%c(MMContext) currentContext] serviceCenter];
-        id cm = [center getService:%c(CContactMgr)];
-        id c = nil;
-        if ([cm respondsToSelector:@selector(getContactByNameFromCache:)]) c = [cm getContactByNameFromCache:usr];
-        if (!c && [cm respondsToSelector:@selector(getContactByName:)]) c = [cm getContactByName:usr];
-        for (NSString *k in @[@"m_nsRemark", @"m_nsNickName"]) {
-            NSString *n = nil;
-            @try { n = [c valueForKey:k]; } @catch (__unused NSException *e) {}
-            if ([n isKindOfClass:[NSString class]] && n.length) return n;
-        }
-    } @catch (__unused NSException *e) {}
-    return nil;
-}
-static void ReuseInsertRoomTip(NSString *room, NSString *text) {
-    id mgr = ReuseMsgMgr();
-    NSString *me = ReuseSelfUserName();
-    Class wc = NSClassFromString(@"CMessageWrap");
-    SEL initT = NSSelectorFromString(@"initWithMsgType:");
-    SEL addLocal = NSSelectorFromString(@"AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:");
-    if (mgr && me.length && wc && [wc instancesRespondToSelector:initT] && [mgr respondsToSelector:addLocal]) {
-        @try {
-            id nw = ((id (*)(id, SEL, int))objc_msgSend)([wc alloc], initT, 10000);
-            [nw setValue:room forKey:@"m_nsFromUsr"];
-            [nw setValue:me forKey:@"m_nsToUsr"];
-            [nw setValue:text forKey:@"m_nsContent"];
-            [nw setValue:@((unsigned int)[[NSDate date] timeIntervalSince1970]) forKey:@"m_uiCreateTime"];
-            @try { [nw setValue:@4 forKey:@"m_uiStatus"]; } @catch (__unused NSException *e) {}
-            ((void (*)(id, SEL, id, id, BOOL, BOOL))objc_msgSend)(mgr, addLocal, room, nw, YES, NO);
-            ReuseDiagLog(@"leave: inserted local tip");
-            return;
-        } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"leave insert EXC %@", e.reason]); }
-    } else {
-        ReuseDiagLog(@"leave: no AddLocalMsg, toast only");
-    }
-    ReuseShowToast(text);
-}
-// 0.0-6 r3 防谎报：
-//  - 一个人要在相隔 ≥60 秒的两次名单里都不在，才算退群（第一次只记「疑似」）；
-//  - 名单人数比基准少一成以上：多半没加载全，不比也不更新基准；
-//  - 一次确认超过 3 人：只写诊断不提示。
-static NSString * const kReuseRoomPendingKey = @"WeChatReuseRoomPending";
-static void ReuseRoomMemberDiff(NSString *room, id roomContact, NSString *why) {
-    if (!ReuseGroupLeaveTipEnabled() || ![room hasSuffix:@"@chatroom"]) return;
-    if (!roomContact) {
-        @try {
-            id center = [[%c(MMContext) currentContext] serviceCenter];
-            id cm = [center getService:%c(CContactMgr)];
-            if ([cm respondsToSelector:@selector(getContactByName:)]) roomContact = [cm getContactByName:room];
-        } @catch (__unused NSException *e) {}
-    }
-    NSArray *now = ReuseRoomMemberIDs(roomContact);
-    if (now.count < 2) return;
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [[ud dictionaryForKey:kReuseRoomMembersKey] mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSMutableDictionary *pendAll = [[ud dictionaryForKey:kReuseRoomPendingKey] mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSArray *before = all[room];
-    if (![before isKindOfClass:[NSArray class]] || !before.count) {
-        all[room] = now; [ud setObject:all forKey:kReuseRoomMembersKey];
-        ReuseDiagLog([NSString stringWithFormat:@"leave[%@]: first snapshot %@ n=%lu", why, room, (unsigned long)now.count]);
-        return;
-    }
-    if ((double)now.count < (double)before.count * 0.9) {
-        ReuseDiagLog([NSString stringWithFormat:@"leave[%@]: %@ list looks partial before=%lu now=%lu, skip", why, room, (unsigned long)before.count, (unsigned long)now.count]);
-        return;
-    }
-    NSSet *nowSet = [NSSet setWithArray:now];
-    NSMutableSet *gone = [NSMutableSet setWithArray:before];
-    [gone minusSet:nowSet];
-    NSString *me = ReuseSelfUserName();
-    if (me) [gone removeObject:me];
-    NSMutableDictionary *pend = [pendAll[room] isKindOfClass:[NSDictionary class]] ? [pendAll[room] mutableCopy] : [NSMutableDictionary dictionary];
-    // 又出现的人撤销疑似
-    for (NSString *u in [pend allKeys]) if ([nowSet containsObject:u]) [pend removeObjectForKey:u];
-    NSTimeInterval t = [[NSDate date] timeIntervalSince1970];
-    NSMutableArray *confirmed = [NSMutableArray array];
-    for (NSString *u in gone) {
-        NSNumber *first = pend[u];
-        if (!first) pend[u] = @(t);
-        else if (t - first.doubleValue >= 60) [confirmed addObject:u];
-    }
-    for (NSString *u in confirmed) [pend removeObjectForKey:u];
-    // 新基准 = 现在的名单 + 还在疑似中的人（下次还要拿他们来比）
-    NSMutableArray *base = [now mutableCopy];
-    for (NSString *u in pend) if (![nowSet containsObject:u]) [base addObject:u];
-    all[room] = base; pendAll[room] = pend;
-    [ud setObject:all forKey:kReuseRoomMembersKey];
-    [ud setObject:pendAll forKey:kReuseRoomPendingKey];
-    ReuseDiagLog([NSString stringWithFormat:@"leave[%@]: %@ before=%lu now=%lu gone=%@ pending=%lu confirmed=%@", why, room,
-                  (unsigned long)before.count, (unsigned long)now.count, [[gone allObjects] componentsJoinedByString:@","],
-                  (unsigned long)pend.count, [confirmed componentsJoinedByString:@","]]);
-    if (!confirmed.count) return;
-    if (confirmed.count > 3) { ReuseDiagLog(@"leave: >3 confirmed at once, no tip"); return; }
-    for (NSString *u in confirmed) {
-        NSString *name = ReuseDisplayNameForUser(u) ?: @"有人";
-        NSString *tip = [NSString stringWithFormat:@"\"%@\"退出了群聊", name];
-        dispatch_async(dispatch_get_main_queue(), ^{ ReuseInsertRoomTip(room, tip); });
-    }
-}
-// 让微信从服务器刷新一次群成员（等同打开群详情）。接口名没头文件，按常见名字试，并把相关方法写进诊断。
-static void ReuseRoomRefreshMembers(NSString *room) {
-    static BOOL scanned = NO;
-    NSArray *clsNames = @[@"CGroupMgr", @"ChatRoomMgr", @"MMChatRoomMgr", @"CChatRoomMgr", @"GroupMemberMgr"];
-    NSArray *sels = @[@"GetChatRoomMemberDetail:", @"getChatRoomMemberDetail:", @"UpdateChatRoomMember:", @"updateChatRoomMember:",
-                      @"GetChatRoomMember:", @"getChatRoomMember:", @"QueryChatRoomMember:", @"syncChatRoomMember:"];
-    NSMutableArray *found = [NSMutableArray array];
-    for (NSString *cn in clsNames) {
-        Class c = NSClassFromString(cn);
-        if (!c) continue;
-        id svc = nil;
-        @try { svc = [[[%c(MMContext) currentContext] serviceCenter] getService:c]; } @catch (__unused NSException *e) {}
-        if (!scanned) {
-            unsigned int mc = 0; Method *ml = class_copyMethodList(c, &mc);
-            NSMutableArray *ms = [NSMutableArray array];
-            for (unsigned int j = 0; j < mc && ms.count < 25; j++) {
-                NSString *mn = NSStringFromSelector(method_getName(ml[j]));
-                if ([mn rangeOfString:@"Member" options:NSCaseInsensitiveSearch].location != NSNotFound) [ms addObject:mn];
-            }
-            free(ml);
-            [found addObject:[NSString stringWithFormat:@"%@(svc=%d){%@}", cn, svc != nil, [ms componentsJoinedByString:@","]]];
-        }
-        if (!svc) continue;
-        for (NSString *sn in sels) {
-            SEL sel = NSSelectorFromString(sn);
-            if (![svc respondsToSelector:sel]) continue;
-            @try { ((void (*)(id, SEL, id))objc_msgSend)(svc, sel, room);
-                   ReuseDiagLog([NSString stringWithFormat:@"leave: refresh via %@ %@", cn, sn]); }
-            @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"leave refresh EXC %@", e.reason]); }
-            break;
-        }
-    }
-    if (!scanned) { scanned = YES; ReuseDiagLog([NSString stringWithFormat:@"leave scan: %@", [found componentsJoinedByString:@" | "]]); }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        ReuseRoomMemberDiff(room, nil, @"enter");
-    });
-}
-// 进群聊天时刷新名单；同一个群 2 分钟内只刷一次
-static void ReuseRoomEnterRefresh(UIViewController *chatVC) {
-    if (!ReuseGroupLeaveTipEnabled()) return;
-    NSString *room = ReuseSortChatNameForVC(chatVC);
-    if (![room hasSuffix:@"@chatroom"]) return;
-    static NSMutableDictionary *last = nil;
-    if (!last) last = [NSMutableDictionary dictionary];
-    NSTimeInterval nowT = [NSDate timeIntervalSinceReferenceDate];
-    NSNumber *t = last[room];
-    if (t && nowT - t.doubleValue < 120) return;
-    last[room] = @(nowT);
-    ReuseRoomRefreshMembers(room);
-}
-// 每个群最多 20 秒比一次，避免消息刷屏时反复读名单
-static void ReuseRoomMemberDiffThrottled(NSString *room, NSString *why) {
-    if (![room hasSuffix:@"@chatroom"]) return;
-    static NSMutableDictionary *last = nil;
-    if (!last) last = [NSMutableDictionary dictionary];
-    NSTimeInterval nowT = [NSDate timeIntervalSinceReferenceDate];
-    @synchronized (last) {
-        NSNumber *t = last[room];
-        if (t && nowT - t.doubleValue < 20) return;
-        last[room] = @(nowT);
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{ ReuseRoomMemberDiff(room, nil, why); });
-}
-
-static void ReuseCheckGroupLeave(id wrap) {
-    // 0.0-6 r3：不再看系统消息文字（邀请/撤销/改名这类模板也会被当成退群，造成谎报），只靠名单对比。
-    if (!ReuseGroupLeaveTipEnabled()) return;
-    @try { ReuseRoomMemberDiffThrottled(ReuseSortChatNameOfWrap(wrap), @"msg"); } @catch (__unused NSException *e) {}
-}
 static void ReuseShowToast(NSString *text) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = nil;
@@ -7450,19 +7241,6 @@ static void ReuseQuoteLocate(UIView *cellView) {
 // 微信有时让它们贴着标题顶或底，看着没对齐。只动小字标签和小图标，不碰主标题和大容器。
 
 
-// 群成员名单被微信更新时（进群详情、成员变动同步）立刻比一次
-%hook CContact
-- (void)setM_nsChatRoomMemList:(id)list {
-    %orig;
-    @try {
-        NSString *u = [(id)self valueForKey:@"m_nsUsrName"];
-        if ([u isKindOfClass:[NSString class]] && [u hasSuffix:@"@chatroom"] && list) {
-            __weak id ws = self;
-            dispatch_async(dispatch_get_main_queue(), ^{ if (ws) ReuseRoomMemberDiff(u, ws, @"set"); });
-        }
-    } @catch (__unused NSException *e) {}
-}
-%end
 
 // 群详情「查找聊天内容」拦截：只在点了我们的搜索按钮那一下生效
 %hook UINavigationController
@@ -7651,26 +7429,11 @@ static void ReuseCenterTitleAux(UIView *titleView) {
 }
 %end
 
-%hook CMessageMgr
-- (void)AsyncOnAddMsg:(id)session MsgWrap:(id)wrap {
-    %orig;
-    ReuseCheckGroupLeave(wrap);
-}
-- (void)AddMsg:(id)session MsgWrap:(id)wrap {
-    %orig;
-    ReuseCheckGroupLeave(wrap);
-}
-- (void)AsyncOnAddMsgForSession:(id)session MsgWrap:(id)wrap {
-    %orig;
-    ReuseCheckGroupLeave(wrap);
-}
-- (void)AsyncOnPreAddMsg:(id)session MsgWrap:(id)wrap {
-    %orig;
-    ReuseCheckGroupLeave(wrap);
-}
-%end
 
 %ctor {
     // 只打一条日志确认插件已注入，不弹任何提示。
     NSLog(@"[WeChatReuse] loaded, bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
+    // 退群监控已移除：清掉旧版本留下的名单数据和开关
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (NSString *k in @[@"WeChatReuseRoomMembers", @"WeChatReuseRoomPending", @"WeChatReuseGroupLeaveTip"]) [ud removeObjectForKey:k];
 }
