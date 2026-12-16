@@ -2814,12 +2814,34 @@ static const CGFloat kReuseCellIconX = 16, kReuseCellIconS = 29, kReuseCellTextX
 // 0.0-4：滑杆美化——轨道 5pt，已选那段是分组色的浅→深渐变；
 // 圆钮改小（直径 16pt），白底 + 分组色细圈 + 柔和阴影，按住时变成 19pt 并带一圈分组色光晕。
 // 圆钮图外面留透明边，点按范围不变小。按颜色缓存。
-// 滑杆用系统默认样子（和抖音插件一样），只把轨道色设成主色。
+// 滑杆轨道用系统默认样子、主色；圆点自己画：纯白小圆、细灰边、柔和阴影，
+// 比系统那个大白球精致一点，按下时微微放大。
+static UIImage *ReuseThumbImage(BOOL highlighted) {
+    static UIImage *normal = nil, *pressed = nil;
+    if (highlighted && pressed) return pressed;
+    if (!highlighted && normal) return normal;
+    CGFloat s = 32, d = highlighted ? 25 : 23;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
+    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGRect circle = CGRectMake((s - d) / 2.0, (s - d) / 2.0, d, d);
+        CGContextSetShadowWithColor(c, CGSizeMake(0, 1.5), 4, [UIColor colorWithWhite:0 alpha:0.18].CGColor);
+        [[UIColor whiteColor] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:circle] fill];
+        CGContextSetShadowWithColor(c, CGSizeZero, 0, NULL);
+        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 0.5, 0.5)];
+        ring.lineWidth = 1;
+        [[UIColor colorWithWhite:0 alpha:0.08] setStroke];
+        [ring stroke];
+    }];
+    if (highlighted) pressed = img; else normal = img;
+    return img;
+}
 static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     [slider setMinimumTrackImage:nil forState:UIControlStateNormal];
     [slider setMaximumTrackImage:nil forState:UIControlStateNormal];
-    [slider setThumbImage:nil forState:UIControlStateNormal];
-    [slider setThumbImage:nil forState:UIControlStateHighlighted];
+    [slider setThumbImage:ReuseThumbImage(NO) forState:UIControlStateNormal];
+    [slider setThumbImage:ReuseThumbImage(YES) forState:UIControlStateHighlighted];
     slider.minimumTrackTintColor = color;
     slider.tintColor = color;
 }
