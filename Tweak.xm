@@ -2404,8 +2404,9 @@ static UIColor *ReuseAccentColor(void) {
     return [UIColor colorWithRed:0.027 green:0.757 blue:0.376 alpha:1.0];
 }
 
-// ---------- 0.0-1：设置页图标方块 ----------
-// 系统设置那种：29pt 彩色圆角方块，中间白色 SF Symbol。按图标名+颜色缓存。
+// ---------- 设置页图标（照抖音 DYGlow 的样子） ----------
+// 没有彩色方块底，就是一个线条 SF Symbol，统一主色，
+// 居中画在 29pt 固定框里，每行文字起点对齐。按图标名+颜色缓存。
 static UIImage *ReuseSettingsTile(NSString *symbol, UIColor *color) {
     static NSCache *cache = nil;
     if (!cache) cache = [NSCache new];
@@ -2413,15 +2414,15 @@ static UIImage *ReuseSettingsTile(NSString *symbol, UIColor *color) {
     UIImage *hit = [cache objectForKey:ck];
     if (hit) return hit;
     CGFloat s = 29;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
+    UIImage *g = [[UIImage systemImageNamed:symbol withConfiguration:cfg] imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
     UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [color setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, s, s) cornerRadius:7] fill];
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
-        UIImage *g = [[UIImage systemImageNamed:symbol withConfiguration:cfg] imageWithTintColor:[UIColor whiteColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
         if (g) {
             CGSize gs = g.size;
-            [g drawInRect:CGRectMake((s - gs.width) / 2.0, (s - gs.height) / 2.0, gs.width, gs.height)];
+            CGFloat k = MIN(1, MIN(s / MAX(gs.width, 1), s / MAX(gs.height, 1)));
+            CGSize d = CGSizeMake(gs.width * k, gs.height * k);
+            [g drawInRect:CGRectMake((s - d.width) / 2.0, (s - d.height) / 2.0, d.width, d.height)];
         }
     }];
     img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
