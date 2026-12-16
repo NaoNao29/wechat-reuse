@@ -162,6 +162,8 @@
 // 注意：BaseMsgContentViewController.h（8.0.80）里根本没有 onLongPress:，
 // v19 用它当手势动作是错的，已在 v20 删掉。
 @interface BaseMsgContentViewController : UIViewController
+- (void)onSearchButton:(id)sender;   // 查找聊天内容（头文件 BaseMsgContentViewController.h）
+- (void)AsyncSendMessage:(id)text replyingMsg:(id)replyingMsg referPartialInfo:(id)info isPasted:(BOOL)isPasted;
 @end
 
 // 输入栏（头文件 MMInputToolView.h）：_attachmentButton 就是右下角的「+」；
@@ -175,6 +177,7 @@
 - (id)textView;
 - (id)getGrowTextView;
 - (id)fakeTextBackgroundView;
+- (void)replyMessage:(id)wrap;   // 引用一条消息（头文件 MMInputToolView.h）
 @end
 
 @interface CMessageContentViewController : UIViewController
@@ -432,10 +435,20 @@
 @interface CommonMessageCellView : UIView
 - (id)viewModel;
 - (id)getBgImageView;  // 气泡背景图，frame 就是气泡实际位置
+- (id)getHeadImageView;
+- (void)handleTapReferMessage;
+@end
+// 聊天页标题（头文件 MMTitleView.h）：setSubTitle: 是备注名下方那行小字
+@interface MMTitleView : UIView
+- (void)setSubTitle:(id)subTitle;
+@end
+// 消息管理（头文件 CMessageMgr.h）：新消息进来走 AsyncOnAddMsg:MsgWrap:
+@interface CMessageMgr : NSObject
+- (void)AsyncOnAddMsg:(id)session MsgWrap:(id)wrap;
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-4";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
+static NSString * const kReusePluginVersion = @"0.0-5";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -445,6 +458,16 @@ static BOOL ReuseClownEnabled(void);
 static BOOL ReuseAntiRecallEnabled(void);
 static BOOL ReuseMsgSortEnabled(void);
 static BOOL ReuseHideScreenshotForwardEnabled(void);
+static BOOL ReuseHideGroupOrigNameEnabled(void);
+static BOOL ReuseRoundAvatarEnabled(void);
+static CGFloat ReuseAvatarCornerRadius(void);
+static BOOL ReuseQuoteLocateEnabled(void);
+static BOOL ReuseChatSearchButtonEnabled(void);
+static BOOL ReuseGroupLeaveTipEnabled(void);
+static NSString *ReuseSwipeActionName(BOOL left);
+static void ReuseApplyCellExtras(UIView *cellView);
+static void ReuseQuoteTapWillJump(UIView *cellView);
+static void ReuseInstallChatSearchButton(UIViewController *vc);
 static void ReuseAntiRecallRefreshVisibleLabels(void);
 static CGFloat ReuseAntiRecallLabelFontSize(void);
 static CGFloat ReuseAntiRecallLabelWeight(void);
@@ -2820,11 +2843,11 @@ static UIImage *ReuseThumbImage(BOOL highlighted) {
     static UIImage *normal = nil, *pressed = nil;
     if (highlighted && pressed) return pressed;
     if (!highlighted && normal) return normal;
-    CGFloat s = 32, d = highlighted ? 25 : 23;
+    CGFloat s = 32, dw = highlighted ? 22 : 20, dh = highlighted ? 16 : 14;
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
     UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextRef c = ctx.CGContext;
-        CGRect circle = CGRectMake((s - d) / 2.0, (s - d) / 2.0, d, d);
+        CGRect circle = CGRectMake((s - dw) / 2.0, (s - dh) / 2.0, dw, dh);
         CGContextSetShadowWithColor(c, CGSizeMake(0, 1.5), 4, [UIColor colorWithWhite:0 alpha:0.18].CGColor);
         [[UIColor whiteColor] setFill];
         [[UIBezierPath bezierPathWithOvalInRect:circle] fill];
@@ -3051,7 +3074,18 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"get": ^CGFloat { return ReuseEmoticonCornerRadius(); }, @"fmt": num},
             @{@"k": @"sw", @"t": @"多选拖动排序", @"i": @"line.3.horizontal", @"c": teal, @"tag": @40},
             @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"eye.slash", @"c": teal, @"tag": @41},
-            @{@"k": @"nav", @"t": @"复制排序诊断", @"i": @"doc.on.doc", @"c": teal, @"sel": @"reuseCopySortDiag"},
+            @{@"k": @"sw", @"t": @"隐藏备注下原群名", @"i": @"person.2", @"c": teal, @"tag": @42},
+            @{@"k": @"sw", @"t": @"圆角头像", @"i": @"person.crop.circle", @"c": teal, @"tag": @43},
+            @{@"k": @"sl", @"t": @"头像圆角", @"i": @"circle", @"c": teal, @"key": @"WeChatReuseAvatarCornerRadius", @"min": @0, @"max": @20,
+              @"get": ^CGFloat { return ReuseAvatarCornerRadius(); }, @"fmt": num,
+              @"dep": ^BOOL { return ReuseRoundAvatarEnabled(); }},
+            @{@"k": @"sw", @"t": @"快速定位引用", @"i": @"arrow.uturn.up", @"c": teal, @"tag": @44},
+            @{@"k": @"sw", @"t": @"聊天页搜索按钮", @"i": @"magnifyingglass", @"c": teal, @"tag": @45},
+            @{@"k": @"sw", @"t": @"退出群聊提示", @"i": @"person.2.slash", @"c": teal, @"tag": @46},
+            @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"reuseShowSwipeRightPicker",
+              @"detail": ^NSString * { return ReuseSwipeActionName(NO); }},
+            @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"reuseShowSwipeLeftPicker",
+              @"detail": ^NSString * { return ReuseSwipeActionName(YES); }},
         ]},
         @{@"h": @"会话列表", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。", @"rows": @[
             @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": @"WeChatReuseFoldTopCount", @"min": @1, @"max": @20, @"int": @YES,
@@ -3136,6 +3170,11 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             case 30: sw.on = ReuseRoundBubbleEnabled(); break;
             case 40: sw.on = ReuseMsgSortEnabled(); break;
             case 41: sw.on = ReuseHideScreenshotForwardEnabled(); break;
+            case 42: sw.on = ReuseHideGroupOrigNameEnabled(); break;
+            case 43: sw.on = ReuseRoundAvatarEnabled(); break;
+            case 44: sw.on = ReuseQuoteLocateEnabled(); break;
+            case 45: sw.on = ReuseChatSearchButtonEnabled(); break;
+            case 46: sw.on = ReuseGroupLeaveTipEnabled(); break;
             default: break;
         }
     } else {
@@ -3189,14 +3228,21 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)reuseCopySortDiag {
-    NSString *d = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseSortDiag"];
-    if (gReuseMenuDiag.length) d = [NSString stringWithFormat:@"%@\n%@", d ?: @"", gReuseMenuDiag];
-    if (d.length) [UIPasteboard generalPasteboard].string = d;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:d.length ? @"已复制" : @"还没有诊断" message:d.length ? @"最近一次排序的诊断信息已复制，发给我就行。" : @"先在多选里拖一次消息。" preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
+- (void)reuseShowSwipePickerLeft:(BOOL)left {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:left ? @"左滑消息" : @"右滑消息" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *name in @[@"无", @"引用", @"复读", @"复用"]) {
+        [alert addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [[NSUserDefaults standardUserDefaults] setObject:name forKey:left ? @"WeChatReuseSwipeLeftAction" : @"WeChatReuseSwipeRightAction"];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            [weakSelf.tableView reloadData];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
+- (void)reuseShowSwipeRightPicker { [self reuseShowSwipePickerLeft:NO]; }
+- (void)reuseShowSwipeLeftPicker { [self reuseShowSwipePickerLeft:YES]; }
 - (void)reuseShowSelfLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:NO]; }
 - (void)reuseShowSelfDarkBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:YES dark:YES]; }
 - (void)reuseShowOtherLightBubbleColorPicker { [self reuseShowBubbleColorPickerForSelf:NO dark:NO]; }
@@ -3252,6 +3298,11 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         case 30: key = @"WeChatReuseRoundBubbleEnabled"; break;
         case 40: key = @"WeChatReuseMsgSortEnabled"; break;
         case 41: key = @"WeChatReuseHideScreenshotForward"; break;
+        case 42: key = @"WeChatReuseHideGroupOrigName"; break;
+        case 43: key = @"WeChatReuseRoundAvatar"; break;
+        case 44: key = @"WeChatReuseQuoteLocate"; break;
+        case 45: key = @"WeChatReuseChatSearchButton"; break;
+        case 46: key = @"WeChatReuseGroupLeaveTip"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
@@ -4104,6 +4155,7 @@ static char kReusePlusSwipeKey;
 %hook BaseMsgContentViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
     if (!gReuseRestoreKeyboard) return;
     gReuseRestoreKeyboard = NO;
     __weak typeof(self) weakSelf = self;
@@ -5087,6 +5139,34 @@ static BOOL ReuseMsgSortEnabled(void) {
 }
 static BOOL ReuseHideScreenshotForwardEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseHideScreenshotForward"];
+}
+static BOOL ReuseHideGroupOrigNameEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseHideGroupOrigName"];
+}
+static BOOL ReuseRoundAvatarEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseRoundAvatar"];
+}
+static CGFloat ReuseAvatarCornerRadius(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAvatarCornerRadius"];
+    CGFloat r = v ? [v floatValue] : 8.0;
+    return MIN(MAX(r, 0), 20);
+}
+static BOOL ReuseQuoteLocateEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseQuoteLocate"];
+    return v ? [v boolValue] : YES;
+}
+static BOOL ReuseChatSearchButtonEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseChatSearchButton"];
+    return v ? [v boolValue] : YES;
+}
+static BOOL ReuseGroupLeaveTipEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseGroupLeaveTip"];
+    return v ? [v boolValue] : YES;
+}
+static NSString *ReuseSwipeActionName(BOOL left) {
+    NSString *v = [[NSUserDefaults standardUserDefaults] stringForKey:left ? @"WeChatReuseSwipeLeftAction" : @"WeChatReuseSwipeRightAction"];
+    if (v.length) return v;
+    return left ? @"复读" : @"引用";
 }
 static UIViewController *ReuseSortChatVCForView(UIView *v) {
     Class c1 = NSClassFromString(@"BaseMsgContentViewController");
@@ -6147,6 +6227,7 @@ static void ReuseSortReapplyVisible(UIViewController *chatVC) {
     @try { ReuseSortApplyToCellView(self); } @catch (__unused NSException *e) {}   // 拖动排序
     ReuseAntiRecallLayoutLabel(self);
     ReuseBubbleApply(self);   // 0.0-1 圆角气泡
+    @try { ReuseApplyCellExtras(self); } @catch (__unused NSException *e) {}
 }
 %end
 
@@ -6221,6 +6302,204 @@ static void ReuseSortReapplyVisible(UIViewController *chatVC) {
         }
         if (!anyVisible) ((UIView *)self).hidden = YES;
     }
+}
+%end
+
+
+// ---------- 0.0-5 新增功能 ----------
+// 圆角头像 + 消息滑动手势（左/右滑动作在设置里选）+ 快速定位引用回原位
+// + 聊天页搜索按钮 + 隐藏备注下原群名 + 退出群聊提示。
+static char kReuseSwipeInstalledKey;
+static char kReuseReturnBtnKey;
+static CGPoint gReuseQuoteReturnOffset;
+static __weak UITableView *gReuseQuoteTable = nil;
+
+@interface ReuseFeatureHelper : NSObject
++ (instancetype)shared;
+- (void)onSwipe:(UISwipeGestureRecognizer *)g;
+- (void)onReturnTap:(UIButton *)b;
+@end
+@implementation ReuseFeatureHelper
++ (instancetype)shared {
+    static ReuseFeatureHelper *h = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ h = [ReuseFeatureHelper new]; });
+    return h;
+}
+- (void)onReturnTap:(UIButton *)b {
+    UITableView *tv = gReuseQuoteTable;
+    if (tv) [tv setContentOffset:gReuseQuoteReturnOffset animated:YES];
+    [b removeFromSuperview];
+}
+- (void)onSwipe:(UISwipeGestureRecognizer *)g {
+    BOOL left = (g.direction == UISwipeGestureRecognizerDirectionLeft);
+    NSString *action = ReuseSwipeActionName(left);
+    if ([action isEqualToString:@"无"]) return;
+    UIView *cellView = g.view;
+    CMessageWrap *wrap = ReuseWrapFromObject(cellView);
+    if (!wrap) return;
+    @try {
+        if ([action isEqualToString:@"复用"]) {
+            NSString *t = ReuseTextFromWrap(wrap);
+            if (t.length) ReuseFillInputBox(t);
+            return;
+        }
+        // 找聊天 VC 和输入栏
+        UIViewController *chatVC = nil;
+        for (UIResponder *r = cellView; r; r = r.nextResponder) {
+            if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { chatVC = (UIViewController *)r; break; }
+        }
+        if (!chatVC) return;
+        if ([action isEqualToString:@"引用"]) {
+            UIView *tool = nil;
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:chatVC.view];
+            Class toolCls = NSClassFromString(@"MMInputToolView");
+            while (stack.count && !tool) {
+                UIView *v = stack.lastObject; [stack removeLastObject];
+                if ([v isKindOfClass:toolCls]) { tool = v; break; }
+                [stack addObjectsFromArray:v.subviews];
+            }
+            if (tool && [tool respondsToSelector:@selector(replyMessage:)])
+                [(MMInputToolView *)tool replyMessage:wrap];
+        } else if ([action isEqualToString:@"复读"]) {
+            NSString *t = ReuseTextFromWrap(wrap);
+            if (t.length && [chatVC respondsToSelector:@selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:)])
+                [(BaseMsgContentViewController *)chatVC AsyncSendMessage:t replyingMsg:nil referPartialInfo:nil isPasted:NO];
+        }
+    } @catch (__unused NSException *e) {}
+}
+@end
+
+static void ReuseApplyCellExtras(UIView *cellView) {
+    if (ReuseRoundAvatarEnabled()) {
+        id head = nil;
+        @try { head = [(CommonMessageCellView *)cellView getHeadImageView]; } @catch (__unused NSException *e) {}
+        if ([head isKindOfClass:[UIView class]]) {
+            UIView *hv = (UIView *)head;
+            hv.layer.cornerRadius = ReuseAvatarCornerRadius();
+            hv.layer.masksToBounds = YES;
+            for (UIView *sub in hv.subviews) {
+                sub.layer.cornerRadius = ReuseAvatarCornerRadius();
+                sub.layer.masksToBounds = YES;
+            }
+        }
+    }
+    if (!objc_getAssociatedObject(cellView, &kReuseSwipeInstalledKey)) {
+        objc_setAssociatedObject(cellView, &kReuseSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionLeft), @(UISwipeGestureRecognizerDirectionRight)]) {
+            UISwipeGestureRecognizer *g = [[UISwipeGestureRecognizer alloc] initWithTarget:[ReuseFeatureHelper shared] action:@selector(onSwipe:)];
+            g.direction = (UISwipeGestureRecognizerDirection)dir.unsignedIntegerValue;
+            [cellView addGestureRecognizer:g];
+        }
+    }
+}
+
+// 点引用跳走之前记下位置，右边出一个「回原位」按钮
+static void ReuseQuoteTapWillJump(UIView *cellView) {
+    if (!ReuseQuoteLocateEnabled()) return;
+    UITableView *tv = nil;
+    for (UIView *v = cellView; v; v = v.superview) {
+        if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
+    }
+    if (!tv || !tv.superview) return;
+    gReuseQuoteReturnOffset = tv.contentOffset;
+    gReuseQuoteTable = tv;
+    UIView *host = tv.superview;
+    UIButton *old = objc_getAssociatedObject(host, &kReuseReturnBtnKey);
+    [old removeFromSuperview];
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:@"回原位" forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.backgroundColor = [ReuseAccentColor() colorWithAlphaComponent:0.92];
+    b.layer.cornerRadius = 18;
+    b.frame = CGRectMake(host.bounds.size.width - 92, host.bounds.size.height * 0.55, 76, 36);
+    b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [b addTarget:[ReuseFeatureHelper shared] action:@selector(onReturnTap:) forControlEvents:UIControlEventTouchUpInside];
+    [host addSubview:b];
+    objc_setAssociatedObject(host, &kReuseReturnBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [b removeFromSuperview];
+    });
+}
+
+static void ReuseInstallChatSearchButton(UIViewController *vc) {
+    if (!ReuseChatSearchButtonEnabled()) return;
+    if (![vc respondsToSelector:@selector(onSearchButton:)]) return;
+    NSMutableArray *items = [NSMutableArray arrayWithArray:vc.navigationItem.rightBarButtonItems ?: @[]];
+    for (UIBarButtonItem *it in items) if (it.tag == 987660) return;
+    UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]
+                                                                style:UIBarButtonItemStylePlain
+                                                               target:vc
+                                                               action:@selector(onSearchButton:)];
+    search.tag = 987660;
+    [items addObject:search];
+    vc.navigationItem.rightBarButtonItems = items;
+}
+
+static void ReuseShowToast(NSString *text) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = nil;
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (w.isKeyWindow) { win = w; break; }
+        }
+        if (!win) win = [UIApplication sharedApplication].windows.firstObject;
+        if (!win) return;
+        UILabel *l = [[UILabel alloc] init];
+        l.text = text;
+        l.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        l.textColor = [UIColor whiteColor];
+        l.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.78];
+        l.textAlignment = NSTextAlignmentCenter;
+        l.layer.cornerRadius = 18;
+        l.layer.masksToBounds = YES;
+        CGSize sz = [l sizeThatFits:CGSizeMake(win.bounds.size.width - 80, 60)];
+        CGFloat w = MIN(sz.width + 36, win.bounds.size.width - 40);
+        l.frame = CGRectMake((win.bounds.size.width - w) / 2.0, 90, w, 36);
+        l.alpha = 0;
+        [win addSubview:l];
+        [UIView animateWithDuration:0.25 animations:^{ l.alpha = 1; } completion:^(__unused BOOL fin) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [UIView animateWithDuration:0.3 animations:^{ l.alpha = 0; } completion:^(__unused BOOL f2) { [l removeFromSuperview]; }];
+            });
+        }];
+    });
+}
+
+%hook CommonMessageCellView
+- (void)handleTapReferMessage {
+    @try { ReuseQuoteTapWillJump(self); } @catch (__unused NSException *e) {}
+    %orig;
+}
+%end
+
+%hook MMTitleView
+- (void)setSubTitle:(id)subTitle {
+    if (ReuseHideGroupOrigNameEnabled() && [subTitle isKindOfClass:[NSString class]] &&
+        [(NSString *)subTitle length] && ![(NSString *)subTitle containsString:@"正在输入"]) {
+        %orig(nil);
+        return;
+    }
+    %orig;
+}
+%end
+
+%hook CMessageMgr
+- (void)AsyncOnAddMsg:(id)session MsgWrap:(id)wrap {
+    %orig;
+    if (!ReuseGroupLeaveTipEnabled()) return;
+    @try {
+        NSString *content = nil;
+        @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+        if ([content isKindOfClass:[NSString class]] && [content containsString:@"退出了群聊"]) {
+            NSString *name = content;
+            NSRange r = [content rangeOfString:@"退出了群聊"];
+            if (r.location != NSNotFound && r.location > 0) name = [content substringToIndex:r.location];
+            name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (name.length > 30) name = @"有人";
+            ReuseShowToast([NSString stringWithFormat:@"%@退出了群聊", name.length ? name : @"有人"]);
+        }
+    } @catch (__unused NSException *e) {}
 }
 %end
 
