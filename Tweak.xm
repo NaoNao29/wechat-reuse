@@ -467,6 +467,7 @@ static BOOL ReuseQuoteLocateEnabled(void);
 static BOOL ReuseChatSearchButtonEnabled(void);
 static BOOL ReuseGroupLeaveTipEnabled(void);
 static NSString *ReuseSwipeActionName(BOOL left);
+static void ReuseDiagLog(NSString *line);
 static void ReuseApplyCellExtras(UIView *cellView);
 static void ReuseQuoteTapWillJump(UIView *cellView);
 static void ReuseInstallChatSearchButton(UIViewController *vc);
@@ -3089,6 +3090,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"detail": ^NSString * { return ReuseSwipeActionName(NO); }},
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"reuseShowSwipeLeftPicker",
               @"detail": ^NSString * { return ReuseSwipeActionName(YES); }},
+            @{@"k": @"nav", @"t": @"复制功能诊断", @"i": @"doc.on.doc", @"c": teal, @"sel": @"reuseCopyFeatureDiag"},
         ]},
         @{@"h": @"会话列表", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。", @"rows": @[
             @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": @"WeChatReuseFoldTopCount", @"min": @1, @"max": @20, @"int": @YES,
@@ -3230,6 +3232,16 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         [weakSelf.tableView reloadData];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)reuseCopyFeatureDiag {
+    NSString *d = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseFeatureDiag"] ?: @"";
+    NSString *head = [NSString stringWithFormat:@"WeChatReuse %@ 功能诊断\n开关 原群名=%d 头像=%d 定位=%d 搜索=%d 退群=%d 右滑=%@ 左滑=%@\n",
+        kReusePluginVersion, ReuseHideGroupOrigNameEnabled(), ReuseRoundAvatarEnabled(), ReuseQuoteLocateEnabled(),
+        ReuseChatSearchButtonEnabled(), ReuseGroupLeaveTipEnabled(), ReuseSwipeActionName(NO), ReuseSwipeActionName(YES)];
+    [UIPasteboard generalPasteboard].string = [head stringByAppendingString:d];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"已复制" message:@"粘贴发给我就行。" preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 - (void)reuseShowSwipePickerLeft:(BOOL)left {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:left ? @"左滑消息" : @"右滑消息" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
@@ -5175,6 +5187,15 @@ static BOOL ReuseGroupLeaveTipEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseGroupLeaveTip"];
     return v ? [v boolValue] : YES;
 }
+static void ReuseDiagLog(NSString *line) {
+    @try {
+        NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatReuseFeatureDiag"] ?: @"";
+        NSString *all = [old stringByAppendingFormat:@"%@\n", line];
+        if (all.length > 6000) all = [all substringFromIndex:all.length - 6000];
+        [[NSUserDefaults standardUserDefaults] setObject:all forKey:@"WeChatReuseFeatureDiag"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    } @catch (__unused NSException *e) {}
+}
 static NSString *ReuseSwipeActionName(BOOL left) {
     NSString *v = [[NSUserDefaults standardUserDefaults] stringForKey:left ? @"WeChatReuseSwipeLeftAction" : @"WeChatReuseSwipeRightAction"];
     if (v.length) return v;
@@ -6344,12 +6365,15 @@ static __weak UITableView *gReuseQuoteTable = nil;
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
         CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
-        return fabs(v.x) > fabs(v.y) * 1.5;
+        BOOL ok = fabs(v.x) > fabs(v.y) * 1.5;
+        if (ok) ReuseDiagLog([NSString stringWithFormat:@"pan begin vx=%.0f vy=%.0f", v.x, v.y]);
+        return ok;
     }
     return YES;
 }
 - (void)onChatSearchTap:(UIBarButtonItem *)item {
     UIViewController *vc = objc_getAssociatedObject(item, &kReuseReturnBtnKey);
+    ReuseDiagLog([NSString stringWithFormat:@"search tap vc=%@", vc ? NSStringFromClass([vc class]) : @"nil"]);
     if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
         [(BaseMsgContentViewController *)vc onSearchButton:nil];
 }
@@ -6372,9 +6396,11 @@ static __weak UITableView *gReuseQuoteTable = nil;
 - (void)onSwipe:(UISwipeGestureRecognizer *)g {
     BOOL left = (g.direction == UISwipeGestureRecognizerDirectionLeft);
     NSString *action = ReuseSwipeActionName(left);
+    ReuseDiagLog([NSString stringWithFormat:@"swipe left=%d action=%@", left, action]);
     if ([action isEqualToString:@"无"]) return;
     UIView *cellView = g.view ?: objc_getAssociatedObject(g, &kReuseSwipeInstalledKey);
     CMessageWrap *wrap = ReuseWrapFromObject(cellView);
+    ReuseDiagLog([NSString stringWithFormat:@"swipe wrap=%@ cell=%@", wrap ? @"ok" : @"nil", NSStringFromClass([cellView class])]);
     if (!wrap) return;
     @try {
         if ([action isEqualToString:@"复用"]) {
@@ -6471,6 +6497,7 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     if (![vc respondsToSelector:@selector(onSearchButton:)]) return;
     NSMutableArray *items = [NSMutableArray arrayWithArray:vc.navigationItem.rightBarButtonItems ?: @[]];
     for (UIBarButtonItem *it in items) if (it.tag == 987660) return;
+    ReuseDiagLog([NSString stringWithFormat:@"search install items=%lu vc=%@", (unsigned long)items.count, NSStringFromClass([vc class])]);
     UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]
                                                                 style:UIBarButtonItemStylePlain
                                                                target:[ReuseFeatureHelper shared]
@@ -6492,6 +6519,11 @@ static void ReuseHideNavSubtitle(UIViewController *vc) {
         if ([v isKindOfClass:[UILabel class]] && [(UILabel *)v text].length) [labels addObject:v];
         [stack addObjectsFromArray:v.subviews];
     }
+    {
+        NSMutableString *info = [NSMutableString stringWithFormat:@"subtitle labels=%lu", (unsigned long)labels.count];
+        for (UILabel *l in labels) [info appendFormat:@" [%@ %.0f]", l.text, l.font.pointSize];
+        ReuseDiagLog(info);
+    }
     if (labels.count < 2) return;
     CGFloat maxFont = 0;
     for (UILabel *l in labels) maxFont = MAX(maxFont, l.font.pointSize);
@@ -6509,6 +6541,8 @@ static void ReuseCheckGroupLeave(id wrap) {
         NSString *content = nil;
         @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         if (![content isKindOfClass:[NSString class]]) return;
+        if ([content containsString:@"群聊"])
+            ReuseDiagLog([NSString stringWithFormat:@"leave-check content=%@", content.length > 200 ? [content substringToIndex:200] : content]);
         NSString *tip = nil;
         if ([content containsString:@"退出了群聊"]) {
             NSRange r = [content rangeOfString:@"退出了群聊"];
@@ -6594,8 +6628,8 @@ static void ReuseShowToast(NSString *text) {
             if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { chatVC = (UIViewController *)r; break; }
         }
         BOOL jumped = NO;
+        NSArray *nodes = nil;
         if (svrId && chatVC && tv) {
-            NSArray *nodes = nil;
             @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
             if ([nodes isKindOfClass:[NSArray class]]) {
                 for (NSUInteger i = 0; i < nodes.count; i++) {
@@ -6611,6 +6645,9 @@ static void ReuseShowToast(NSString *text) {
                 }
             }
         }
+        ReuseDiagLog([NSString stringWithFormat:@"quote svrId=%lld nodes=%lu jumped=%d content=%@",
+            svrId, (unsigned long)([nodes isKindOfClass:[NSArray class]] ? nodes.count : 0), jumped,
+            content.length > 200 ? [content substringToIndex:200] : (content ?: @"nil")]);
         if (!jumped) ReuseShowToast(@"原消息还没加载，往上翻一翻再点");
     } @catch (__unused NSException *e) { %orig; }
 }
