@@ -6369,12 +6369,9 @@ static __weak UIViewController *gReuseSearchVC = nil;
     if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
         @try {
             UIView *cellView = g.view;
-            UIView *bg = [(CommonMessageCellView *)cellView getBgImageView];
-            if (bg) {
-                CGRect bf = [bg convertRect:bg.bounds toView:cellView];
-                CGPoint p = [touch locationInView:cellView];
-                if (!CGRectContainsPoint(CGRectInset(bf, -6, -6), p)) return NO;
-            }
+            CGPoint p = [touch locationInView:cellView];
+            CGFloat w = cellView.bounds.size.width;
+            if (p.x < 52 || p.x > w - 60) return NO;
         } @catch (__unused NSException *e) {}
     }
     return YES;
@@ -6392,19 +6389,29 @@ static __weak UIViewController *gReuseSearchVC = nil;
     UIViewController *vc = gReuseSearchVC;
     ReuseDiagLog([NSString stringWithFormat:@"search tap vc=%@", vc ? NSStringFromClass([vc class]) : @"nil"]);
     @try {
+        id scene = nil;
+        @try { scene = [vc valueForKey:@"m_searchScene"]; } @catch (__unused NSException *e) {}
+        id helper = nil;
+        @try { helper = [vc valueForKey:@"m_oMsgSearchHelper"]; } @catch (__unused NSException *e) {}
+        id hscene = nil;
+        @try { hscene = [helper valueForKey:@"m_eMsgSearchHelperScene"]; } @catch (__unused NSException *e) {}
+        ReuseDiagLog([NSString stringWithFormat:@"search scene=%@ helper=%@ hscene=%@", scene, helper ? NSStringFromClass([helper class]) : @"nil", hscene]);
         Class infoCls = NSClassFromString(@"ChatRoomInfoViewController");
         id contact = nil;
         if ([vc respondsToSelector:@selector(getChatContact)]) contact = [vc performSelector:@selector(getChatContact)];
-        ReuseDiagLog([NSString stringWithFormat:@"search simulate infoCls=%@ contact=%@", infoCls, contact ? @"ok" : @"nil"]);
         if (infoCls && contact) {
             UIViewController *info = [[infoCls alloc] init];
             [info setValue:contact forKey:@"m_chatRoomContact"];
-            [vc.navigationController pushViewController:info animated:NO];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if ([info respondsToSelector:@selector(onSearchButton:)])
-                    [info performSelector:@selector(onSearchButton:) withObject:nil];
-            });
-            return;
+            if ([info respondsToSelector:@selector(initMsgSearchHelper:)]) {
+                ((void (*)(id, SEL, int))objc_msgSend)(info, @selector(initMsgSearchHelper:), 1);
+            }
+            id ih = nil;
+            @try { ih = [info valueForKey:@"m_oMsgSearchHelper"]; } @catch (__unused NSException *e) {}
+            ReuseDiagLog([NSString stringWithFormat:@"search info helper=%@", ih ? NSStringFromClass([ih class]) : @"nil"]);
+            if ([info respondsToSelector:@selector(onSearchButton:)]) {
+                [info performSelector:@selector(onSearchButton:) withObject:nil];
+                return;
+            }
         }
     } @catch (__unused NSException *e) {}
     if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
@@ -6600,9 +6607,13 @@ static void ReuseCheckGroupLeave(id wrap) {
         NSString *content = nil;
         @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         if (![content isKindOfClass:[NSString class]]) return;
-        if ([content containsString:@"群聊"] || [content containsString:@"退出"])
+        if ([content containsString:@"sysmsg"] || [content containsString:@"退出"])
             ReuseDiagLog([NSString stringWithFormat:@"leave-check content=%@", content.length > 600 ? [content substringToIndex:600] : content]);
         NSString *tip = nil;
+        if ([content containsString:@"delchatroommember"] || [content containsString:@"quitChatRoom"] ||
+            [content containsString:@"QuitChatRoom"]) {
+            tip = @"有人退出了群聊";
+        }
         if ([content containsString:@"退出了群聊"] && [content containsString:@"sysmsgtemplate"]) {
             NSString *name = @"有人";
             NSRange nr = [content rangeOfString:@"<nickname><![CDATA["];
@@ -6742,11 +6753,21 @@ static void ReuseShowToast(NSString *text) {
                 ![l.text containsString:@"正在输入"]) { l.hidden = YES; hid = YES; }
         }
         if (hid) {
-            for (UILabel *l in labels) {
-                if (l.hidden) continue;
-                CGRect f = l.frame;
-                f.origin.y = (self.bounds.size.height - f.size.height) / 2;
-                l.frame = f;
+            CGFloat cy = self.bounds.size.height / 2;
+            NSMutableArray *all = [NSMutableArray array];
+            NSMutableArray *st = [NSMutableArray arrayWithArray:self.subviews];
+            while (st.count) {
+                UIView *v = st.lastObject; [st removeLastObject];
+                [all addObject:v];
+                [st addObjectsFromArray:v.subviews];
+            }
+            for (UIView *v in all) {
+                if (v.hidden || v == self) continue;
+                if (v.bounds.size.height <= 0 || v.bounds.size.height > self.bounds.size.height) continue;
+                CGPoint c = [v.superview convertPoint:CGPointMake(0, cy) fromView:self];
+                CGPoint ctr = v.center;
+                ctr.y = c.y;
+                v.center = ctr;
             }
         }
     } @catch (__unused NSException *e) {}
