@@ -2814,62 +2814,14 @@ static const CGFloat kReuseCellIconX = 16, kReuseCellIconS = 29, kReuseCellTextX
 // 0.0-4：滑杆美化——轨道 5pt，已选那段是分组色的浅→深渐变；
 // 圆钮改小（直径 16pt），白底 + 分组色细圈 + 柔和阴影，按住时变成 19pt 并带一圈分组色光晕。
 // 圆钮图外面留透明边，点按范围不变小。按颜色缓存。
-static UIImage *ReuseTrackImage(UIColor *color, BOOL gradient) {
-    CGFloat h = 5, w = 11;
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h)];
-    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, w, h) cornerRadius:h / 2.0];
-        if (!gradient) { [color setFill]; [p fill]; return; }
-        CGContextRef c = ctx.CGContext;
-        [p addClip];
-        CGFloat hue = 0, sat = 0, bri = 0, al = 1;
-        UIColor *light = color;
-        if ([color getHue:&hue saturation:&sat brightness:&bri alpha:&al]) light = [UIColor colorWithHue:hue saturation:sat * 0.55 brightness:MIN(1, bri * 1.12) alpha:al];
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)@[(__bridge id)light.CGColor, (__bridge id)color.CGColor], NULL);
-        CGContextDrawLinearGradient(c, g, CGPointMake(0, 0), CGPointMake(w, 0), 0);
-        CGGradientRelease(g);
-        CGColorSpaceRelease(cs);
-    }];
-    return [img resizableImageWithCapInsets:UIEdgeInsetsMake(0, 5, 0, 5) resizingMode:UIImageResizingModeStretch];
-}
-static UIImage *ReuseThumbImage(UIColor *color, BOOL highlighted) {
-    CGFloat s = 28, d = highlighted ? 19 : 16;
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s)];
-    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGContextRef c = ctx.CGContext;
-        CGRect circle = CGRectMake((s - d) / 2.0, (s - d) / 2.0, d, d);
-        if (highlighted) {
-            [[color colorWithAlphaComponent:0.18] setFill];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, -4, -4)] fill];
-        }
-        CGContextSetShadowWithColor(c, CGSizeMake(0, 1), 2.5, [UIColor colorWithWhite:0 alpha:0.25].CGColor);
-        [[UIColor whiteColor] setFill];
-        [[UIBezierPath bezierPathWithOvalInRect:circle] fill];
-        CGContextSetShadowWithColor(c, CGSizeZero, 0, NULL);
-        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 0.75, 0.75)];
-        ring.lineWidth = 1.5;
-        [color setStroke];
-        [ring stroke];
-        [color setFill];
-        [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, d / 2.0 - 2.5, d / 2.0 - 2.5)] fill];
-    }];
-}
+// 滑杆用系统默认样子（和抖音插件一样），只把轨道色设成主色。
 static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
-    static NSCache *cache = nil;
-    if (!cache) cache = [NSCache new];
-    NSString *k = color.description;
-    NSArray *imgs = [cache objectForKey:k];
-    if (!imgs) {
-        imgs = @[ReuseTrackImage(color, NO), ReuseThumbImage(color, NO), ReuseThumbImage(color, YES)];
-        [cache setObject:imgs forKey:k];
-    }
-    static UIImage *maxT = nil;
-    if (!maxT) maxT = ReuseTrackImage([UIColor colorWithWhite:0.55 alpha:0.25], NO);
-    [slider setMinimumTrackImage:imgs[0] forState:UIControlStateNormal];
-    [slider setMaximumTrackImage:maxT forState:UIControlStateNormal];
-    [slider setThumbImage:imgs[1] forState:UIControlStateNormal];
-    [slider setThumbImage:imgs[2] forState:UIControlStateHighlighted];
+    [slider setMinimumTrackImage:nil forState:UIControlStateNormal];
+    [slider setMaximumTrackImage:nil forState:UIControlStateNormal];
+    [slider setThumbImage:nil forState:UIControlStateNormal];
+    [slider setThumbImage:nil forState:UIControlStateHighlighted];
+    slider.minimumTrackTintColor = color;
+    slider.tintColor = color;
 }
 
 @implementation ReuseSettingsViewController
