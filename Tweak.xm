@@ -452,7 +452,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-5";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
+static NSString * const kReusePluginVersion = @"0.0-6";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -554,12 +554,51 @@ static CMessageWrap *ReuseWrapFromObject(id obj) {
 }
 
 // 从一条消息里取可复用的文本
+// 从一段 XML/appmsg 里抠出第一个 <tag>...</tag> 的纯文字（支持 CDATA）。
+static NSString *ReuseXMLFirstTag(NSString *xml, NSString *tag) {
+    if (!xml.length || !tag.length) return nil;
+    NSString *open = [NSString stringWithFormat:@"<%@>", tag];
+    NSRange r = [xml rangeOfString:open];
+    if (r.location == NSNotFound) {
+        open = [NSString stringWithFormat:@"<%@ ", tag];   // 带属性的开标签
+        NSRange ra = [xml rangeOfString:open];
+        if (ra.location == NSNotFound) return nil;
+        NSRange gt = [xml rangeOfString:@">" options:0 range:NSMakeRange(ra.location, xml.length - ra.location)];
+        if (gt.location == NSNotFound) return nil;
+        r = NSMakeRange(ra.location, gt.location + 1 - ra.location);
+    }
+    NSString *rest = [xml substringFromIndex:r.location + r.length];
+    NSRange close = [rest rangeOfString:[NSString stringWithFormat:@"</%@>", tag]];
+    NSString *inner = close.location == NSNotFound ? rest : [rest substringToIndex:close.location];
+    inner = [inner stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([inner hasPrefix:@"<![CDATA["] ) {
+        inner = [inner substringFromIndex:9];
+        NSRange e = [inner rangeOfString:@"]]>"];
+        if (e.location != NSNotFound) inner = [inner substringToIndex:e.location];
+    }
+    return inner.length ? inner : nil;
+}
+
+// 复用取文本：文本消息直接给内容；引用/链接这类 appmsg 内容其实是一段 XML，
+// 直接填进输入框是乱码，所以这里抽 <title>（引用消息的正文就在这里）。
 static NSString *ReuseTextFromWrap(CMessageWrap *wrap) {
     if (!wrap) return nil;
     NSString *text = nil;
     @try { text = wrap.m_nsContent; } @catch (__unused NSException *e) {}
     if (!text.length) {
         @try { text = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
+    }
+    if (!text.length) return text;
+    // 是 appmsg XML 时抽正文；群消息会带「wxid:\n<xml>」前缀，一并剥掉。
+    NSString *probe = text;
+    NSRange nl = [probe rangeOfString:@"\n"];
+    if (nl.location != NSNotFound && nl.location < 60 && [[probe substringFromIndex:nl.location + 1] hasPrefix:@"<"])
+        probe = [probe substringFromIndex:nl.location + 1];
+    if ([probe hasPrefix:@"<"] && ([probe containsString:@"<appmsg"] || [probe containsString:@"<msg"] || [probe containsString:@"<refermsg"])) {
+        NSString *title = ReuseXMLFirstTag(probe, @"title");
+        if (title.length) return title;
+        NSString *des = ReuseXMLFirstTag(probe, @"des");
+        if (des.length) return des;
     }
     return text;
 }
@@ -738,6 +777,42 @@ static void ReuseFillInputBox(NSString *text) {
         [tv setNeedsLayout];
         ReuseHookLog([NSString stringWithFormat:@"fill: done len=%lu", (unsigned long)text.length]);
     });
+}
+
+// 复读：把一条消息原样再发一遍。原来只调 chatVC 的 AsyncSendMessage，一旦传进来的
+// chatVC 不对（从 cell 的 nextResponder 链找，可能拿到容器 VC）就没反应。这里稳一点：
+// 先用 ReuseFindVC 全窗口找到真正的 BaseMsgContentViewController，再在主线程发；
+// 每一步记诊断，方便没效果时回传排查。
+static void ReuseRepeatSend(UIViewController *preferVC, NSString *text) {
+    if (!text.length) return;
+    UIViewController *chatVC = nil;
+    if (preferVC && [preferVC respondsToSelector:@selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:)])
+        chatVC = preferVC;
+    if (!chatVC) {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            }
+        }
+    }
+    ReuseDiagLog([NSString stringWithFormat:@"repeat vc=%@ len=%lu", chatVC ? NSStringFromClass([chatVC class]) : @"nil", (unsigned long)text.length]);
+    if (chatVC && [chatVC respondsToSelector:@selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:)]) {
+        UIViewController *target = chatVC;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                [(BaseMsgContentViewController *)target AsyncSendMessage:text replyingMsg:nil referPartialInfo:nil isPasted:NO];
+                ReuseDiagLog(@"repeat sent via AsyncSendMessage");
+            } @catch (__unused NSException *e) {
+                ReuseDiagLog(@"repeat AsyncSendMessage threw, fallback fill");
+                ReuseFillInputBox(text);
+            }
+        });
+        return;
+    }
+    // 找不到可发消息的 VC，退回填入输入框（至少文本到位，用户手动点发送）。
+    ReuseDiagLog(@"repeat no sendable vc, fallback fill");
+    ReuseFillInputBox(text);
 }
 
 // 左滑「+」清空输入框：把输入栏文本置空，走 fill 那套联动
@@ -6353,104 +6428,16 @@ static __weak UIViewController *gReuseSearchVC = nil;
 
 @interface ReuseFeatureHelper : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
-- (void)onSwipe:(UISwipeGestureRecognizer *)g;
 - (void)onPan:(UIPanGestureRecognizer *)g;
 - (void)onReturnTap:(UIButton *)b;
 - (void)onChatSearchTap:(UIBarButtonItem *)item;
 @end
-@implementation ReuseFeatureHelper
-+ (instancetype)shared {
-    static ReuseFeatureHelper *h = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ h = [ReuseFeatureHelper new]; });
-    return h;
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
-        @try {
-            UIView *cellView = g.view;
-            CGPoint p = [touch locationInView:cellView];
-            CGFloat w = cellView.bounds.size.width;
-            if (p.x < 52 || p.x > w - 60) return NO;
-        } @catch (__unused NSException *e) {}
-    }
-    return YES;
-}
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
-        CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
-        BOOL ok = fabs(v.x) > fabs(v.y) * 1.5;
-        if (ok) ReuseDiagLog([NSString stringWithFormat:@"pan begin vx=%.0f vy=%.0f", v.x, v.y]);
-        return ok;
-    }
-    return YES;
-}
-- (void)onChatSearchTap:(UIBarButtonItem *)item {
-    UIViewController *vc = gReuseSearchVC;
-    ReuseDiagLog([NSString stringWithFormat:@"search tap vc=%@", vc ? NSStringFromClass([vc class]) : @"nil"]);
-    @try {
-        id scene = nil;
-        @try { scene = [vc valueForKey:@"m_searchScene"]; } @catch (__unused NSException *e) {}
-        id helper = nil;
-        @try { helper = [vc valueForKey:@"m_oMsgSearchHelper"]; } @catch (__unused NSException *e) {}
-        id hscene = nil;
-        @try { hscene = [helper valueForKey:@"m_eMsgSearchHelperScene"]; } @catch (__unused NSException *e) {}
-        ReuseDiagLog([NSString stringWithFormat:@"search scene=%@ helper=%@ hscene=%@", scene, helper ? NSStringFromClass([helper class]) : @"nil", hscene]);
-        Class infoCls = NSClassFromString(@"ChatRoomInfoViewController");
-        id contact = nil;
-        if ([vc respondsToSelector:@selector(getChatContact)]) contact = [vc performSelector:@selector(getChatContact)];
-        if (infoCls && contact) {
-            UIViewController *info = [[infoCls alloc] init];
-            [info setValue:contact forKey:@"m_chatRoomContact"];
-            if ([info respondsToSelector:@selector(initMsgSearchHelper:)]) {
-                ((void (*)(id, SEL, int))objc_msgSend)(info, @selector(initMsgSearchHelper:), 1);
-            }
-            id ih = nil;
-            @try { ih = [info valueForKey:@"m_oMsgSearchHelper"]; } @catch (__unused NSException *e) {}
-            ReuseDiagLog([NSString stringWithFormat:@"search info helper=%@", ih ? NSStringFromClass([ih class]) : @"nil"]);
-            UINavigationController *nav = vc.navigationController;
-            [nav pushViewController:info animated:NO];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if ([info respondsToSelector:@selector(onSearchButton:)])
-                    [info performSelector:@selector(onSearchButton:) withObject:nil];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    NSMutableArray *stack = [nav.viewControllers mutableCopy];
-                    if ([stack containsObject:info] && stack.lastObject != info) {
-                        [stack removeObject:info];
-                        [nav setViewControllers:stack animated:NO];
-                    }
-                });
-            });
-            return;
-        }
-    } @catch (__unused NSException *e) {}
-    if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
-        [(BaseMsgContentViewController *)vc onSearchButton:nil];
-}
-- (void)onPan:(UIPanGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateChanged) return;
-    CGPoint t = [g translationInView:g.view];
-    if (fabs(t.x) < 70 || fabs(t.x) < fabs(t.y) * 1.5) return;
-    [g setTranslation:CGPointZero inView:g.view];
-    g.enabled = NO; g.enabled = YES;
-    UISwipeGestureRecognizer *fake = [[UISwipeGestureRecognizer alloc] init];
-    fake.direction = t.x < 0 ? UISwipeGestureRecognizerDirectionLeft : UISwipeGestureRecognizerDirectionRight;
-    objc_setAssociatedObject(fake, &kReuseSwipeInstalledKey, g.view, OBJC_ASSOCIATION_ASSIGN);
-    [self onSwipe:fake];
-}
-- (void)onReturnTap:(UIButton *)b {
-    UITableView *tv = gReuseQuoteTable;
-    if (tv) [tv setContentOffset:gReuseQuoteReturnOffset animated:YES];
-    [b removeFromSuperview];
-}
-- (void)onSwipe:(UISwipeGestureRecognizer *)g {
-    BOOL left = (g.direction == UISwipeGestureRecognizerDirectionLeft);
+
+// 执行滑动动作（复用/引用/复读）。从 onPan 结束时调用。
+static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
     NSString *action = ReuseSwipeActionName(left);
     ReuseDiagLog([NSString stringWithFormat:@"swipe left=%d action=%@", left, action]);
-    ReuseHapticTick();
     if ([action isEqualToString:@"无"]) return;
-    UIView *cellView = g.view ?: objc_getAssociatedObject(g, &kReuseSwipeInstalledKey);
     CMessageWrap *wrap = ReuseWrapForCellView(cellView);
     ReuseDiagLog([NSString stringWithFormat:@"swipe wrap=%@ cell=%@", wrap ? @"ok" : @"nil", NSStringFromClass([cellView class])]);
     if (!wrap) return;
@@ -6460,7 +6447,6 @@ static __weak UIViewController *gReuseSearchVC = nil;
             if (t.length) ReuseFillInputBox(t);
             return;
         }
-        // 找聊天 VC 和输入栏
         UIViewController *chatVC = nil;
         for (UIResponder *r = cellView; r; r = r.nextResponder) {
             if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { chatVC = (UIViewController *)r; break; }
@@ -6488,10 +6474,96 @@ static __weak UIViewController *gReuseSearchVC = nil;
             }
         } else if ([action isEqualToString:@"复读"]) {
             NSString *t = ReuseTextFromWrap(wrap);
-            if (t.length && [chatVC respondsToSelector:@selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:)])
-                [(BaseMsgContentViewController *)chatVC AsyncSendMessage:t replyingMsg:nil referPartialInfo:nil isPasted:NO];
+            if (t.length) ReuseRepeatSend(chatVC, t);
         }
     } @catch (__unused NSException *e) {}
+}
+
+@implementation ReuseFeatureHelper
++ (instancetype)shared {
+    static ReuseFeatureHelper *h = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ h = [ReuseFeatureHelper new]; });
+    return h;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
+        @try {
+            UIView *cellView = g.view;
+            CGPoint p = [touch locationInView:cellView];
+            CGFloat w = cellView.bounds.size.width;
+            // 放宽可滑区：左边躲开头像（40pt），右边躲开系统返回边缘（44pt），中间整条气泡都能滑。
+            if (p.x < 40 || p.x > w - 44) return NO;
+        } @catch (__unused NSException *e) {}
+    }
+    return YES;
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
+        CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
+        // 更灵敏：水平分量占主即可起手（之前要 1.5 倍，偏钝）。
+        BOOL ok = fabs(v.x) > fabs(v.y) * 1.2;
+        return ok;
+    }
+    return YES;
+}
+- (void)onChatSearchTap:(UIBarButtonItem *)item {
+    UIViewController *vc = gReuseSearchVC;
+    if (!vc || ![vc isKindOfClass:[UIViewController class]] || !vc.view.window) {
+        // 复用按钮在别的会话还留着时，gReuseSearchVC 可能指向已离开的页；重新找当前聊天页。
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                UIViewController *f = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                if (f) vc = f;
+            }
+        }
+    }
+    ReuseDiagLog([NSString stringWithFormat:@"search tap vc=%@", vc ? NSStringFromClass([vc class]) : @"nil"]);
+    // onSearchButton: 就是群聊详情里那个「查找聊天内容」的入口（头文件 BaseMsgContentViewController.h），
+    // 直接在当前聊天页调它即可，不必新建 ChatRoomInfoViewController。
+    if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
+        [(BaseMsgContentViewController *)vc onSearchButton:nil];
+    else
+        ReuseDiagLog(@"search: vc has no onSearchButton:");
+}
+- (void)onPan:(UIPanGestureRecognizer *)g {
+    UIView *cell = g.view;
+    if (!cell) return;
+    const CGFloat TRIG = 56.0;          // 滑过这段距离就触发
+    CGPoint t = [g translationInView:cell];
+    if (g.state == UIGestureRecognizerStateChanged) {
+        if (fabs(t.x) < fabs(t.y) * 1.2) return;   // 竖向为主，交给列表滚动
+        // 气泡跟手平移；超过触发线后加阻尼（越拉越沉），到位有「要触发了」的手感。
+        CGFloat x = t.x;
+        CGFloat over = fabs(x) - TRIG;
+        if (over > 0) x = (x < 0 ? -1 : 1) * (TRIG + over * 0.35);
+        cell.transform = CGAffineTransformMakeTranslation(x, 0);
+        // 刚跨过触发线的一刻来一下轻震
+        BOOL armed = fabs(t.x) >= TRIG;
+        NSNumber *was = objc_getAssociatedObject(g, &kReuseSwipeInstalledKey);
+        if (armed && !was.boolValue) { ReuseHapticTick(); objc_setAssociatedObject(g, &kReuseSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        else if (!armed && was.boolValue) { objc_setAssociatedObject(g, &kReuseSwipeInstalledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return;
+    }
+    if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        objc_setAssociatedObject(g, &kReuseSwipeInstalledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        BOOL fire = (g.state == UIGestureRecognizerStateEnded) && fabs(t.x) >= TRIG && fabs(t.x) >= fabs(t.y) * 1.2;
+        BOOL left = t.x < 0;
+        // 气泡弹回原位
+        [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.4
+                            options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ cell.transform = CGAffineTransformIdentity; }
+                         completion:nil];
+        if (fire) ReusePerformSwipeAction(left, cell);
+        return;
+    }
+}
+- (void)onReturnTap:(UIButton *)b {
+    UITableView *tv = gReuseQuoteTable;
+    if (tv) [tv setContentOffset:gReuseQuoteReturnOffset animated:YES];
+    [b removeFromSuperview];
 }
 @end
 
@@ -6646,9 +6718,11 @@ static void ReuseCheckGroupLeave(id wrap) {
             if (gt.location != NSNotFound) name = [name substringFromIndex:gt.location + 1];
             if (name.length > 30 || !name.length) name = @"有人";
             tip = [NSString stringWithFormat:@"%@退出了群聊", name];
-        } else if ([content containsString:@"你已退出该群聊"]) {
+        } else if ([content containsString:@"你已退出该群聊"] || [content containsString:@"你已退出群聊"]) {
             tip = @"你已退出该群聊";
-        } else if ([content containsString:@"移出了群聊"]) {
+        } else if ([content containsString:@"移出了群聊"] || [content containsString:@"移出群聊"] || [content containsString:@"踢出"]) {
+            tip = @"有人被移出了群聊";
+        } else if ([content containsString:@"removed"] && [content containsString:@"group chat"]) {
             tip = @"有人被移出了群聊";
         }
         if (!tip) return;
@@ -6698,19 +6772,14 @@ static void ReuseShowToast(NSString *text) {
         @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         long long svrId = 0;
         if ([content isKindOfClass:[NSString class]]) {
-            for (NSString *tag in @[@"<svrid>", @"<svrId>", @"<refermsg>"]) {
-                NSRange r = [content rangeOfString:tag];
-                if (r.location != NSNotFound) {
-                    NSString *rest = [content substringFromIndex:r.location + r.length];
-                    if ([tag isEqualToString:@"<refermsg>"]) {
-                        NSRange r2 = [rest rangeOfString:@"<svrid>"];
-                        if (r2.location == NSNotFound) continue;
-                        rest = [rest substringFromIndex:r2.location + r2.length];
-                    }
-                    svrId = [rest longLongValue];
-                    if (svrId) break;
-                }
-            }
+            // 正路：被引用消息的 svrid 在 <refermsg> 里。用标签提取（能处理 CDATA/属性/换行），
+            // 直接 longLongValue 会被 <![CDATA[ 开头的 '<' 卡成 0，这正是之前跳不动的原因。
+            NSString *refer = ReuseXMLFirstTag(content, @"refermsg");
+            NSString *sid = refer.length ? ReuseXMLFirstTag(refer, @"svrid") : nil;
+            if (!sid.length) sid = ReuseXMLFirstTag(content, @"svrid");
+            if (!sid.length) sid = ReuseXMLFirstTag(content, @"svrId");
+            sid = [sid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            svrId = sid.longLongValue;
         }
         UIViewController *chatVC = nil;
         UITableView *tv = nil;
@@ -6746,9 +6815,50 @@ static void ReuseShowToast(NSString *text) {
 }
 %end
 
+// 标题栏：把「人数(21)」小字和「免打扰」铃铛，按主标题（备注名/群名）那行的中线垂直对齐。
+// 微信有时让它们贴着标题顶或底，看着没对齐。只动小字标签和小图标，不碰主标题和大容器。
+static void ReuseCenterTitleAux(UIView *titleView) {
+    @try {
+        NSMutableArray *labels = [NSMutableArray array];
+        NSMutableArray *images = [NSMutableArray array];
+        NSMutableArray *stack = [NSMutableArray arrayWithArray:titleView.subviews];
+        while (stack.count) {
+            UIView *v = stack.lastObject; [stack removeLastObject];
+            if (v.hidden) continue;
+            if ([v isKindOfClass:[UILabel class]] && [(UILabel *)v text].length) [labels addObject:v];
+            else if ([v isKindOfClass:[UIImageView class]] &&
+                     v.bounds.size.height > 0 && v.bounds.size.height <= 30 && v.bounds.size.width <= 30) [images addObject:v];
+            [stack addObjectsFromArray:v.subviews];
+        }
+        if (!labels.count) return;
+        UILabel *title = nil;
+        CGFloat maxFont = 0;
+        for (UILabel *l in labels) {
+            if ([l.text containsString:@"正在输入"]) continue;
+            if (l.font.pointSize > maxFont) { maxFont = l.font.pointSize; title = l; }
+        }
+        if (!title) return;
+        // 主标题在标题栏坐标系里的中线
+        CGPoint tc = [titleView convertPoint:CGPointMake(0, CGRectGetMidY(title.frame)) fromView:title.superview];
+        CGFloat midY = tc.y;
+        for (UILabel *l in labels) {
+            if (l == title || l.hidden) continue;
+            if (l.font.pointSize > maxFont - 1) continue;         // 和主标题一样大的不动（可能是双行标题）
+            CGPoint want = [l.superview convertPoint:CGPointMake(0, midY) fromView:titleView];
+            if (fabs(l.center.y - want.y) > 0.5) l.center = CGPointMake(l.center.x, want.y);
+        }
+        for (UIImageView *iv in images) {
+            if (iv.hidden) continue;
+            CGPoint want = [iv.superview convertPoint:CGPointMake(0, midY) fromView:titleView];
+            if (fabs(iv.center.y - want.y) > 0.5) iv.center = CGPointMake(iv.center.x, want.y);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
 %hook MMTitleView
 - (void)layoutSubviews {
     %orig;
+    ReuseCenterTitleAux(self);
     if (!ReuseHideGroupOrigNameEnabled()) return;
     @try {
         NSMutableArray *labels = [NSMutableArray array];
