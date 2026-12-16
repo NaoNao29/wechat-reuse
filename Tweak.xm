@@ -5795,46 +5795,48 @@ static NSArray *ReuseSortResortedSlots(NSArray *arr) {
     for (NSUInteger k = 0; k < slots.count; k++) m[[slots[k] unsignedIntegerValue]] = sorted[k][0];
     return m;
 }
-// 恢复用：消息按（时间, 本地ID）重排，时间条跟着它那一段走。
-// 每个时间条的锚 = 它下面第一条没被恢复的消息的时间；重排后时间条放在第一条时间 ≥ 锚的消息前面。
+// 恢复用：消息按（时间, 本地ID）重排，时间条按它自己显示的时间（showingTime）
+// 放回第一条时间 ≥ showingTime 的消息前面——这是微信重新进聊天时生成时间条的
+// 位置。之前按「下面第一条消息」记锚点，消息一跨段锚点就错，时间条总回错地方。
 static NSArray *ReuseSortRebuildWithBars(NSArray *arr, NSSet *restoredIDs) {
     NSMutableArray *msgs = [NSMutableArray array];      // @[obj, time, lid]
-    NSMutableArray *bars = [NSMutableArray array];      // @[obj, anchorTime]
-    NSMutableArray *pendingBars = [NSMutableArray array];
-    NSMutableArray *leading = [NSMutableArray array];   // 第一条消息之前、找不到锚的非消息节点
-    unsigned int pendingAnchor = 0;
+    NSMutableArray *bars = [NSMutableArray array];      // @[obj, anchorTime, 原顺序]
+    NSMutableArray *pending = [NSMutableArray array];   // 没有 showingTime 的非消息节点，锚 = 后面第一条消息的时间
+    Class tc = NSClassFromString(@"ChatTimeViewModel");
+    NSUInteger seq = 0;
     for (id o in arr) {
         CMessageWrap *w = [o isKindOfClass:%c(CMessageWrap)] ? o : ReuseWrapFromObjectDepth(o, 2, [NSMutableSet set]);
-        if (!w) { [pendingBars addObject:o]; continue; }
+        if (!w) {
+            unsigned int showing = 0;
+            if (tc && [o isKindOfClass:tc]) {
+                @try { showing = (unsigned int)[[o valueForKey:@"showingTime"] doubleValue]; } @catch (__unused NSException *e) {}
+            }
+            if (showing) [bars addObject:@[o, @(showing), @(seq++)]];
+            else [pending addObject:@[o, @(seq++)]];
+            continue;
+        }
         unsigned int lid = ReuseWrapLocalID(w), t = ReuseSortTime(w);
         [msgs addObject:@[o, @(t), @(lid)]];
-        if (pendingBars.count) {
-            if (!pendingAnchor || t < pendingAnchor) pendingAnchor = t;
-            if (![restoredIDs containsObject:@(lid)]) {
-                for (id b in pendingBars) [bars addObject:@[b, @(pendingAnchor)]];
-                [pendingBars removeAllObjects];
-                pendingAnchor = 0;
-            }
-        }
-    }
-    if (pendingBars.count && pendingAnchor) {
-        for (id b in pendingBars) [bars addObject:@[b, @(pendingAnchor)]];
-        [pendingBars removeAllObjects];
+        for (NSArray *p in pending) [bars addObject:@[p[0], @(t), p[1]]];
+        [pending removeAllObjects];
     }
     if (msgs.count < 2) return nil;
     NSArray *sorted = [msgs sortedArrayUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
         NSComparisonResult r = [a[1] compare:b[1]];
         return r != NSOrderedSame ? r : [a[2] compare:b[2]];
     }];
+    NSArray *sortedBars = [bars sortedArrayUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+        NSComparisonResult r = [a[1] compare:b[1]];
+        return r != NSOrderedSame ? r : [a[2] compare:b[2]];
+    }];
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:arr.count];
     NSUInteger bi = 0;
     for (NSArray *m in sorted) {
-        while (bi < bars.count && [bars[bi][1] unsignedIntValue] <= [m[1] unsignedIntValue]) { [out addObject:bars[bi][0]]; bi++; }
+        while (bi < sortedBars.count && [sortedBars[bi][1] unsignedIntValue] <= [m[1] unsignedIntValue]) { [out addObject:sortedBars[bi][0]]; bi++; }
         [out addObject:m[0]];
     }
-    for (; bi < bars.count; bi++) [out addObject:bars[bi][0]];
-    [out addObjectsFromArray:pendingBars];   // 最后一条消息之后的非消息节点（比如底部占位）留在最后
-    [out insertObjects:leading atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, leading.count)]];
+    for (; bi < sortedBars.count; bi++) [out addObject:sortedBars[bi][0]];
+    for (NSArray *p in pending) [out addObject:p[0]];   // 最后一条消息之后的非消息节点留在最后
     return out.count == arr.count ? out : nil;
 }
 static void ReuseSortReapplyVisible(UIViewController *chatVC);
@@ -5879,33 +5881,23 @@ static NSString *ReuseSortRestoreChat(UIViewController *chatVC, UITableView *tv)
         }
         if (ivs) free(ivs);
     }
-    // 时间条按拖动前记下的锚点放回去（锚点消息没加载就留着记录，下次再恢复）。
+    // 时间条位置已按 showingTime 在上面排好，这里只清掉拖动记录
+    // （旧锚点记法会记错，不再用它放位置；时间条节点没加载就留着记录）。
     if (barKeys.count) {
         @try {
             NSArray *nodes = [chatVC valueForKey:@"m_arrMessageNodeData"];
-            if ([nodes isKindOfClass:[NSArray class]] && nodes.count) {
-                NSMutableArray *arr = [nodes mutableCopy];
+            Class tc = NSClassFromString(@"ChatTimeViewModel");
+            if ([nodes isKindOfClass:[NSArray class]] && tc) {
                 for (NSString *bk in barKeys) {
                     unsigned int showing = (unsigned int)[[bk substringFromIndex:4] longLongValue];
-                    unsigned int anchorID = [m[bk] unsignedIntValue];
-                    NSInteger barAt = NSNotFound;
-                    for (NSUInteger i = 0; i < arr.count; i++) {
-                        id node = arr[i];
-                        Class tc = NSClassFromString(@"ChatTimeViewModel");
-                        if (tc && [node isKindOfClass:tc] &&
-                            (unsigned int)[[node valueForKey:@"showingTime"] doubleValue] == showing) { barAt = (NSInteger)i; break; }
+                    for (id node in nodes) {
+                        if ([node isKindOfClass:tc] &&
+                            (unsigned int)[[node valueForKey:@"showingTime"] doubleValue] == showing) {
+                            [m removeObjectForKey:bk];
+                            break;
+                        }
                     }
-                    NSInteger anchorAt = ReuseSortIndexOf(arr, anchorID);
-                    if (barAt == NSNotFound || anchorAt == NSNotFound) continue;
-                    id barNode = arr[(NSUInteger)barAt];
-                    [arr removeObjectAtIndex:(NSUInteger)barAt];
-                    anchorAt = ReuseSortIndexOf(arr, anchorID);
-                    if (anchorAt == NSNotFound) continue;
-                    [arr insertObject:barNode atIndex:(NSUInteger)anchorAt];
-                    [m removeObjectForKey:bk];
                 }
-                if ([nodes isKindOfClass:[NSMutableArray class]]) [(NSMutableArray *)nodes setArray:arr];
-                else [chatVC setValue:[arr copy] forKey:@"m_arrMessageNodeData"];
             }
         } @catch (__unused NSException *e) {}
     }
