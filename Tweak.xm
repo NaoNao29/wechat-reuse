@@ -440,6 +440,7 @@ static BOOL ReusePlusSwipeClearEnabled(void);
 static BOOL ReuseClownEnabled(void);
 static BOOL ReuseAntiRecallEnabled(void);
 static BOOL ReuseMsgSortEnabled(void);
+static BOOL ReuseHideScreenshotForwardEnabled(void);
 static void ReuseAntiRecallRefreshVisibleLabels(void);
 static CGFloat ReuseAntiRecallLabelFontSize(void);
 static CGFloat ReuseAntiRecallLabelWeight(void);
@@ -3076,6 +3077,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": @"WeChatReuseEmoticonCornerRadius", @"min": @0, @"max": @30,
               @"get": ^CGFloat { return ReuseEmoticonCornerRadius(); }, @"fmt": num},
             @{@"k": @"sw", @"t": @"多选拖动排序", @"i": @"line.3.horizontal", @"c": teal, @"tag": @40},
+            @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"eye.slash", @"c": teal, @"tag": @41},
             @{@"k": @"nav", @"t": @"复制排序诊断", @"i": @"doc.on.doc", @"c": teal, @"sel": @"reuseCopySortDiag"},
         ]},
         @{@"h": @"会话列表", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。", @"rows": @[
@@ -3160,6 +3162,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             case 19: sw.on = ReuseAntiRecallEnabled(); break;
             case 30: sw.on = ReuseRoundBubbleEnabled(); break;
             case 40: sw.on = ReuseMsgSortEnabled(); break;
+            case 41: sw.on = ReuseHideScreenshotForwardEnabled(); break;
             default: break;
         }
     } else {
@@ -3275,6 +3278,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         case 19: key = @"WeChatReuseAntiRecallEnabled"; break;
         case 30: key = @"WeChatReuseRoundBubbleEnabled"; break;
         case 40: key = @"WeChatReuseMsgSortEnabled"; break;
+        case 41: key = @"WeChatReuseHideScreenshotForward"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
@@ -5108,6 +5112,9 @@ static BOOL ReuseMsgSortEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseMsgSortEnabled"];
     return v ? [v boolValue] : YES;
 }
+static BOOL ReuseHideScreenshotForwardEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseHideScreenshotForward"];
+}
 static UIViewController *ReuseSortChatVCForView(UIView *v) {
     Class c1 = NSClassFromString(@"BaseMsgContentViewController");
     if (!c1) return nil;
@@ -6206,6 +6213,41 @@ static void ReuseSortReapplyVisible(UIViewController *chatVC) {
         [[NSUserDefaults standardUserDefaults] setObject:all forKey:kReuseSortDiagKey];
     } @catch (__unused NSException *e) {}
     %orig;
+}
+%end
+
+// 截图后右下角的「转发截图」入口（MMScreenShotForwardView 装着 entries，
+// 每项 MMScreenShotEntry 有 title）。开关打开时把标题带「转发」的项拿掉，
+// 拿完没有了就整块藏起来，其他入口（AI 等）不受影响。
+%hook MMScreenShotForwardView
+- (void)configureWithEntries:(id)entries {
+    if (ReuseHideScreenshotForwardEnabled() && [entries isKindOfClass:[NSArray class]]) {
+        NSMutableArray *kept = [NSMutableArray array];
+        for (id e in (NSArray *)entries) {
+            NSString *title = nil;
+            @try { title = [e valueForKey:@"title"]; } @catch (__unused NSException *ex) {}
+            if ([title isKindOfClass:[NSString class]] && [title containsString:@"转发"]) continue;
+            [kept addObject:e];
+        }
+        %orig(kept);
+        if (!kept.count) ((UIView *)self).hidden = YES;
+        return;
+    }
+    %orig;
+}
+- (void)layoutSubviews {
+    %orig;
+    if (ReuseHideScreenshotForwardEnabled()) {
+        NSArray *entries = nil;
+        @try { entries = [self valueForKey:@"entries"]; } @catch (__unused NSException *e) {}
+        BOOL anyVisible = NO;
+        for (id e in ([entries isKindOfClass:[NSArray class]] ? entries : @[])) {
+            NSString *title = nil;
+            @try { title = [e valueForKey:@"title"]; } @catch (__unused NSException *ex) {}
+            if (!([title isKindOfClass:[NSString class]] && [title containsString:@"转发"])) { anyVisible = YES; break; }
+        }
+        if (!anyVisible) ((UIView *)self).hidden = YES;
+    }
 }
 %end
 
