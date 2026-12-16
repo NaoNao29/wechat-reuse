@@ -290,6 +290,10 @@
 @end
 
 // 菜单内容视图（头文件 MMMenuContentView.h）
+// 截图转发入口视图（头文件 MMScreenShotForwardView.h）
+@interface MMScreenShotForwardView : UIView
+- (void)configureWithEntries:(id)entries;
+@end
 @interface MMMenuContentView : UIView
 - (void)updateWithData:(id)data animated:(BOOL)animated;
 - (void)setCustomBackgroundColor:(id)color;
