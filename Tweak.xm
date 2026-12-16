@@ -6346,6 +6346,7 @@ static char kReuseSwipeInstalledKey;
 static char kReuseReturnBtnKey;
 static CGPoint gReuseQuoteReturnOffset;
 static __weak UITableView *gReuseQuoteTable = nil;
+static __weak UIViewController *gReuseSearchVC = nil;
 
 @interface ReuseFeatureHelper : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
@@ -6372,7 +6373,7 @@ static __weak UITableView *gReuseQuoteTable = nil;
     return YES;
 }
 - (void)onChatSearchTap:(UIBarButtonItem *)item {
-    UIViewController *vc = objc_getAssociatedObject(item, &kReuseReturnBtnKey);
+    UIViewController *vc = gReuseSearchVC;
     ReuseDiagLog([NSString stringWithFormat:@"search tap vc=%@", vc ? NSStringFromClass([vc class]) : @"nil"]);
     if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
         [(BaseMsgContentViewController *)vc onSearchButton:nil];
@@ -6399,7 +6400,7 @@ static __weak UITableView *gReuseQuoteTable = nil;
     ReuseDiagLog([NSString stringWithFormat:@"swipe left=%d action=%@", left, action]);
     if ([action isEqualToString:@"无"]) return;
     UIView *cellView = g.view ?: objc_getAssociatedObject(g, &kReuseSwipeInstalledKey);
-    CMessageWrap *wrap = ReuseWrapFromObject(cellView);
+    CMessageWrap *wrap = ReuseWrapForCellView(cellView);
     ReuseDiagLog([NSString stringWithFormat:@"swipe wrap=%@ cell=%@", wrap ? @"ok" : @"nil", NSStringFromClass([cellView class])]);
     if (!wrap) return;
     @try {
@@ -6434,6 +6435,20 @@ static __weak UITableView *gReuseQuoteTable = nil;
 }
 @end
 
+static CMessageWrap *ReuseWrapForCellView(UIView *cellView) {
+    @try {
+        if ([cellView respondsToSelector:@selector(getCurrentMessageWrap)]) {
+            id w = [cellView performSelector:@selector(getCurrentMessageWrap)];
+            if (w) return w;
+        }
+    } @catch (__unused NSException *e) {}
+    @try {
+        id vm = [(CommonMessageCellView *)cellView viewModel];
+        id w = [vm valueForKey:@"messageWrap"];
+        if (w) return w;
+    } @catch (__unused NSException *e) {}
+    return ReuseWrapFromObject(cellView);
+}
 static void ReuseApplyCellExtras(UIView *cellView) {
     if (ReuseRoundAvatarEnabled()) {
         id head = nil;
@@ -6503,7 +6518,7 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
                                                                target:[ReuseFeatureHelper shared]
                                                                action:@selector(onChatSearchTap:)];
     search.tag = 987660;
-    objc_setAssociatedObject(search, &kReuseReturnBtnKey, vc, OBJC_ASSOCIATION_ASSIGN);
+    gReuseSearchVC = vc;
     [items addObject:search];
     vc.navigationItem.rightBarButtonItems = items;
 }
@@ -6514,6 +6529,10 @@ static void ReuseHideNavSubtitle(UIViewController *vc) {
     if (!bar) return;
     NSMutableArray *labels = [NSMutableArray array];
     NSMutableArray *stack = [NSMutableArray arrayWithObject:bar];
+    if (vc.navigationItem.titleView) [stack addObject:vc.navigationItem.titleView];
+    ReuseDiagLog([NSString stringWithFormat:@"subtitle titleView=%@ navTitle=%@",
+        vc.navigationItem.titleView ? NSStringFromClass([vc.navigationItem.titleView class]) : @"nil",
+        vc.navigationItem.title ?: @"nil"]);
     while (stack.count) {
         UIView *v = stack.lastObject; [stack removeLastObject];
         if ([v isKindOfClass:[UILabel class]] && [(UILabel *)v text].length) [labels addObject:v];
@@ -6542,9 +6561,19 @@ static void ReuseCheckGroupLeave(id wrap) {
         @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         if (![content isKindOfClass:[NSString class]]) return;
         if ([content containsString:@"群聊"])
-            ReuseDiagLog([NSString stringWithFormat:@"leave-check content=%@", content.length > 200 ? [content substringToIndex:200] : content]);
+            ReuseDiagLog([NSString stringWithFormat:@"leave-check content=%@", content.length > 600 ? [content substringToIndex:600] : content]);
         NSString *tip = nil;
-        if ([content containsString:@"退出了群聊"]) {
+        if ([content containsString:@"退出了群聊"] && [content containsString:@"sysmsgtemplate"]) {
+            NSString *name = @"有人";
+            NSRange nr = [content rangeOfString:@"<nickname><![CDATA["];
+            if (nr.location != NSNotFound) {
+                NSString *rest = [content substringFromIndex:nr.location + nr.length];
+                NSRange end = [rest rangeOfString:@"]]>"];
+                if (end.location != NSNotFound && end.location > 0 && end.location < 40)
+                    name = [rest substringToIndex:end.location];
+            }
+            tip = [NSString stringWithFormat:@"%@退出了群聊", name];
+        } else if ([content containsString:@"退出了群聊"]) {
             NSRange r = [content rangeOfString:@"退出了群聊"];
             NSString *name = r.location > 0 ? [content substringToIndex:r.location] : @"有人";
             name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -6600,7 +6629,7 @@ static void ReuseShowToast(NSString *text) {
     @try {
         ReuseQuoteTapWillJump(self);
         // 从引用消息内容里抠被引用消息的 svr id，在已加载节点里找它滚过去
-        CMessageWrap *wrap = ReuseWrapFromObject(self);
+        CMessageWrap *wrap = ReuseWrapForCellView(self);
         NSString *content = nil;
         @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
         long long svrId = 0;
@@ -6655,6 +6684,7 @@ static void ReuseShowToast(NSString *text) {
 
 %hook MMTitleView
 - (void)setSubTitle:(id)subTitle {
+    ReuseDiagLog([NSString stringWithFormat:@"MMTitleView setSubTitle=%@", subTitle ?: @"nil"]);
     if (ReuseHideGroupOrigNameEnabled() && [subTitle isKindOfClass:[NSString class]] &&
         [(NSString *)subTitle length] && ![(NSString *)subTitle containsString:@"正在输入"]) {
         %orig(nil);
