@@ -177,7 +177,8 @@
 - (id)textView;
 - (id)getGrowTextView;
 - (id)fakeTextBackgroundView;
-- (void)replyMessage:(id)wrap;   // 引用一条消息（头文件 MMInputToolView.h）
+- (void)replyMessage:(id)wrap;
+- (void)replyMessage:(id)wrap becomeFirstResponder:(BOOL)b showDisplayName:(BOOL)s;   // 引用一条消息（头文件 MMInputToolView.h）
 @end
 
 @interface CMessageContentViewController : UIViewController
@@ -6408,10 +6409,20 @@ static __weak UIViewController *gReuseSearchVC = nil;
             id ih = nil;
             @try { ih = [info valueForKey:@"m_oMsgSearchHelper"]; } @catch (__unused NSException *e) {}
             ReuseDiagLog([NSString stringWithFormat:@"search info helper=%@", ih ? NSStringFromClass([ih class]) : @"nil"]);
-            if ([info respondsToSelector:@selector(onSearchButton:)]) {
-                [info performSelector:@selector(onSearchButton:) withObject:nil];
-                return;
-            }
+            UINavigationController *nav = vc.navigationController;
+            [nav pushViewController:info animated:NO];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if ([info respondsToSelector:@selector(onSearchButton:)])
+                    [info performSelector:@selector(onSearchButton:) withObject:nil];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    NSMutableArray *stack = [nav.viewControllers mutableCopy];
+                    if ([stack containsObject:info] && stack.lastObject != info) {
+                        [stack removeObject:info];
+                        [nav setViewControllers:stack animated:NO];
+                    }
+                });
+            });
+            return;
         }
     } @catch (__unused NSException *e) {}
     if (vc && [vc respondsToSelector:@selector(onSearchButton:)])
@@ -6464,14 +6475,16 @@ static __weak UIViewController *gReuseSearchVC = nil;
                 if ([v isKindOfClass:toolCls]) { tool = v; break; }
                 [stack addObjectsFromArray:v.subviews];
             }
-            if (tool && [tool respondsToSelector:@selector(replyMessage:)]) {
-                [(MMInputToolView *)tool replyMessage:wrap];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (tool && [tool respondsToSelector:@selector(replyMessage:becomeFirstResponder:showDisplayName:)]) {
+                [(MMInputToolView *)tool replyMessage:wrap becomeFirstResponder:NO showDisplayName:YES];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     @try {
                         id tv = [tool valueForKey:@"textView"];
                         if ([tv respondsToSelector:@selector(becomeFirstResponder)]) [tv becomeFirstResponder];
                     } @catch (__unused NSException *e) {}
                 });
+            } else if (tool && [tool respondsToSelector:@selector(replyMessage:)]) {
+                [(MMInputToolView *)tool replyMessage:wrap];
             }
         } else if ([action isEqualToString:@"复读"]) {
             NSString *t = ReuseTextFromWrap(wrap);
@@ -6765,9 +6778,17 @@ static void ReuseShowToast(NSString *text) {
                 if (v.hidden || v == self) continue;
                 if (v.bounds.size.height <= 0 || v.bounds.size.height > self.bounds.size.height) continue;
                 CGPoint c = [v.superview convertPoint:CGPointMake(0, cy) fromView:self];
-                CGPoint ctr = v.center;
-                ctr.y = c.y;
-                v.center = ctr;
+                if ([v isKindOfClass:[UILabel class]]) {
+                    UILabel *l = (UILabel *)v;
+                    CGRect f = l.frame;
+                    CGFloat baseline = c.y + l.font.ascender - l.font.lineHeight / 2;
+                    f.origin.y = baseline - l.font.ascender + (f.size.height - l.font.lineHeight) / 2;
+                    l.frame = f;
+                } else {
+                    CGPoint ctr = v.center;
+                    ctr.y = c.y;
+                    v.center = ctr;
+                }
             }
         }
     } @catch (__unused NSException *e) {}
