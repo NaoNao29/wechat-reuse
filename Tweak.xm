@@ -7303,7 +7303,7 @@ static CGFloat ReuseImageVisualCenterOffset(UIImage *img, CGFloat viewH) {
             CGImageRef cg = img.CGImage;
             size_t W = cg ? CGImageGetWidth(cg) : 0, H = cg ? CGImageGetHeight(cg) : 0;
             if (W && H && W <= 256 && H <= 256) {
-                uint8_t *buf = calloc(W * H, 1);
+                uint8_t *buf = (uint8_t *)calloc(W * H, 1);
                 CGContextRef ctx = CGBitmapContextCreate(buf, W, H, 8, W, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
                 if (ctx) {
                     CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), cg);
