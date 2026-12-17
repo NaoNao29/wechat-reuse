@@ -3554,11 +3554,14 @@ static void ReusePanelStyleCell(ReuseSettingCell *c) {
     if (![c.backgroundView.subviews.firstObject isKindOfClass:[UIView class]] || c.backgroundView.tag != 9301) {
         UIView *holder = [[UIView alloc] init];
         holder.tag = 9301;
-        UIView *card = [[UIView alloc] init];
+        // r6：iOS 26 每行也是液态玻璃卡片；更早的系统还是半透明白卡片
+        UIVisualEffect *rowGlass = ReuseLiquidGlassEffect();
+        UIView *card = rowGlass ? [[UIVisualEffectView alloc] initWithEffect:rowGlass] : [[UIView alloc] init];
+        card.userInteractionEnabled = NO;
         card.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         card.layer.cornerRadius = 14;
         card.layer.cornerCurve = kCACornerCurveContinuous;
-        card.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:1 alpha:0.62], [UIColor colorWithWhite:1 alpha:0.10]);
+        if (!rowGlass) card.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:1 alpha:0.62], [UIColor colorWithWhite:1 alpha:0.10]);
         [holder addSubview:card];
         c.backgroundView = holder;
         UIView *selHolder = [[UIView alloc] init];
@@ -3582,9 +3585,20 @@ static UIButton *ReusePanelRoundButton(NSString *symbol, void (^handler)(void)) 
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold];
     [b setImage:[UIImage systemImageNamed:symbol withConfiguration:cfg] forState:UIControlStateNormal];
     b.tintColor = [UIColor labelColor];
-    b.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:0 alpha:0.06], [UIColor colorWithWhite:1 alpha:0.14]);
     b.layer.cornerRadius = 15;
     b.frame = CGRectMake(0, 0, 30, 30);
+    UIVisualEffect *bg = ReuseLiquidGlassEffect();   // r6：✕ / 返回按钮也用液态玻璃
+    if (bg) {
+        UIVisualEffectView *gv = [[UIVisualEffectView alloc] initWithEffect:bg];
+        gv.frame = b.bounds;
+        gv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        gv.userInteractionEnabled = NO;
+        gv.layer.cornerRadius = 15;
+        [b insertSubview:gv atIndex:0];
+        dispatch_async(dispatch_get_main_queue(), ^{ if (b.imageView) [b bringSubviewToFront:b.imageView]; });
+    } else {
+        b.backgroundColor = ReusePanelDyn([UIColor colorWithWhite:0 alpha:0.06], [UIColor colorWithWhite:1 alpha:0.14]);
+    }
     return b;
 }
 static UIView *ReusePanelHeaderBar(UIViewController *vc, NSString *title, NSString *subtitle, BOOL showBack) {
@@ -3645,12 +3659,12 @@ static void ReusePanelLayoutHeaderBar(UIView *bar, CGFloat width) {
         CGFloat x0 = floor((width - (avS + gap + textW)) / 2.0);
         av.frame = CGRectMake(x0, 8, avS, avS);
         CGFloat tx = x0 + avS + gap;
-        if (s) {
-            t.frame = CGRectMake(tx, 9, textW, 21);
-            s.frame = CGRectMake(tx, 31, textW, 14);
-        } else {
-            t.frame = CGRectMake(tx, 17, textW, 22);
-        }
+        // r6：按两行字体的实际行高 + 2pt 行距算整块高度，整块中线对准头像中线
+        CGFloat midY = CGRectGetMidY(av.frame);
+        CGFloat th = ceil(t.font.lineHeight), sh = s ? ceil(s.font.lineHeight) : 0, lg = s ? 2 : 0;
+        CGFloat top = round(midY - (th + lg + sh) / 2.0);
+        t.frame = CGRectMake(tx, top, textW, th);
+        if (s) s.frame = CGRectMake(tx, top + th + lg, textW, sh);
     } else if (s) {
         t.frame = CGRectMake(56, 11, width - 112, 21);
         s.frame = CGRectMake(56, 32, width - 112, 14);
@@ -3871,6 +3885,7 @@ static void ReusePanelLayoutFooter(UITableView *tv, UILabel *l) {
 @property (nonatomic, strong) UIView *reuseDim;
 @property (nonatomic, strong) UIView *reuseShadow;
 @property (nonatomic, strong) UIView *reuseCard;
+@property (nonatomic, strong) UIVisualEffectView *reuseGlass;   // r6：iOS 26 液态玻璃本体，放在卡片外面（不被裁）
 @property (nonatomic, strong) UINavigationController *reuseNav;
 @property (nonatomic, strong) UIPercentDrivenInteractiveTransition *reuseInteractive;
 @property (nonatomic, assign) BOOL reusePresenting;
@@ -3916,7 +3931,20 @@ static UIViewController *ReusePanelOwner(UIViewController *vc) {
     self.reuseCard.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
     [self.view addSubview:self.reuseCard];
     UIVisualEffect *glass = ReuseLiquidGlassEffect();
-    UIVisualEffectView *bg = [[UIVisualEffectView alloc] initWithEffect:glass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    if (glass) {
+        // r6：真液态玻璃。玻璃视图自己做圆角，不放进裁切容器、不加白边/白底/高光，边缘折射和高光才出得来。
+        // 卡片只负责裁内容（表格滚动不出圆角），本身透明。
+        self.reuseShadow.layer.shadowOpacity = 0.12;
+        self.reuseCard.layer.borderWidth = 0;
+        UIVisualEffectView *gv = [[UIVisualEffectView alloc] initWithEffect:glass];
+        gv.userInteractionEnabled = NO;
+        gv.layer.cornerRadius = 30;
+        gv.layer.cornerCurve = kCACornerCurveContinuous;
+        [self.view insertSubview:gv belowSubview:self.reuseCard];
+        self.reuseGlass = gv;
+    }
+    UIVisualEffectView *bg = glass ? nil : [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    if (bg) {
     bg.frame = self.reuseCard.bounds;
     bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     bg.userInteractionEnabled = NO;
@@ -3932,6 +3960,7 @@ static UIViewController *ReusePanelOwner(UIViewController *vc) {
     [tint.layer addSublayer:sheen];
     [bg.contentView addSubview:tint];
     [self.reuseCard addSubview:bg];
+    }
 
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[[ReusePanelRootController alloc] init]];
     [nav setNavigationBarHidden:YES animated:NO];
@@ -3962,9 +3991,14 @@ static UIViewController *ReusePanelOwner(UIViewController *vc) {
     self.reuseShadow.bounds = self.reuseCard.bounds;
     self.reuseShadow.center = c;
     self.reuseShadow.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.reuseShadow.bounds cornerRadius:30].CGPath;
+    if (self.reuseGlass && CGAffineTransformIsIdentity(self.reuseCard.transform)) {
+        self.reuseGlass.bounds = self.reuseCard.bounds;
+        self.reuseGlass.center = c;
+    }
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
     [super traitCollectionDidChange:prev];
+    if (self.reuseGlass) return;
     self.reuseCard.layer.borderColor = [UIColor colorWithWhite:1 alpha:self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? 0.22 : 0.45].CGColor;
 }
 - (void)viewDidDisappear:(BOOL)animated {
@@ -4060,7 +4094,8 @@ static UIViewController *ReusePanelOwner(UIViewController *vc) {
 - (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)ctx { return self.reusePresenting ? 0.5 : 0.28; }
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)ctx {
     UIView *container = [ctx containerView];
-    NSArray *parts = @[self.reuseCard, self.reuseShadow];
+    NSMutableArray *parts = [NSMutableArray arrayWithObjects:self.reuseCard, self.reuseShadow, nil];
+    if (self.reuseGlass) [parts addObject:self.reuseGlass];
     if (self.reusePresenting) {
         self.view.frame = container.bounds;
         [container addSubview:self.view];
@@ -7412,59 +7447,22 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     UIColor *tint = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor whiteColor] : [UIColor blackColor];
     }];
-    // r5：目标大小 = 旁边「…」那张图的大小（取不到按 24pt）
-    CGSize box = CGSizeMake(24, 24);
-    for (UIBarButtonItem *it in items) {
-        UIImage *mi = it.image;
-        if (!mi && [it.customView isKindOfClass:[UIButton class]]) mi = [(UIButton *)it.customView currentImage];
-        if (mi && mi.size.width > 4 && mi.size.height > 4 && mi.size.width <= 40 && mi.size.height <= 40) { box = mi.size; break; }
-    }
-    // r5：先用微信自己的放大镜图标，取不到再用系统符号
-    UIImage *base = nil; NSString *baseName = nil;
-    for (NSString *nm in @[@"icons_outlined_search", @"icons_outlined_search_new", @"icons_filled_search", @"SearchIcon", @"searchbar_icon"]) {
+    // r6：不再用自定义视图（iOS 26 导航栏会把它拉大发糊）。改成和「…」一样的普通图片按钮，尺寸由系统定。
+    // 颜色写进符号本身（palette + 原色渲染，动态色浅黑深白），微信的蓝色 tint 改不到它。
+    UIImage *glyph = nil; NSString *srcName = nil;
+    for (NSString *nm in @[@"icons_outlined_search", @"icons_outlined_search_new", @"icons_filled_search"]) {
         UIImage *im = [UIImage imageNamed:nm];
-        if (im && im.size.width > 0) { base = im; baseName = nm; break; }
+        if (im && im.size.width > 0 && im.size.width <= 30) { glyph = [im imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal]; srcName = nm; break; }
     }
-    if (!base) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:box.height * 0.72 weight:UIImageSymbolWeightRegular];
-        base = [UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg];
-        baseName = @"sf:magnifyingglass";
+    if (!glyph) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightRegular scale:UIImageSymbolScaleMedium];
+        if (@available(iOS 15.0, *)) cfg = [cfg configurationByApplyingConfiguration:[UIImageSymbolConfiguration configurationWithPaletteColors:@[tint]]];
+        glyph = [[UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg] imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
+        srcName = @"sf:magnifyingglass@17";
     }
-    ReuseDiagLog([NSString stringWithFormat:@"search icon src=%@ size=%.1fx%.1f box=%.1fx%.1f", baseName, base.size.width, base.size.height, box.width, box.height]);
-    UIImageAsset *asset = [[UIImageAsset alloc] init];
-    UITraitCollection *lightT = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight];
-    UITraitCollection *darkT = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark];
-    UIImage *(^bake)(UIColor *) = ^UIImage *(UIColor *col) {
-        UIImage *tinted = [[base imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] imageWithTintColor:col renderingMode:UIImageRenderingModeAlwaysOriginal];
-        CGSize src = base.size;
-        if (src.width <= 0 || src.height <= 0) src = box;
-        CGFloat k = MIN(1.0, MIN(box.width / src.width, box.height / src.height));   // 只缩不放
-        CGSize dst = CGSizeMake(src.width * k, src.height * k);
-        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-        fmt.opaque = NO;
-        fmt.scale = [UIScreen mainScreen].scale;
-        UIGraphicsImageRenderer *rr = [[UIGraphicsImageRenderer alloc] initWithSize:box format:fmt];
-        UIImage *bmp = [rr imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
-            [tinted drawInRect:CGRectMake((box.width - dst.width) / 2.0, (box.height - dst.height) / 2.0, dst.width, dst.height)];
-        }];
-        return [bmp imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-    };
-    UIImage *lightImg = bake([UIColor blackColor]);
-    UIImage *darkImg = bake([UIColor whiteColor]);
-    [asset registerImage:lightImg withTraitCollection:lightT];
-    [asset registerImage:darkImg withTraitCollection:darkT];
-    UIImage *glyph = [asset imageWithTraitCollection:vc.traitCollection];
-    if (!glyph || glyph.size.width <= 0) glyph = vc.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? darkImg : lightImg;
-    UIButton *sbtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    [sbtn setImage:glyph forState:UIControlStateNormal];
-    sbtn.imageView.contentMode = UIViewContentModeCenter;
-    sbtn.frame = CGRectMake(0, 0, 36, 44);
-    // r5：iOS 26 导航栏会按约束重新算自定义按钮大小（frame 不算数），把图拉大。钉死宽高。
-    sbtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [sbtn.widthAnchor constraintEqualToConstant:36].active = YES;
-    [sbtn.heightAnchor constraintEqualToConstant:44].active = YES;
-    [sbtn addTarget:[ReuseFeatureHelper shared] action:@selector(onChatSearchTap:) forControlEvents:UIControlEventTouchUpInside];
-    UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithCustomView:sbtn];
+    ReuseDiagLog([NSString stringWithFormat:@"search icon src=%@ size=%.1fx%.1f", srcName, glyph.size.width, glyph.size.height]);
+    UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:glyph style:UIBarButtonItemStylePlain
+                                                              target:[ReuseFeatureHelper shared] action:@selector(onChatSearchTap:)];
     search.tintColor = tint;
     search.tag = 987660;
     gReuseSearchVC = vc;
@@ -7804,7 +7802,7 @@ __attribute__((unused)) static CGFloat ReuseImageVisualCenterOffset(UIImage *img
             CGImageRef cg = img.CGImage;
             size_t W = cg ? CGImageGetWidth(cg) : 0, H = cg ? CGImageGetHeight(cg) : 0;
             if (W && H && W <= 256 && H <= 256) {
-                uint8_t *buf = (uint8_t *)calloc(W * H, 1);
+                uint8_t *buf = calloc(W * H, 1);
                 CGContextRef ctx = CGBitmapContextCreate(buf, W, H, 8, W, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
                 if (ctx) {
                     CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), cg);
@@ -7826,6 +7824,92 @@ __attribute__((unused)) static CGFloat ReuseImageVisualCenterOffset(UIImage *img
     return frac * viewH;
 }
 
+// r6：图片里真正画出来的部分（不透明像素外框）上下中点，占图高的比例。按图片指针缓存。
+static CGFloat ReuseImageInkMidFrac(UIImage *img) {
+    static NSMapTable *cache = nil;
+    if (!cache) cache = [NSMapTable weakToStrongObjectsMapTable];
+    if (!img || img.size.width <= 0 || img.size.height <= 0) return 0.5;
+    NSNumber *hit = [cache objectForKey:img];
+    if (hit) return hit.doubleValue;
+    size_t W = (size_t)ceil(img.size.width * 3), H = (size_t)ceil(img.size.height * 3);
+    CGFloat frac = 0.5;
+    if (W > 0 && H > 0 && W < 400 && H < 400) {
+        uint8_t *buf = calloc(W * H, 1);
+        CGContextRef ctx = CGBitmapContextCreate(buf, W, H, 8, W, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+        if (ctx) {
+            UIGraphicsPushContext(ctx);
+            CGContextTranslateCTM(ctx, 0, H); CGContextScaleCTM(ctx, 3, -3);
+            [img drawInRect:CGRectMake(0, 0, img.size.width, img.size.height)];
+            UIGraphicsPopContext();
+            long top = -1, bot = -1;
+            for (size_t y = 0; y < H; y++) {
+                BOOL ink = NO;
+                for (size_t x = 0; x < W; x++) if (buf[y * W + x] > 40) { ink = YES; break; }
+                if (ink) { if (top < 0) top = (long)y; bot = (long)y; }
+            }
+            if (top >= 0) frac = ((top + bot + 1) / 2.0) / (CGFloat)H;
+            CGContextRelease(ctx);
+        }
+        free(buf);
+    }
+    [cache setObject:@(frac) forKey:img];
+    return frac;
+}
+// r6：免打扰铃铛。诊断里从没出现过 bell 行，说明它不在标题视图里面。改到整个导航栏里找：
+// 标题右边 0~44pt、和标题上下有重叠、不超过 32pt 的小图片。按图里实际画出来的部分对齐标题文字框中线。
+static void ReuseAlignBell(UIView *titleView, UILabel *title) {
+    UIView *bar = titleView;
+    while (bar && ![bar isKindOfClass:[UINavigationBar class]]) bar = bar.superview;
+    if (!bar) bar = titleView.superview ?: titleView;
+    CGRect tt = [title convertRect:title.bounds toView:bar];
+    CGFloat textMid = CGRectGetMidY(tt);
+    // 「(21)」和群名一样大，是两个 label：右边界取同一行同字号的 label 合起来
+    NSMutableArray *ls = [NSMutableArray arrayWithArray:titleView.subviews];
+    int lg = 0;
+    while (ls.count && lg++ < 200) {
+        UIView *v = ls.lastObject; [ls removeLastObject];
+        [ls addObjectsFromArray:v.subviews];
+        if (v.hidden || ![v isKindOfClass:[UILabel class]] || v == title) continue;
+        UILabel *l = (UILabel *)v;
+        if (!l.text.length || fabs(l.font.pointSize - title.font.pointSize) > 1) continue;
+        CGRect lf = [l convertRect:l.bounds toView:bar];
+        if (fabs(CGRectGetMidY(lf) - textMid) > 6) continue;
+        tt = CGRectUnion(tt, lf);
+    }
+    NSMutableArray *stack = [NSMutableArray arrayWithArray:bar.subviews];
+    int guard = 0;
+    while (stack.count && guard++ < 600) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        if (v.hidden || v.alpha < 0.01) continue;
+        [stack addObjectsFromArray:v.subviews];
+        UIImage *img = nil;
+        if ([v isKindOfClass:[UIImageView class]]) img = [(UIImageView *)v image];
+        else if ([v isKindOfClass:[UIButton class]]) img = [(UIButton *)v currentImage];
+        if (!img) continue;
+        CGRect f = [v convertRect:v.bounds toView:bar];
+        if (f.size.width <= 0 || f.size.width > 32 || f.size.height > 32) continue;
+        if (CGRectGetMinX(f) < CGRectGetMaxX(tt) - 6 || CGRectGetMinX(f) > CGRectGetMaxX(tt) + 44) continue;
+        if (CGRectGetMaxY(f) < CGRectGetMinY(tt) || CGRectGetMinY(f) > CGRectGetMaxY(tt)) continue;
+        // 图片在框里的实际高度（aspect fit / center 都按图片原尺寸近似）
+        CGFloat imgH = MIN(f.size.height, img.size.height > 0 ? img.size.height : f.size.height);
+        CGFloat frac = ReuseImageInkMidFrac(img);
+        CGFloat inkOffset = (frac - 0.5) * imgH;               // 画出来的部分比框中线低多少
+        CGFloat wantMid = textMid - inkOffset;                  // 让「画出来的部分」的中线 = 文字中线
+        CGFloat curMid = CGRectGetMidY(f);
+        static NSString *lastSig = nil;
+        NSString *sig = [NSString stringWithFormat:@"%.1f|%.1f|%.2f", curMid, wantMid, frac];
+        if (![sig isEqualToString:lastSig]) {
+            lastSig = sig;
+            ReuseDiagLog([NSString stringWithFormat:@"bell %@ frame=%@ img=%.1fx%.1f ink=%.2f title=%@ mid %.1f -> %.1f",
+                NSStringFromClass([v class]), NSStringFromCGRect(f), img.size.width, img.size.height, frac, NSStringFromCGRect(tt), curMid, wantMid]);
+        }
+        if (fabs(curMid - wantMid) > 0.3) {
+            CGFloat dy = wantMid - curMid;
+            v.center = CGPointMake(v.center.x, v.center.y + dy);   // 平移量在 bar 和 superview 里一样（没有缩放）
+        }
+        break;
+    }
+}
 static void ReuseCenterTitleAux(UIView *titleView) {
     @try {
         NSMutableArray *labels = [NSMutableArray array];
@@ -7865,21 +7949,8 @@ static void ReuseCenterTitleAux(UIView *titleView) {
             CGPoint want = [l.superview convertPoint:CGPointMake(0, midY) fromView:titleView];
             if (fabs(l.center.y - want.y) > 0.5) l.center = CGPointMake(l.center.x, want.y);
         }
-        for (UIView *iv in images) {
-            if (iv.hidden) continue;
-            // 只动标题右边的小图标（免打扰铃铛之类），左边的不碰
-            CGRect ivf = [iv convertRect:iv.bounds toView:titleView];
-            CGRect ttf = [title convertRect:title.bounds toView:titleView];
-            if (CGRectGetMidX(ivf) < CGRectGetMidX(ttf)) continue;
-            // 0.0-7：不再按不透明像素中心（铃铛上的斜线把它往上带），改用图标框中线对汉字中线
-            CGPoint want = [iv.superview convertPoint:CGPointMake(0, iconMidY) fromView:titleView];
-            CGFloat wantY = want.y;
-            if (fabs(iv.center.y - wantY) > 0.3) {
-                ReuseDiagLog([NSString stringWithFormat:@"bell %@ y %.1f -> %.1f titleFrame=%@ font=%.1f", NSStringFromClass([iv class]), iv.center.y, wantY,
-                    NSStringFromCGRect(ttf), tf.pointSize]);
-                iv.center = CGPointMake(iv.center.x, wantY);
-            }
-        }
+        (void)images; (void)iconMidY;
+        ReuseAlignBell(titleView, title);
     } @catch (__unused NSException *e) {}
 }
 
@@ -7981,79 +8052,120 @@ static UINavigationController *ReuseNavOfView(UIView *v) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o {
     return [o.view isKindOfClass:[UIScrollView class]] || [o isKindOfClass:[UIPanGestureRecognizer class]];
 }
-// r5：跟手返回。滑动过程中不动导航栈：底下垫「上一页」截图（进页面时拍的），上面是当前页截图跟手。
-// 松手过线才真正无动画 pop，然后截图滑走；没过线截图弹回移除，页面从头到尾没动过（r4 取消后空白的原因就是提前 pop）。
-static UIView *gReuseEdgeBox = nil;
-static UIView *gReuseEdgeTop = nil;
+// r6：跟手返回。直接移动真实页面（nav.view，GPU 合成，不再现拍截图），按屏幕圆角裁切；
+// 底下垫「上一页」截图（进页面时拍的），带一点视差和变暗；阴影单独一层、固定路径。
+// 松手过线：弹簧动画滑走后才无动画 pop；没过线：弹回，导航栈从头到尾没动。
+static UIView *gReuseEdgePrev = nil, *gReuseEdgeDim = nil, *gReuseEdgeShadow = nil;
 static __weak UINavigationController *gReuseEdgeNav = nil;
+static BOOL gReuseEdgeLive = NO;
+static CGFloat gReuseEdgeOldRadius = 0;
+static BOOL gReuseEdgeOldMask = NO;
+static CGFloat ReuseDisplayCornerRadius(void) {
+    static CGFloat r = -1;
+    if (r < 0) {
+        r = 44;
+        @try { id v = [[UIScreen mainScreen] valueForKey:@"_displayCornerRadius"]; if ([v respondsToSelector:@selector(doubleValue)] && [v doubleValue] > 0) r = [v doubleValue]; } @catch (__unused NSException *e) {}
+    }
+    return r;
+}
+static void ReuseEdgeApply(UINavigationController *nav, CGFloat x) {
+    CGFloat w = nav.view.bounds.size.width;
+    CGFloat p = w > 0 ? MIN(1, MAX(0, -x / w)) : 0;
+    nav.view.transform = CGAffineTransformMakeTranslation(x, 0);
+    gReuseEdgeShadow.transform = CGAffineTransformMakeTranslation(x, 0);
+    gReuseEdgePrev.transform = CGAffineTransformMakeTranslation(w * 0.3 * (1 - p), 0);
+    gReuseEdgeDim.alpha = 0.12 * (1 - p);
+}
+static void ReuseEdgeCleanup(UINavigationController *nav) {
+    if (nav) {
+        nav.view.transform = CGAffineTransformIdentity;
+        nav.view.layer.cornerRadius = gReuseEdgeOldRadius;
+        nav.view.layer.masksToBounds = gReuseEdgeOldMask;
+    }
+    [gReuseEdgeShadow removeFromSuperview]; gReuseEdgeShadow = nil;
+    [gReuseEdgeDim removeFromSuperview]; gReuseEdgeDim = nil;
+    if (gReuseEdgePrev) { [gReuseEdgePrev removeFromSuperview]; gReuseEdgePrev.transform = CGAffineTransformIdentity; }
+    gReuseEdgePrev = nil;
+    gReuseEdgeLive = NO;
+}
 - (void)onEdge:(UIScreenEdgePanGestureRecognizer *)g {
     UIGestureRecognizerState st = g.state;
-    CGFloat tx = [g translationInView:g.view].x;
-    CGFloat vx = [g velocityInView:g.view].x;
+    UIView *ref = g.view.window ?: g.view;   // 页面本身在动，手指位移按窗口坐标算
+    CGFloat tx = [g translationInView:ref].x;
+    CGFloat vx = [g velocityInView:ref].x;
     if (st == UIGestureRecognizerStateBegan) {
         UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         [fb impactOccurred];
-        [gReuseEdgeBox removeFromSuperview]; gReuseEdgeBox = nil; gReuseEdgeTop = nil;
+        if (gReuseEdgeLive) ReuseEdgeCleanup(gReuseEdgeNav);
         UINavigationController *nav = ReuseNavOfView(g.view);
         gReuseEdgeNav = nav;
         if (!nav || nav.viewControllers.count < 2) return;   // 弹出页：松手时按距离关闭
         UIView *prev = objc_getAssociatedObject(nav.topViewController, &kReuseEdgePrevSnapKey);
-        UIWindow *win = nav.view.window;
-        UIView *cur = [nav.view snapshotViewAfterScreenUpdates:NO];
-        if (!win || !cur || !prev) { ReuseDiagLog(@"edge back no snapshot, fallback"); return; }
-        CGRect fr = [nav.view convertRect:nav.view.bounds toView:win];
-        UIView *box = [[UIView alloc] initWithFrame:fr];
-        box.clipsToBounds = YES;
-        box.userInteractionEnabled = YES;
+        UIView *host = nav.view.superview;
+        if (!prev || !host) { ReuseDiagLog(@"edge back no snapshot, fallback"); return; }
+        CGRect fr = nav.view.frame;
+        CGFloat R = ReuseDisplayCornerRadius();
         [prev removeFromSuperview];
         prev.transform = CGAffineTransformIdentity;
-        prev.frame = box.bounds;
-        [box addSubview:prev];
-        cur.frame = box.bounds;
-        cur.layer.shadowColor = [UIColor blackColor].CGColor;
-        cur.layer.shadowOpacity = 0.25;
-        cur.layer.shadowRadius = 10;
-        cur.layer.shadowOffset = CGSizeMake(3, 0);
-        cur.layer.shadowPath = [UIBezierPath bezierPathWithRect:cur.bounds].CGPath;
-        [box addSubview:cur];
-        [win addSubview:box];
-        gReuseEdgeBox = box; gReuseEdgeTop = cur;
+        prev.frame = fr;
+        [host insertSubview:prev belowSubview:nav.view];
+        UIView *dim = [[UIView alloc] initWithFrame:prev.bounds];
+        dim.backgroundColor = [UIColor blackColor];
+        dim.userInteractionEnabled = NO;
+        [prev addSubview:dim];
+        UIView *sh = [[UIView alloc] initWithFrame:fr];
+        sh.userInteractionEnabled = NO;
+        sh.backgroundColor = [UIColor clearColor];
+        sh.layer.shadowColor = [UIColor blackColor].CGColor;
+        sh.layer.shadowOpacity = 0.22;
+        sh.layer.shadowRadius = 12;
+        sh.layer.shadowOffset = CGSizeZero;
+        sh.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:sh.bounds cornerRadius:R].CGPath;
+        sh.layer.shouldRasterize = YES;
+        sh.layer.rasterizationScale = [UIScreen mainScreen].scale;
+        [host insertSubview:sh belowSubview:nav.view];
+        gReuseEdgeOldRadius = nav.view.layer.cornerRadius;
+        gReuseEdgeOldMask = nav.view.layer.masksToBounds;
+        nav.view.layer.cornerRadius = R;
+        nav.view.layer.cornerCurve = kCACornerCurveContinuous;
+        nav.view.layer.masksToBounds = YES;
+        gReuseEdgePrev = prev; gReuseEdgeDim = dim; gReuseEdgeShadow = sh;
+        gReuseEdgeLive = YES;
+        ReuseEdgeApply(nav, MIN(0, tx));
         ReuseDiagLog(@"edge back interactive begin");
         return;
     }
+    UINavigationController *nav = gReuseEdgeNav;
     if (st == UIGestureRecognizerStateChanged) {
-        if (gReuseEdgeTop) gReuseEdgeTop.transform = CGAffineTransformMakeTranslation(MIN(0, tx), 0);
+        if (gReuseEdgeLive && nav) ReuseEdgeApply(nav, MIN(0, tx));
         return;
     }
     if (st != UIGestureRecognizerStateEnded && st != UIGestureRecognizerStateCancelled && st != UIGestureRecognizerStateFailed) return;
-    UINavigationController *nav = gReuseEdgeNav;
-    CGFloat w = g.view.bounds.size.width > 0 ? g.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    CGFloat w = nav.view.bounds.size.width > 0 ? nav.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
     CGFloat progress = MAX(0, -tx) / w;
     BOOL commit = st == UIGestureRecognizerStateEnded && (progress > 0.25 || vx < -300) && vx < 300;
-    UIView *box = gReuseEdgeBox, *cur = gReuseEdgeTop;
-    gReuseEdgeBox = nil; gReuseEdgeTop = nil;
-    if (!box) {   // 弹出页 / 没截到图：按旧方式，过线就关
+    if (!gReuseEdgeLive || !nav) {   // 弹出页 / 没截到图：按旧方式，过线就关
         if (commit && nav) {
             if (nav.viewControllers.count > 1) { ReuseDiagLog(@"edge back pop"); [nav popViewControllerAnimated:YES]; }
             else if (nav.presentingViewController) { ReuseDiagLog(@"edge back dismiss"); [nav dismissViewControllerAnimated:YES completion:nil]; }
         }
         return;
     }
-    if (commit) {
-        ReuseDiagLog([NSString stringWithFormat:@"edge back commit p=%.2f v=%.0f", progress, vx]);
-        if (nav && nav.viewControllers.count > 1) [nav popViewControllerAnimated:NO];
-        [UIView animateWithDuration:0.12 + 0.2 * (1 - progress) delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-            cur.transform = CGAffineTransformMakeTranslation(-box.bounds.size.width - 20, 0);
-        } completion:^(__unused BOOL f) {
-            // 底下垫的是旧截图，真页面已经在下面了，淡出露出来
-            [UIView animateWithDuration:0.12 animations:^{ box.alpha = 0; } completion:^(__unused BOOL f2) { [box removeFromSuperview]; }];
-        }];
-    } else {
-        ReuseDiagLog([NSString stringWithFormat:@"edge back cancel p=%.2f v=%.0f", progress, vx]);
-        [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-            cur.transform = CGAffineTransformIdentity;
-        } completion:^(__unused BOOL f) { [box removeFromSuperview]; }];
-    }
+    CGFloat cur = MIN(0, tx);
+    CGFloat target = commit ? -(w + 24) : 0;
+    CGFloat dist = target - cur;
+    CGFloat v0 = fabs(dist) > 1 ? MAX(0, vx / dist) : 0;   // 接上手指速度（同方向才有）
+    ReuseDiagLog([NSString stringWithFormat:@"edge back %@ p=%.2f v=%.0f", commit ? @"commit" : @"cancel", progress, vx]);
+    [UIView animateWithDuration:commit ? 0.32 : 0.35 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:MIN(v0, 20)
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        ReuseEdgeApply(nav, target);
+    } completion:^(__unused BOOL f) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (commit && nav.viewControllers.count > 1) [nav popViewControllerAnimated:NO];
+        ReuseEdgeCleanup(nav);
+        [CATransaction commit];
+    }];
 }
 @end
 
