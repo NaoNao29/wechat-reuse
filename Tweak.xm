@@ -6694,8 +6694,8 @@ static void ReuseSearchFixCursor(UIViewController *vc) {
 // r7：「查找聊天内容」做成浮动面板（iOS 26 系统液态玻璃 sheet）。开关默认关。
 static BOOL ReuseSearchPanelEnabled(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseSearchPanel"]; }
 static BOOL gReuseSearchSheet = NO;
-static __weak UIButton *gReuseSearchSheetCancel = nil;
 // 页面自己的大块底色去掉，让面板玻璃透出来；「取消」换成玻璃 ✕（位置不变，不影响微信布局）
+static __weak UIButton *gReuseSearchSheetCancel = nil;   // r12：提前声明（Style 里要用）
 static void ReuseSearchSheetStyle(UIViewController *vc) {
     if (!vc.view) return;
     @try {
@@ -6757,6 +6757,16 @@ static BOOL ReuseSearchLooksLikeChatSearch(UIViewController *vc) {
 static CGFloat ReuseDisplayCornerRadius(void);
 static UIView *gReuseSearchSheetBg = nil, *gReuseSearchSheetGrab = nil;
 static CGFloat gReuseSearchSheetOY = 0;
+static char kReuseSearchRowScaleKey;
+static char kReuseSearchSubNavKey;
+// r13：我们自己的顶栏（返回 ‹ / 子页 ✕），放在面板容器里，跟着面板一起移动
+static UIButton *gReuseSearchBack = nil, *gReuseSearchClose = nil;
+static NSUInteger gReuseSearchRootCount = 0;
+static __weak UIViewController *gReuseSearchSubVC = nil;        // 从搜索页 present 出来的功能子页
+static __weak UIViewController *gReuseSearchLastSub = nil;      // 上次看到的子页（只用于诊断/设置一次）
+static UIView *gReuseSearchSubBg = nil;
+static CGFloat gReuseSearchSubOY = 0;
+static BOOL gReuseSearchSubOYSet = NO;
 static BOOL gReuseSearchSheetOYSet = NO;
 static CGRect ReuseSearchSheetPanelRect(UIView *c) {
     UIEdgeInsets sa = c.window ? c.window.safeAreaInsets : c.safeAreaInsets;
@@ -6768,6 +6778,8 @@ static CGFloat ReuseSearchSheetRadius(void) { return MAX(20, ReuseDisplayCornerR
 static void ReuseSearchSheetSetTY(UIViewController *vc, CGFloat ty) {
     CGAffineTransform t = CGAffineTransformMakeTranslation(0, ty);
     vc.view.transform = t; gReuseSearchSheetBg.transform = t; gReuseSearchSheetGrab.transform = t;
+    if (gReuseSearchBack.superview == vc.view.superview) gReuseSearchBack.transform = t;
+    if (gReuseSearchClose.superview == vc.view.superview) gReuseSearchClose.transform = t;
 }
 // 清掉微信搜索页自己的底色（会被微信重设，所以面板开着时反复清）
 static void ReuseSearchSheetClear(UIViewController *vc) {
@@ -6779,16 +6791,21 @@ static void ReuseSearchSheetClear(UIViewController *vc) {
     int guard = 0;
     while (stack.count && guard++ < 1500) {
         UIView *v = stack.lastObject; [stack removeLastObject];
-        if (v.tag >= 9431 && v.tag <= 9434) continue;
-        if ([v isKindOfClass:[UIVisualEffectView class]]) continue;
+        if (v.tag >= 9431 && v.tag <= 9445) continue;
+        BOOL big = v != root && v.bounds.size.width >= W * 0.6 && v.bounds.size.height >= MAX(100, root.bounds.size.height * 0.5);   // r13：只动整页大小的底（子页里的地图/封面不碰）
+        if ([v isKindOfClass:[UIVisualEffectView class]]) { if (big && !v.hidden) v.hidden = YES; continue; }   // 微信自己的大块模糊底
+        if (big && [v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image && !v.hidden) { v.hidden = YES; continue; }   // 背景图
+        if (big && v.layer.contents && ![v isKindOfClass:[UIImageView class]] && v.subviews.count == 0 && ![v isKindOfClass:[UILabel class]]) v.layer.contents = nil;
         [stack addObjectsFromArray:v.subviews];
         if ([v isKindOfClass:[UIButton class]] || [v isKindOfClass:[UILabel class]]) continue;
         if ([v isKindOfClass:[UITableView class]]) { ((UITableView *)v).backgroundView = nil; }
         if ([v isKindOfClass:[UICollectionView class]]) { ((UICollectionView *)v).backgroundView = nil; }
         if ([v isKindOfClass:[UISearchBar class]]) { ((UISearchBar *)v).backgroundImage = [UIImage new]; }
-        if ([v isKindOfClass:[UITableViewCell class]]) { UITableViewCell *cl = (UITableViewCell *)v; cl.backgroundView = nil; cl.backgroundColor = [UIColor clearColor]; cl.contentView.backgroundColor = [UIColor clearColor]; continue; }
-        if (v.bounds.size.width >= W * 0.6 && v.bounds.size.height >= 28 && v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.01)
-            v.backgroundColor = [UIColor clearColor];
+        if ([v isKindOfClass:[UITableViewCell class]]) { UITableViewCell *cl = (UITableViewCell *)v; if (cl.backgroundView.tag != 9440) cl.backgroundView = nil; cl.backgroundColor = [UIColor clearColor]; cl.contentView.backgroundColor = [UIColor clearColor]; continue; }
+        if (v.bounds.size.width >= W * 0.6 && v.bounds.size.height >= 28) {
+            if (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.01) v.backgroundColor = [UIColor clearColor];
+            else if (v.layer.backgroundColor && CGColorGetAlpha(v.layer.backgroundColor) > 0.01) v.layer.backgroundColor = NULL;
+        }
     }
 }
 // 搜索框：白色方块换成玻璃胶囊（和 ✕ 一样高）
@@ -6824,6 +6841,456 @@ static void ReuseSearchSheetField(UIViewController *vc) {
     CGRect want = CGRectMake(f.origin.x - 4, CGRectGetMidY(f) - h / 2.0, f.size.width + 8, h);
     if (!CGRectEqualToRect(cap.frame, want)) { cap.frame = want; cap.layer.cornerRadius = h / 2.0; }
 }
+// ================= r13：液态玻璃面板（功能格子、子页、顶栏） =================
+static UIColor *ReuseSearchTileColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:1 alpha:0.42];
+    }];
+}
+static UIColor *ReuseSearchTileBorder(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.14] : [UIColor colorWithWhite:1 alpha:0.65];
+    }];
+}
+static void ReuseSearchTileLook(UIView *t, CGFloat r) {
+    t.backgroundColor = ReuseSearchTileColor();
+    t.layer.cornerRadius = r;
+    t.layer.cornerCurve = kCACornerCurveContinuous;
+    t.layer.borderWidth = 0.5;
+    t.layer.borderColor = ReuseSearchTileBorder().CGColor;
+    t.userInteractionEnabled = NO;
+}
+static UIButton *ReuseSearchGlassButton(NSString *sym, NSInteger tag) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.tag = tag;
+    b.frame = CGRectMake(0, 0, 40, 40);
+    UIVisualEffect *g = ReuseLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+    UIVisualEffectView *gv = [[UIVisualEffectView alloc] initWithEffect:g];
+    gv.frame = b.bounds;
+    gv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    gv.layer.cornerRadius = 20;
+    gv.clipsToBounds = YES;
+    gv.userInteractionEnabled = NO;
+    [b addSubview:gv];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightBold];
+    [b setImage:[UIImage systemImageNamed:sym withConfiguration:cfg] forState:UIControlStateNormal];
+    b.tintColor = [UIColor labelColor];
+    if (b.imageView) [b bringSubviewToFront:b.imageView];
+    return b;
+}
+static UINavigationController *ReuseSearchFindNav(UIViewController *vc) {
+    if (!vc) return nil;
+    if ([vc isKindOfClass:[UINavigationController class]]) return (UINavigationController *)vc;
+    for (UIViewController *ch in vc.childViewControllers) {
+        if ([ch isKindOfClass:[UINavigationController class]]) return (UINavigationController *)ch;
+        for (UIViewController *g2 in ch.childViewControllers) if ([g2 isKindOfClass:[UINavigationController class]]) return (UINavigationController *)g2;
+    }
+    return nil;
+}
+// 当前在面板里显示的功能子页（搜索页自己导航里推进来的那种）
+static UIViewController *ReuseSearchPushedSub(UIViewController *vc) {
+    UINavigationController *nav = ReuseSearchFindNav(vc);
+    if (nav && gReuseSearchRootCount > 0 && nav.viewControllers.count > gReuseSearchRootCount) return nav.topViewController;
+    return nil;
+}
+static void ReuseSearchTreeDump(UIView *root, NSString *name) {
+    if (!root) return;
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"search sub page tree %@:", name];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[root, @0]];
+    int n = 0, gd = 0;
+    while (st.count && n < 45 && gd++ < 2000) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (d < 7) for (UIView *sv in [x.subviews reverseObjectEnumerator]) [st addObject:@[sv, @(d + 1)]];
+        if (x.hidden || x.bounds.size.width < 30 || x.bounds.size.height < 20) continue;
+        if ([x isKindOfClass:[UILabel class]] || [x isKindOfClass:[UIImageView class]]) continue;
+        [ms appendFormat:@" %d:%@(%.0fx%.0f)", d, NSStringFromClass([x class]), x.bounds.size.width, x.bounds.size.height]; n++;
+    }
+    ReuseDiagLog(ms);
+}
+// 子页导航栏：底透明，微信自己的返回藏掉（用我们的 ‹），标题和右上角按钮保留
+static void ReuseSearchSubNavStyle(UIViewController *top) {
+    UINavigationItem *it = top.navigationItem;
+    if (!it || objc_getAssociatedObject(top, &kReuseSearchSubNavKey)) return;
+    objc_setAssociatedObject(top, &kReuseSearchSubNavKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
+    [ap configureWithTransparentBackground];
+    it.standardAppearance = ap; it.scrollEdgeAppearance = ap; it.compactAppearance = ap;
+    it.hidesBackButton = YES;
+    it.leftBarButtonItems = nil;
+    UINavigationBar *nb = top.navigationController.navigationBar;
+    [nb setBackgroundImage:[UIImage new] forBarMetrics:UIBarMetricsDefault];
+    nb.shadowImage = [UIImage new];
+    nb.backgroundColor = [UIColor clearColor];
+    nb.barTintColor = nil;
+}
+// 列表行 -> 带间距的玻璃圆角块；小格子（缩略图）-> 圆角
+static void ReuseSearchSheetRows(UIView *root) {
+    if (!root) return;
+    CGFloat W = root.bounds.size.width;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    int guard = 0;
+    while (stack.count && guard++ < 1500) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        if (v.hidden || (v.tag >= 9431 && v.tag <= 9445)) continue;
+        if ([v isKindOfClass:[UITableView class]]) {
+            UITableView *tv = (UITableView *)v;
+            if (tv.separatorStyle != UITableViewCellSeparatorStyleNone) tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+            for (UITableViewCell *cl in tv.visibleCells) {
+                if (cl.backgroundView.tag == 9440) continue;
+                UIView *bv = [[UIView alloc] initWithFrame:cl.bounds];
+                bv.tag = 9440;
+                bv.backgroundColor = [UIColor clearColor];
+                UIView *t = [[UIView alloc] initWithFrame:CGRectInset(bv.bounds, 10, 3)];
+                t.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                ReuseSearchTileLook(t, 14);
+                [bv addSubview:t];
+                cl.backgroundView = bv;
+                cl.backgroundColor = [UIColor clearColor];
+                cl.contentView.backgroundColor = [UIColor clearColor];
+                UIView *sel = [[UIView alloc] initWithFrame:cl.bounds];
+                UIView *st2 = [[UIView alloc] initWithFrame:CGRectInset(sel.bounds, 10, 3)];
+                st2.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                st2.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.18];
+                st2.layer.cornerRadius = 14; st2.layer.cornerCurve = kCACornerCurveContinuous;
+                [sel addSubview:st2];
+                sel.tag = 9440;
+                cl.selectedBackgroundView = sel;
+            }
+        } else if ([v isKindOfClass:[UICollectionView class]]) {
+            UICollectionView *cv = (UICollectionView *)v;
+            for (UICollectionViewCell *cl in cv.visibleCells) {
+                CGFloat w = cl.bounds.size.width;
+                if (w < W * 0.5) {
+                    if (cl.contentView.layer.cornerRadius < 7.9) { cl.contentView.layer.cornerRadius = 8; cl.contentView.layer.cornerCurve = kCACornerCurveContinuous; cl.contentView.clipsToBounds = YES; }
+                } else if (w >= W * 0.8 && cl.backgroundView.tag != 9440) {
+                    UIView *bv = [[UIView alloc] initWithFrame:cl.bounds];
+                    bv.tag = 9440;
+                    UIView *t = [[UIView alloc] initWithFrame:CGRectInset(bv.bounds, 10, 3)];
+                    t.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                    ReuseSearchTileLook(t, 14);
+                    [bv addSubview:t];
+                    cl.backgroundView = bv;
+                    cl.backgroundColor = [UIColor clearColor];
+                    cl.contentView.backgroundColor = [UIColor clearColor];
+                }
+            }
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+}
+// 功能格子：微信原来的每一项保留（点击还是微信自己的），后面垫玻璃块、加图标、去掉竖线
+static NSString *ReuseSearchGridSymbol(NSString *t) {
+    static NSDictionary *m;
+    static dispatch_once_t o;
+    dispatch_once(&o, ^{
+        m = @{ @"群成员": @"person.2", @"日期": @"calendar", @"图片与视频": @"photo.on.rectangle", @"图片及视频": @"photo.on.rectangle",
+               @"文件": @"doc", @"链接": @"link", @"音乐与音频": @"music.note", @"音乐": @"music.note", @"交易": @"yensign.circle",
+               @"小程序": @"square.grid.2x2", @"视频号": @"play.rectangle", @"名片": @"person.crop.rectangle", @"位置": @"mappin.and.ellipse",
+               @"笔记": @"note.text", @"商品与小店": @"bag", @"礼物": @"gift", @"表情": @"face.smiling", @"聊天记录": @"bubble.left.and.bubble.right" };
+    });
+    return m[t] ?: @"magnifyingglass";
+}
+static char kReuseGridTileKey;
+@interface ReuseSearchGridPress : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onPress:(UILongPressGestureRecognizer *)g;
+@end
+@implementation ReuseSearchGridPress
++ (instancetype)shared { static ReuseSearchGridPress *h; static dispatch_once_t o; dispatch_once(&o, ^{ h = [ReuseSearchGridPress new]; }); return h; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b { return YES; }
+- (void)onPress:(UILongPressGestureRecognizer *)g {
+    UIView *tile = objc_getAssociatedObject(g.view, &kReuseGridTileKey);
+    if (!tile) return;
+    BOOL down = g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged;
+    CGFloat sc = down ? 0.94 : 1.0;
+    [UIView animateWithDuration:down ? 0.12 : 0.3 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        tile.transform = CGAffineTransformMakeScale(sc, sc);
+        g.view.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(sc, sc), CGAffineTransformMakeTranslation(11, 0));
+    } completion:nil];
+}
+@end
+static NSString *ReuseSearchItemText(UIView *v) {
+    if ([v isKindOfClass:[UIButton class]]) return [(UIButton *)v titleForState:UIControlStateNormal] ?: ((UIButton *)v).titleLabel.text;
+    if ([v isKindOfClass:[UILabel class]]) return ((UILabel *)v).text;
+    return nil;
+}
+static void ReuseSearchSheetGrid(UIViewController *vc) {
+    UIView *root = vc.view;
+    if (!root) return;
+    UILabel *hint = nil;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    int guard = 0;
+    while (stack.count && guard++ < 1500 && !hint) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        [stack addObjectsFromArray:v.subviews];
+        if ([v isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)v).text;
+            if (t && ([t containsString:@"快速搜索"] || ([t containsString:@"搜索"] && [t containsString:@"内容"] && t.length <= 12))) hint = (UILabel *)v;
+        }
+    }
+    if (!hint || !hint.window) return;
+    // 找到装着各功能项的那一层
+    UIView *box = hint.superview;
+    NSMutableArray *items = [NSMutableArray array];
+    for (int lv = 0; lv < 4 && box; lv++) {
+        [items removeAllObjects];
+        NSMutableArray *st = [NSMutableArray arrayWithArray:box.subviews];
+        int gd = 0;
+        while (st.count && gd++ < 600) {
+            UIView *x = st.lastObject; [st removeLastObject];
+            if (x == hint || x.tag >= 9431) continue;
+            NSString *t = ReuseSearchItemText(x);
+            if (t.length >= 1 && t.length <= 8 && ![x.superview isKindOfClass:[UIButton class]]) { [items addObject:x]; continue; }
+            [st addObjectsFromArray:x.subviews];
+        }
+        if (items.count >= 6) break;
+        box = box.superview;
+    }
+    if (items.count < 6) return;
+    // 竖线去掉
+    NSMutableArray *st = [NSMutableArray arrayWithObject:box];
+    int gd = 0;
+    while (st.count && gd++ < 600) {
+        UIView *x = st.lastObject; [st removeLastObject];
+        [st addObjectsFromArray:x.subviews];
+        if (x.bounds.size.width <= 1.5 && x.bounds.size.height >= 8 && x.bounds.size.height <= 60 && !x.hidden) x.hidden = YES;
+    }
+    hint.textColor = [UIColor secondaryLabelColor];
+    // 行距：同一列相邻两项的最小竖直距离
+    CGFloat pitch = 999;
+    for (UIView *a in items) for (UIView *b in items) {
+        if (a == b) continue;
+        CGPoint pa = [a.superview convertPoint:a.center toView:box], pb = [b.superview convertPoint:b.center toView:box];
+        if (fabs(pa.x - pb.x) < 20 && fabs(pa.y - pb.y) > 10) pitch = MIN(pitch, fabs(pa.y - pb.y));
+    }
+    CGFloat th = MIN(46, (pitch < 999 ? pitch : 52) - 8);
+    CGFloat tw = MIN(126, box.bounds.size.width / 3.0 - 10);
+    for (UIView *it in items) {
+        UIView *tile = objc_getAssociatedObject(it, &kReuseGridTileKey);
+        if (!tile || tile.superview != it.superview) {
+            [tile removeFromSuperview];
+            tile = [[UIView alloc] initWithFrame:CGRectZero];
+            tile.tag = 9441;
+            ReuseSearchTileLook(tile, 16);
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(12, 0, 18, 18)];
+            iv.tag = 9442;
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium];
+            iv.image = [UIImage systemImageNamed:ReuseSearchGridSymbol(ReuseSearchItemText(it)) withConfiguration:cfg];
+            [tile addSubview:iv];
+            [it.superview insertSubview:tile belowSubview:it];
+            objc_setAssociatedObject(it, &kReuseGridTileKey, tile, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (it.userInteractionEnabled) {
+                UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[ReuseSearchGridPress shared] action:@selector(onPress:)];
+                lp.minimumPressDuration = 0;
+                lp.cancelsTouchesInView = NO;
+                lp.delaysTouchesBegan = NO;
+                lp.delaysTouchesEnded = NO;
+                lp.delegate = [ReuseSearchGridPress shared];
+                [it addGestureRecognizer:lp];
+            }
+        }
+        UIColor *tc = [it isKindOfClass:[UIButton class]] ? [(UIButton *)it titleColorForState:UIControlStateNormal] : ((UILabel *)it).textColor;
+        UIImageView *iv = (UIImageView *)[tile viewWithTag:9442];
+        iv.tintColor = tc ?: [UIColor labelColor];
+        // 文字右移一点给图标让位置
+        if (CGAffineTransformIsIdentity(it.transform)) it.transform = CGAffineTransformMakeTranslation(11, 0);
+        CGPoint cen = it.center;
+        CGRect want = CGRectMake(cen.x - tw / 2.0, cen.y - th / 2.0, tw, th);
+        if (CGAffineTransformIsIdentity(tile.transform) && !CGRectEqualToRect(tile.frame, want)) tile.frame = want;
+        CGFloat textW = MIN(tw - 40, [ReuseSearchItemText(it) sizeWithAttributes:@{NSFontAttributeName: ([it isKindOfClass:[UILabel class]] ? ((UILabel *)it).font : ((UIButton *)it).titleLabel.font) ?: [UIFont systemFontOfSize:16]}].width);
+        CGFloat groupW = 18 + 6 + textW;
+        iv.frame = CGRectMake((tw - groupW) / 2.0, (th - 18) / 2.0, 18, 18);
+        BOOL hide = it.hidden || it.alpha < 0.01;
+        if (tile.hidden != hide) tile.hidden = hide;
+    }
+    static BOOL logged = NO;
+    if (!logged) { logged = YES; ReuseDiagLog([NSString stringWithFormat:@"search grid items=%lu first=%@ tap=%d pitch=%.0f", (unsigned long)items.count, NSStringFromClass([items.firstObject class]), [(UIView *)items.firstObject userInteractionEnabled], pitch]); }
+}
+@interface ReuseSearchBarTarget : NSObject
++ (instancetype)shared;
+- (void)back;
+- (void)close;
+@end
+static void ReuseSearchSheetCloseAll(void) {
+    UIViewController *vc = gReuseSearchSheetVC;
+    UIButton *b = gReuseSearchSheetCancel;
+    void (^go)(void) = ^{
+        if (b) [b sendActionsForControlEvents:UIControlEventTouchUpInside];
+        else [vc.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+    };
+    UIViewController *sub = gReuseSearchSubVC;
+    if (sub && sub.view.window) [sub dismissViewControllerAnimated:NO completion:go];
+    else go();
+}
+@implementation ReuseSearchBarTarget
++ (instancetype)shared { static ReuseSearchBarTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [ReuseSearchBarTarget new]; }); return t; }
+- (void)back {
+    UIViewController *sub = gReuseSearchSubVC;
+    if (sub && sub.view.window) {
+        UINavigationController *sn = ReuseSearchFindNav(sub);
+        if (sn && sn.viewControllers.count > 1) { [sn popViewControllerAnimated:YES]; return; }
+        ReuseDiagLog(@"search sub page back: dismiss");
+        [sub dismissViewControllerAnimated:YES completion:nil];
+        return;
+    }
+    UIViewController *ps = ReuseSearchPushedSub(gReuseSearchSheetVC);
+    if (ps) { ReuseDiagLog(@"search sub page back: pop"); [ps.navigationController popViewControllerAnimated:YES]; return; }
+    ReuseSearchSheetCloseAll();
+}
+- (void)close { ReuseSearchSheetCloseAll(); }
+@end
+// 子页用的卡片外形（和主面板同一个位置），anchor = 子页导航栏，让它贴在卡片顶部
+static void ReuseSearchCardLayout(UIView *v, UIView *bg, UIView *anchor, CGFloat wantOff, CGFloat *oy, BOOL *oySet) {
+    UIView *c = v.superview;
+    if (!c || !CGAffineTransformIsIdentity(v.transform)) return;
+    CGRect P = ReuseSearchSheetPanelRect(c);
+    CGFloat R = ReuseSearchSheetRadius();
+    if (!*oySet) { *oy = P.origin.y; *oySet = YES; }
+    for (int it = 0; it < 3; it++) {
+        CGRect want = CGRectMake(P.origin.x, *oy, P.size.width, CGRectGetMaxY(P) - *oy);
+        if (!CGRectEqualToRect(v.frame, want)) { v.frame = want; [v layoutIfNeeded]; }
+        if (!anchor || !anchor.window || anchor.hidden) break;
+        CGFloat top = [anchor convertRect:anchor.bounds toView:c].origin.y;
+        CGFloat diff = (P.origin.y + wantOff) - top;
+        if (fabs(diff) < 1) break;
+        *oy = MIN(P.origin.y + 40, *oy + diff);
+    }
+    CGRect mr = CGRectMake(0, P.origin.y - v.frame.origin.y, P.size.width, P.size.height);
+    CAShapeLayer *m = [v.layer.mask isKindOfClass:[CAShapeLayer class]] ? (CAShapeLayer *)v.layer.mask : nil;
+    if (!m) { m = [CAShapeLayer layer]; v.layer.mask = m; }
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:mr cornerRadius:R];
+    if (!m.path || !CGPathEqualToPath(m.path, path.CGPath)) { m.frame = v.bounds; m.path = path.CGPath; }
+    if (bg && !CGRectEqualToRect(bg.frame, P)) { bg.frame = P; bg.layer.cornerRadius = R; }
+}
+// 顶栏：主页面 = ‹（关面板）+ 搜索胶囊 + 微信的 ✕；子页 = ‹（回功能格子）+ 微信标题/右上角 + 我们的 ✕（没有右上角按钮时）
+static void ReuseSearchSheetBarLayout(UIViewController *vc) {
+    UIView *c = vc.view.superview;
+    if (!c) return;
+    UIViewController *sub = gReuseSearchSubVC;
+    BOOL presentedSub = sub && sub.view.window && sub.view.superview;
+    UIViewController *pushed = presentedSub ? nil : ReuseSearchPushedSub(vc);
+    UIView *host = presentedSub ? sub.view.superview : c;
+    if (!gReuseSearchBack) {
+        gReuseSearchBack = ReuseSearchGlassButton(@"chevron.left", 9435);
+        [gReuseSearchBack addTarget:[ReuseSearchBarTarget shared] action:@selector(back) forControlEvents:UIControlEventTouchUpInside];
+        gReuseSearchClose = ReuseSearchGlassButton(@"xmark", 9436);
+        [gReuseSearchClose addTarget:[ReuseSearchBarTarget shared] action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+    }
+    for (UIButton *b in @[gReuseSearchBack, gReuseSearchClose]) {
+        if (b.superview != host) { [b removeFromSuperview]; b.transform = presentedSub ? CGAffineTransformIdentity : vc.view.transform; [host addSubview:b]; }
+        else if (host.subviews.lastObject != b && host.subviews.lastObject != gReuseSearchBack && host.subviews.lastObject != gReuseSearchClose) [host bringSubviewToFront:b];
+    }
+    CGRect P = ReuseSearchSheetPanelRect(host);
+    UIViewController *top = presentedSub ? (ReuseSearchFindNav(sub).topViewController ?: sub) : pushed;
+    CGFloat midY = P.origin.y + 44;
+    BOOL hasRight = NO;
+    if (top) {
+        UINavigationBar *nb = top.navigationController.navigationBar;
+        if (nb.window && !nb.hidden && !top.navigationController.navigationBarHidden) midY = CGRectGetMidY([nb convertRect:nb.bounds toView:host]);
+        hasRight = top.navigationItem.rightBarButtonItems.count > 0 || top.navigationItem.rightBarButtonItem != nil;
+        if (top != gReuseSearchLastSub) {
+            gReuseSearchLastSub = top;
+            ReuseDiagLog([NSString stringWithFormat:@"search sub page show %@ via=%@ title=%@ right=%d", NSStringFromClass([top class]), presentedSub ? @"present" : @"push", top.navigationItem.title ?: top.title, hasRight]);
+            __weak UIViewController *wt = top;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchTreeDump(wt.view, NSStringFromClass([wt class])); });
+        }
+        ReuseSearchSubNavStyle(top);
+    } else {
+        UITextField *tf = ReuseFindTextField(vc.view, 14);
+        if (tf.window) midY = CGRectGetMidY([tf convertRect:tf.bounds toView:host]);
+    }
+    CGRect bf = CGRectMake(P.origin.x + 10, midY - 20, 40, 40);
+    if (CGAffineTransformIsIdentity(gReuseSearchBack.transform) && !CGRectEqualToRect(gReuseSearchBack.frame, bf)) gReuseSearchBack.frame = bf;
+    CGRect cf = CGRectMake(CGRectGetMaxX(P) - 50, midY - 20, 40, 40);
+    if (CGAffineTransformIsIdentity(gReuseSearchClose.transform) && !CGRectEqualToRect(gReuseSearchClose.frame, cf)) gReuseSearchClose.frame = cf;
+    BOOL showClose = top && !hasRight;
+    if (gReuseSearchClose.hidden == showClose) gReuseSearchClose.hidden = !showClose;
+}
+// 子页是 present 出来的：同样做成卡片，下面垫聊天页（打开前截的图，不含主面板）
+static void ReuseSearchSubRestyle(UIViewController *sub, UIImage *backdrop) {
+    UIView *v = sub.view, *c = v.superview;
+    if (!v || !c) { ReuseDiagLog(@"search sub page: no container"); return; }
+    @try {
+        gReuseSearchSubVC = sub;
+        gReuseSearchSubOYSet = NO;
+        if (backdrop) {
+            UIImageView *bd = [[UIImageView alloc] initWithImage:backdrop];
+            bd.frame = c.bounds; bd.tag = 9437; bd.userInteractionEnabled = YES;
+            [c insertSubview:bd belowSubview:v];
+        }
+        [gReuseSearchSubBg removeFromSuperview];
+        UIVisualEffect *g = ReuseLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+        UIVisualEffectView *bg = [[UIVisualEffectView alloc] initWithEffect:g];
+        bg.tag = 9438; bg.userInteractionEnabled = NO; bg.clipsToBounds = YES;
+        bg.layer.cornerCurve = kCACornerCurveContinuous;
+        [c insertSubview:bg belowSubview:v];
+        gReuseSearchSubBg = bg;
+        UINavigationController *sn = ReuseSearchFindNav(sub);
+        ReuseSearchCardLayout(v, bg, sn.navigationBar, 6, &gReuseSearchSubOY, &gReuseSearchSubOYSet);
+        ReuseSearchSheetClear(sub);
+        ReuseDiagLog([NSString stringWithFormat:@"search sub page card %@ frame=%@", NSStringFromClass([sub class]), NSStringFromCGRect(v.frame)]);
+    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"search sub page card fail %@", e.reason]); }
+}
+// r12：微信按全屏宽度排搜索栏，搜索框和 ✕ 会顶出卡片。把整行收进卡片（左右各留 10 点）。
+static void ReuseSearchSheetFitRow(UIViewController *vc) {
+    UIView *v = vc.view, *c = v.superview;
+    UITextField *tf = ReuseFindTextField(v, 14);
+    if (!c || !tf) return;
+    UIView *btn = gReuseSearchSheetCancel;
+    UIView *row = tf.superview;
+    if (btn) { while (row && row != v && ![btn isDescendantOfView:row]) row = row.superview; }
+    else if (row.superview && row.superview != v) row = row.superview;
+    if (!row || row == v || !row.superview) return;
+    CGRect P = ReuseSearchSheetPanelRect(c);
+    CGFloat tw = P.size.width - 68, tmid = P.origin.x + 58 + tw / 2.0;   // r13：左边留给返回键
+    CGPoint cen = [row.superview convertPoint:row.center toView:c];
+    CGFloat bw = row.bounds.size.width;
+    // 先试着直接改宽度让微信重排；排不进去再整体缩一点
+    if (fabs(bw - tw) > 1 && !objc_getAssociatedObject(row, &kReuseSearchRowScaleKey)) {
+        CGRect b = row.bounds; b.size.width = tw; row.bounds = b;
+        [row setNeedsLayout]; [row layoutIfNeeded];
+        bw = row.bounds.size.width;
+        CGFloat maxR = 0;
+        for (UIView *sv in row.subviews) if (!sv.hidden && sv.alpha > 0.01 && sv.tag != 9434) maxR = MAX(maxR, CGRectGetMaxX(sv.frame));
+        if (fabs(bw - tw) > 1 || maxR > bw + 1) {
+            objc_setAssociatedObject(row, &kReuseSearchRowScaleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ReuseDiagLog([NSString stringWithFormat:@"search sheet row %@ w=%.1f maxR=%.1f -> scale", NSStringFromClass([row class]), bw, maxR]);
+        }
+    }
+    CGFloat sc = 1, maxR = bw;
+    if (objc_getAssociatedObject(row, &kReuseSearchRowScaleKey)) {
+        for (UIView *sv in row.subviews) if (!sv.hidden && sv.alpha > 0.01 && sv.tag != 9434) maxR = MAX(maxR, CGRectGetMaxX(sv.frame));
+        sc = MIN(1, tw / MAX(1, maxR));
+    }
+    // 行内容 [0, maxR] 缩放后正好落在卡片内 [tmid - tw/2, tmid + tw/2]（缩放以 bounds 中心为准）
+    CGFloat wantCen = tmid - MIN(tw, maxR * sc) / 2.0 + bw * sc / 2.0;
+    CGAffineTransform t = CGAffineTransformMakeTranslation(wantCen - cen.x, 0);
+    t = CGAffineTransformScale(t, sc, sc);
+    if (!CGAffineTransformEqualToTransform(row.transform, t)) row.transform = t;
+}
+@interface ReuseSearchSheetTicker : NSObject
+@property (nonatomic, strong) CADisplayLink *link;
++ (instancetype)shared;
+- (void)start;
+- (void)stop;
+@end
+@implementation ReuseSearchSheetTicker
++ (instancetype)shared { static ReuseSearchSheetTicker *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [ReuseSearchSheetTicker new]; }); return t; }
+- (void)start { if (self.link) return; self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)]; [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes]; }
+- (void)stop { [self.link invalidate]; self.link = nil; }
+- (void)tick {
+    UIViewController *vc = gReuseSearchSheetVC;
+    if (!vc || !vc.view.superview) { [self stop]; return; }
+    @try {
+        if (!ReuseSearchPushedSub(vc)) { ReuseSearchSheetFitRow(vc); ReuseSearchSheetField(vc); }
+        ReuseSearchSheetBarLayout(vc);
+        UIViewController *sub = gReuseSearchSubVC;
+        if (sub.view.window) ReuseSearchCardLayout(sub.view, gReuseSearchSubBg, ReuseSearchFindNav(sub).navigationBar, 6, &gReuseSearchSubOY, &gReuseSearchSubOYSet);
+    } @catch (__unused NSException *e) {}
+}
+@end
 static void ReuseSearchSheetApplyFrame(UIViewController *vc) {
     UIView *v = vc.view, *c = v.superview;
     if (!v || !c) return;
@@ -6832,13 +7299,14 @@ static void ReuseSearchSheetApplyFrame(UIViewController *vc) {
     CGFloat R = ReuseSearchSheetRadius();
     if (!gReuseSearchSheetOYSet) { gReuseSearchSheetOY = P.origin.y; gReuseSearchSheetOYSet = YES; }
     // 微信仍按全屏给状态栏留位置：量出搜索框实际位置，整页上移，让搜索框在拖动条下方约 16 点
+    BOOL onSub = ReuseSearchPushedSub(vc) != nil;   // r13：子页显示时不按搜索框重新量
     for (int it = 0; it < 3; it++) {
         CGRect want = CGRectMake(P.origin.x, gReuseSearchSheetOY, P.size.width, CGRectGetMaxY(P) - gReuseSearchSheetOY);
         if (!CGRectEqualToRect(v.frame, want)) { v.frame = want; [v layoutIfNeeded]; }
-        UITextField *tf = ReuseFindTextField(v, 14);
-        if (!tf) break;
+        UITextField *tf = onSub ? nil : ReuseFindTextField(v, 14);
+        if (!tf || !tf.window) break;
         CGFloat tfTop = [tf convertRect:tf.bounds toView:c].origin.y;
-        CGFloat diff = (P.origin.y + 18) - tfTop;
+        CGFloat diff = (P.origin.y + 24) - tfTop;
         if (fabs(diff) < 1) break;
         gReuseSearchSheetOY = MIN(P.origin.y + 40, gReuseSearchSheetOY + diff);
     }
@@ -6860,6 +7328,10 @@ static void ReuseSearchSheetKeep(int left) {
         ReuseSearchSheetApplyFrame(vc);
         ReuseSearchSheetClear(vc);
         ReuseSearchSheetField(vc);
+        if (!ReuseSearchPushedSub(vc)) ReuseSearchSheetGrid(vc);
+        ReuseSearchSheetRows(vc.view);
+        UIViewController *sub = gReuseSearchSubVC;
+        if (sub.view.window) { ReuseSearchSheetClear(sub); ReuseSearchSheetRows(sub.view); }
     } @catch (__unused NSException *e) {}
     if (left <= 0) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchSheetKeep(left - 1); });
@@ -6961,6 +7433,9 @@ static void ReuseSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL na
             [v addGestureRecognizer:pan];
         }
         ReuseSearchSheetStyle(vc);   // 取消 -> 玻璃 ✕
+        gReuseSearchRootCount = ReuseSearchFindNav(vc).viewControllers.count;
+        gReuseSearchLastSub = nil;
+        ReuseSearchSheetBarLayout(vc);
         ReuseSearchSheetClear(vc);
         ReuseSearchSheetApplyFrame(vc);
         ReuseSearchSheetField(vc);
@@ -6972,7 +7447,23 @@ static void ReuseSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL na
             dim.alpha = 1;
         } completion:nil];
         ReuseDiagLog([NSString stringWithFormat:@"search sheet frame=%@ oy=%.1f", NSStringFromCGRect(v.frame), gReuseSearchSheetOY]);
-        ReuseSearchSheetKeep(240);
+        ReuseSearchSheetKeep(1000000);   // r13：面板开着就一直保持（关掉自动停）
+        [[ReuseSearchSheetTicker shared] start];
+        // 诊断：列出还可能挡住玻璃的大块视图
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIView *rv = gReuseSearchSheetVC.view;
+            if (!rv) return;
+            NSMutableString *ms = [NSMutableString stringWithString:@"search sheet layers:"];
+            NSMutableArray *st = [NSMutableArray arrayWithObject:rv]; int n = 0, gd = 0;
+            while (st.count && n < 14 && gd++ < 1500) {
+                UIView *x = st.lastObject; [st removeLastObject];
+                [st addObjectsFromArray:x.subviews];
+                if (x.hidden || x.bounds.size.width < rv.bounds.size.width * 0.6 || x.bounds.size.height < 100) continue;
+                CGFloat a = x.backgroundColor ? CGColorGetAlpha(x.backgroundColor.CGColor) : 0;
+                [ms appendFormat:@" %@(%.0fx%.0f a=%.2f%@)", NSStringFromClass([x class]), x.bounds.size.width, x.bounds.size.height, a, x.layer.contents ? @" img" : @""]; n++;
+            }
+            ReuseDiagLog(ms);
+        });
     } @catch (NSException *e) {
         ReuseDiagLog([NSString stringWithFormat:@"search sheet restyle fail %@", e.reason]);
         ReuseSearchSheetSetTY(vc, 0);
@@ -6989,6 +7480,11 @@ static void ReuseSearchSheetForget(void) {
     gReuseSearchSheetDim = nil;
     [gReuseSearchSheetBg removeFromSuperview]; gReuseSearchSheetBg = nil;
     [gReuseSearchSheetGrab removeFromSuperview]; gReuseSearchSheetGrab = nil;
+    [[ReuseSearchSheetTicker shared] stop];
+    [gReuseSearchBack removeFromSuperview]; [gReuseSearchClose removeFromSuperview];
+    gReuseSearchBack.transform = CGAffineTransformIdentity; gReuseSearchClose.transform = CGAffineTransformIdentity;
+    [gReuseSearchSubBg removeFromSuperview]; gReuseSearchSubBg = nil;
+    gReuseSearchSubVC = nil; gReuseSearchLastSub = nil; gReuseSearchRootCount = 0;
     gReuseSearchSheetVC = nil;
     gReuseSearchSheetNative = NO;
 }
@@ -8065,6 +8561,11 @@ static void ReuseEdgeTabOverlayWatch(UIView *ov, UITabBarController *tbc, int n,
 }
 %hook UINavigationController
 - (void)pushViewController:(UIViewController *)vc animated:(BOOL)animated {
+    UIViewController *sheetVC = gReuseSearchSheetVC;
+    if (sheetVC && sheetVC.view.window && vc) {
+        BOOL inCard = self == sheetVC || [self.view isDescendantOfView:sheetVC.view] || (gReuseSearchSubVC && [self.view isDescendantOfView:gReuseSearchSubVC.view]);
+        ReuseDiagLog([NSString stringWithFormat:@"search sub page push %@ on %@ %@", NSStringFromClass([vc class]), NSStringFromClass([self class]), inCard ? @"(in card)" : @"(elsewhere)"]);
+    }
     @try {
         if (vc && ReuseEdgeBackEnabled() && self.viewControllers.count >= 1 && self.view.window) {
                         // r9：画成静态图片（系统镜像截图在页面离开屏幕后会变空白），底栏一起画进去
@@ -8099,6 +8600,30 @@ static void ReuseEdgeTabOverlayWatch(UIView *ov, UITabBarController *tbc, int n,
 
 %hook UIViewController
 - (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
+    // r13：从面板里的搜索页打开的功能子页，也放进卡片（只接搜索页自己打开的那一层；子页再打开的，比如看大图，保持原样）
+    UIViewController *sheetVC = gReuseSearchSheetVC;
+    if (sheetVC && vc && !gReuseSearchSubVC.view.window && sheetVC.view.window && !vc.isBeingPresented &&
+        (self == sheetVC || [self.view isDescendantOfView:sheetVC.view]) &&
+        ![vc isKindOfClass:[UIAlertController class]] && vc.modalPresentationStyle != UIModalPresentationPopover &&
+        ![NSStringFromClass([vc class]) containsString:@"Alert"] && ![NSStringFromClass([vc class]) containsString:@"ActionSheet"]) {
+        ReuseDiagLog([NSString stringWithFormat:@"search sub page present %@ style=%ld", NSStringFromClass([vc class]), (long)vc.modalPresentationStyle]);
+        UIImage *bd = nil;
+        UIWindow *w = sheetVC.view.window;
+        @try {
+            NSArray *hideV = @[sheetVC.view, gReuseSearchSheetBg ?: [NSNull null], gReuseSearchSheetGrab ?: [NSNull null], gReuseSearchBack ?: [NSNull null], gReuseSearchClose ?: [NSNull null]];
+            NSMutableArray *was = [NSMutableArray array];
+            for (id x in hideV) { if (x == [NSNull null]) { [was addObject:@NO]; continue; } [was addObject:@([(UIView *)x isHidden])]; [(UIView *)x setHidden:YES]; }
+            UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithBounds:w.bounds];
+            bd = [r imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) { [w drawViewHierarchyInRect:w.bounds afterScreenUpdates:YES]; }];
+            for (NSUInteger i = 0; i < hideV.count; i++) { id x = hideV[i]; if (x != [NSNull null]) [(UIView *)x setHidden:[was[i] boolValue]]; }
+        } @catch (__unused NSException *e) {}
+        __weak UIViewController *wv = vc;
+        %orig(vc, animated, ^{
+            if (completion) completion();
+            ReuseSearchSubRestyle(wv, bd);
+        });
+        return;
+    }
     // r9：群详情里原生「查找聊天内容」：照原样弹出，弹完改成面板样子
     if (!gReuseSearchSheetBusy && !gReuseSearchIntercept && vc && ReuseSearchPanelEnabled() && !vc.isBeingPresented && ReuseSearchIsInfoPage(self) && ReuseSearchLooksLikeChatSearch(vc)) {
         __weak UIViewController *wv = vc;
