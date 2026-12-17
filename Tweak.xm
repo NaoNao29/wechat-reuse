@@ -6694,6 +6694,7 @@ static void ReuseSearchFixCursor(UIViewController *vc) {
 // r7：「查找聊天内容」做成浮动面板（iOS 26 系统液态玻璃 sheet）。开关默认关。
 static BOOL ReuseSearchPanelEnabled(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseSearchPanel"]; }
 static BOOL gReuseSearchSheet = NO;
+static __weak UIButton *gReuseSearchSheetCancel = nil;
 // 页面自己的大块底色去掉，让面板玻璃透出来；「取消」换成玻璃 ✕（位置不变，不影响微信布局）
 static void ReuseSearchSheetStyle(UIViewController *vc) {
     if (!vc.view) return;
@@ -6741,7 +6742,6 @@ static BOOL gReuseSearchSheetBusy = NO;
 static __weak UIViewController *gReuseSearchSheetVC = nil;     // 当前做成面板样式的搜索页
 static UIView *gReuseSearchSheetDim = nil;
 static BOOL gReuseSearchSheetNative = NO;                       // 原生入口（不需要回聊天页）
-static __weak UIButton *gReuseSearchSheetCancel = nil;
 static BOOL ReuseSearchIsInfoPage(UIViewController *vc) {
     UIViewController *v = [vc isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)vc topViewController] : vc;
     NSString *n = NSStringFromClass([v class]);
