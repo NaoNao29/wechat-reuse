@@ -6637,6 +6637,26 @@ static BOOL gReuseSearchIntercept = NO;
 static __weak UIViewController *gReuseSearchInfoVC = nil;
 static __weak UIViewController *gReuseSearchChatVC = nil;
 static BOOL gReuseSearchShown = NO;
+// r9：系统 snapshotView 是「镜像」，原页面离开屏幕后就变空白。需要长时间显示的截图一律画成静态图片。
+static UIImageView *ReuseStaticSnapshot(UIView *v, UIView *extra) {
+    if (!v || v.bounds.size.width < 1 || v.bounds.size.height < 1) return nil;
+    @try {
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+        fmt.opaque = NO;
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithBounds:v.bounds format:fmt];
+        UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [v drawViewHierarchyInRect:v.bounds afterScreenUpdates:NO];
+            if (extra && extra.window && !extra.hidden && extra.alpha > 0.01) {
+                CGRect er = [extra convertRect:extra.bounds toView:v];
+                [extra drawViewHierarchyInRect:er afterScreenUpdates:NO];
+            }
+        }];
+        if (!img) return nil;
+        UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+        iv.frame = v.bounds;
+        return iv;
+    } @catch (__unused NSException *e) { return nil; }
+}
 static UIView *gReuseSearchCover = nil;   // r6：聊天页截图，盖住中间的群详情页
 static void ReuseSearchCoverRemove(void) {
     [gReuseSearchCover removeFromSuperview];
@@ -6705,6 +6725,7 @@ static void ReuseSearchSheetStyle(UIViewController *vc) {
                         [b insertSubview:gv atIndex:0];
                         if (b.imageView) [b bringSubviewToFront:b.imageView];
                     }
+                    gReuseSearchSheetCancel = b;
                     ReuseDiagLog(@"search sheet: cancel -> glass xmark");
                 }
                 continue;
@@ -6714,82 +6735,156 @@ static void ReuseSearchSheetStyle(UIViewController *vc) {
         }
     } @catch (__unused NSException *e) {}
 }
-// r8：微信的搜索页不允许改弹出方式（r7 改了就闪退）。改成先弹我们自己的系统面板 host，
-// 再把搜索页在 host 里打开（搜索页用它自己的弹出方式，落在 host 的范围内）。
-// 搜索页关掉后 host 自己跟着收起。
-static __weak UIViewController *gReuseSearchSheetHost = nil;
-static void ReuseSearchSheetHostWatch(UIViewController *host, int left) {
-    if (!host || !host.presentingViewController) return;
-    if (!host.presentedViewController && !host.isBeingPresented && !host.isBeingDismissed) {
-        ReuseDiagLog(@"search sheet: search closed, close host");
-        [host.presentingViewController dismissViewControllerAnimated:YES completion:nil];
-        return;
-    }
-    if (left <= 0) return;
-    __weak UIViewController *wh = host;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchSheetHostWatch(wh, left - 1); });
-}
-static UIViewController *ReuseSearchSheetMakeHost(void) {
-    if (@available(iOS 16.0, *)) {
-        UIViewController *host = [[UIViewController alloc] init];
-        host.view.backgroundColor = [UIColor clearColor];
-        host.definesPresentationContext = YES;
-        host.modalPresentationStyle = UIModalPresentationPageSheet;
-        UISheetPresentationController *sp = host.sheetPresentationController;
-        if (!sp) return nil;
-        UISheetPresentationControllerDetent *d = [UISheetPresentationControllerDetent customDetentWithIdentifier:@"reuse.search" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> ctx) {
-            return ctx.maximumDetentValue - 24;   // 比全屏矮一点，iOS 26 下保持浮动玻璃样式
-        }];
-        sp.detents = @[d];
-        sp.selectedDetentIdentifier = @"reuse.search";
-        sp.prefersGrabberVisible = YES;
-        sp.prefersScrollingExpandsWhenScrolledToEdge = NO;
-        return host;
-    }
-    return nil;
-}
-// 在 presenter 上弹 host，再在 host 里弹搜索页。成功返回 YES；任何一步异常返回 NO（调用方走原来的整页）。
+// r9：WCSearchController 用自己的自定义弹出（style=4），不能改方式、也不能换地方弹（r7 闪退、r8 空面板）。
+// 改为：照原样从群详情页弹出，弹出后只改外观——顶部留出一截、上方圆角、玻璃底、拖动条，往下拖或 ✕ 关闭。
 static BOOL gReuseSearchSheetBusy = NO;
+static __weak UIViewController *gReuseSearchSheetVC = nil;     // 当前做成面板样式的搜索页
+static UIView *gReuseSearchSheetDim = nil;
+static BOOL gReuseSearchSheetNative = NO;                       // 原生入口（不需要回聊天页）
+static __weak UIButton *gReuseSearchSheetCancel = nil;
 static BOOL ReuseSearchIsInfoPage(UIViewController *vc) {
     UIViewController *v = [vc isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)vc topViewController] : vc;
     NSString *n = NSStringFromClass([v class]);
     return [n containsString:@"ChatRoomInfo"] || [n containsString:@"ContactInfo"] || [n containsString:@"ChatInfo"];
 }
 static BOOL ReuseSearchLooksLikeChatSearch(UIViewController *vc) {
-    if ([vc isKindOfClass:[UISearchController class]]) return YES;
-    UIViewController *v = [vc isKindOfClass:[UINavigationController class]] ? ([(UINavigationController *)vc viewControllers].firstObject ?: vc) : vc;
-    NSString *n = NSStringFromClass([v class]);
-    BOOL hit = [n rangeOfString:@"Search" options:NSCaseInsensitiveSearch].location != NSNotFound || [n containsString:@"FTS"];
+    NSString *n = NSStringFromClass([vc class]);
+    BOOL hit = [n isEqualToString:@"WCSearchController"] || [vc isKindOfClass:[UISearchController class]];
     if (hit) ReuseDiagLog([NSString stringWithFormat:@"search sheet: native candidate %@", n]);
     return hit;
 }
-static BOOL ReuseSearchPresentInSheet(UIViewController *presenter, UIViewController *search, void (^origPresent)(UIViewController *from, UIViewController *what, BOOL anim, void (^done)(void)), void (^after)(void)) {
-    UIViewController *host = nil;
-    @try { host = ReuseSearchSheetMakeHost(); } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"search sheet host fail %@", e.reason]); host = nil; }
-    if (!host) return NO;
-    ReuseDiagLog([NSString stringWithFormat:@"search sheet present %@ style=%ld", NSStringFromClass([search class]), (long)search.modalPresentationStyle]);
-    gReuseSearchSheetHost = host;
-    __weak UIViewController *wh = host;
-    __weak UIViewController *ws = search;
-    origPresent(presenter, host, YES, ^{
-        UIViewController *h = wh, *sv = ws;
-        if (!h || !sv) return;
-        @try {
-            origPresent(h, sv, NO, ^{
-                ReuseSearchSheetStyle(ws);
-                ReuseSearchFixCursor(ws);
-                if (after) after();
-            });
-            ReuseSearchSheetHostWatch(h, 4000);
-        } @catch (NSException *e) {
-            ReuseDiagLog([NSString stringWithFormat:@"search sheet inner fail %@", e.reason]);
-            [h.presentingViewController dismissViewControllerAnimated:NO completion:^{
-                UIViewController *s2 = ws;
-                if (s2) origPresent(presenter, s2, NO, ^{ ReuseSearchFixCursor(s2); if (after) after(); });
-            }];
+static CGFloat ReuseSearchSheetTop(UIView *container) {
+    CGFloat safe = container.window ? container.window.safeAreaInsets.top : container.safeAreaInsets.top;
+    return MAX(20, safe) + 10;
+}
+static void ReuseSearchSheetApplyFrame(UIViewController *vc) {
+    UIView *v = vc.view, *c = v.superview;
+    if (!v || !c) return;
+    CGFloat top = ReuseSearchSheetTop(c);
+    CGRect want = CGRectMake(0, top, c.bounds.size.width, c.bounds.size.height - top);
+    if (!CGRectEqualToRect(v.frame, want) && CGAffineTransformIsIdentity(v.transform)) v.frame = want;
+}
+static void ReuseSearchSheetKeep(int left) {
+    UIViewController *vc = gReuseSearchSheetVC;
+    if (!vc || !vc.view.superview || vc.isBeingDismissed) return;
+    @try { ReuseSearchSheetApplyFrame(vc); } @catch (__unused NSException *e) {}
+    if (left <= 0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchSheetKeep(left - 1); });
+}
+// 关闭：先自己把面板往下收，再交给微信自己的「取消」
+static void ReuseSearchSheetSlideOut(UIViewController *vc, void (^then)(void)) {
+    UIView *v = vc.view;
+    if (!v.superview) { if (then) then(); return; }
+    [v endEditing:YES];
+    CGFloat h = v.superview.bounds.size.height;
+    UIView *dim = gReuseSearchSheetDim;
+    [UIView animateWithDuration:0.26 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        v.transform = CGAffineTransformMakeTranslation(0, h);
+        dim.alpha = 0;
+    } completion:^(__unused BOOL f) { if (then) then(); }];
+}
+@interface ReuseSearchSheetPan : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onPan:(UIPanGestureRecognizer *)g;
+@end
+@implementation ReuseSearchSheetPan
++ (instancetype)shared { static ReuseSearchSheetPan *h; static dispatch_once_t o; dispatch_once(&o, ^{ h = [ReuseSearchSheetPan new]; }); return h; }
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
+    UIPanGestureRecognizer *p = (UIPanGestureRecognizer *)g;
+    CGPoint loc = [p locationInView:p.view], vel = [p velocityInView:p.view];
+    return loc.y < 64 && vel.y > fabs(vel.x);   // 只从顶部拖动条那一带往下拖
+}
+- (void)onPan:(UIPanGestureRecognizer *)g {
+    UIViewController *vc = gReuseSearchSheetVC;
+    UIView *v = vc.view;
+    if (!v.superview) return;
+    CGFloat ty = MAX(0, [g translationInView:v.superview].y);
+    CGFloat vy = [g velocityInView:v.superview].y;
+    CGFloat h = v.superview.bounds.size.height;
+    if (g.state == UIGestureRecognizerStateChanged) {
+        v.transform = CGAffineTransformMakeTranslation(0, ty);
+        gReuseSearchSheetDim.alpha = MAX(0, 1 - ty / (h * 0.6));
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateEnded && g.state != UIGestureRecognizerStateCancelled) return;
+    if (g.state == UIGestureRecognizerStateEnded && (ty > 120 || vy > 900)) {
+        ReuseDiagLog(@"search sheet: drag close");
+        UIButton *b = gReuseSearchSheetCancel;
+        if (b) [b sendActionsForControlEvents:UIControlEventTouchUpInside];
+        else [vc.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+        return;
+    }
+    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        v.transform = CGAffineTransformIdentity;
+        gReuseSearchSheetDim.alpha = 1;
+    } completion:nil];
+}
+@end
+// 弹出完成后调用：把整页搜索改成面板样子。under = 垫在面板下面的图（聊天页截图），可为空。
+static void ReuseSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL native) {
+    UIView *v = vc.view, *c = v.superview;
+    if (!v || !c) { ReuseDiagLog(@"search sheet: no container, keep full page"); return; }
+    @try {
+        ReuseDiagLog([NSString stringWithFormat:@"search sheet restyle %@ container=%@", NSStringFromClass([vc class]), NSStringFromClass([c class])]);
+        gReuseSearchSheetVC = vc;
+        gReuseSearchSheetNative = native;
+        [gReuseSearchSheetDim removeFromSuperview];
+        if (under) { [under removeFromSuperview]; under.frame = c.bounds; under.userInteractionEnabled = NO; [c insertSubview:under belowSubview:v]; }
+        UIView *dim = [[UIView alloc] initWithFrame:c.bounds];
+        dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.28];
+        dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        dim.userInteractionEnabled = YES;   // 挡住面板外的点击
+        [c insertSubview:dim belowSubview:v];
+        gReuseSearchSheetDim = dim;
+
+        ReuseSearchSheetStyle(vc);   // 清底色、取消 -> 玻璃 ✕
+        if (![v viewWithTag:9432]) {
+            UIVisualEffect *g = ReuseLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+            UIVisualEffectView *bg = [[UIVisualEffectView alloc] initWithEffect:g];
+            bg.tag = 9432;
+            bg.frame = v.bounds;
+            bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            bg.userInteractionEnabled = NO;
+            [v insertSubview:bg atIndex:0];
+            UIView *grab = [[UIView alloc] initWithFrame:CGRectMake((v.bounds.size.width - 36) / 2.0, 5, 36, 5)];
+            grab.tag = 9433;
+            grab.backgroundColor = [UIColor tertiaryLabelColor];
+            grab.layer.cornerRadius = 2.5;
+            grab.userInteractionEnabled = NO;
+            grab.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+            [v addSubview:grab];
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:[ReuseSearchSheetPan shared] action:@selector(onPan:)];
+            pan.delegate = [ReuseSearchSheetPan shared];
+            pan.cancelsTouchesInView = YES;
+            [v addGestureRecognizer:pan];
         }
-    });
-    return YES;
+        v.layer.cornerRadius = 30;
+        v.layer.cornerCurve = kCACornerCurveContinuous;
+        v.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        v.layer.masksToBounds = YES;
+        ReuseSearchSheetApplyFrame(vc);
+        // 进场：从下往上
+        v.transform = CGAffineTransformMakeTranslation(0, c.bounds.size.height);
+        dim.alpha = 0;
+        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            v.transform = CGAffineTransformIdentity;
+            dim.alpha = 1;
+        } completion:nil];
+        ReuseSearchSheetKeep(240);
+    } @catch (NSException *e) {
+        ReuseDiagLog([NSString stringWithFormat:@"search sheet restyle fail %@", e.reason]);
+        v.transform = CGAffineTransformIdentity;
+        v.frame = c.bounds;
+        [gReuseSearchSheetDim removeFromSuperview]; gReuseSearchSheetDim = nil;
+        gReuseSearchSheetVC = nil;
+    }
+}
+static void ReuseSearchSheetForget(void) {
+    [gReuseSearchSheetDim removeFromSuperview];
+    gReuseSearchSheetDim = nil;
+    gReuseSearchSheetVC = nil;
+    gReuseSearchSheetNative = NO;
 }
 static void ReuseSearchCloseToChat(NSString *why) {
     UIViewController *info = gReuseSearchInfoVC;
@@ -6798,6 +6893,7 @@ static void ReuseSearchCloseToChat(NSString *why) {
     gReuseSearchShown = NO;
     gReuseSearchInfoVC = nil;
     gReuseSearchSheet = NO;
+    ReuseSearchSheetForget();
     if (!nav) return;
     ReuseDiagLog(why);
     if (chat && [nav.viewControllers containsObject:chat]) [nav popToViewController:chat animated:NO];
@@ -7306,7 +7402,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         // r6：先拿聊天页截图盖住整个窗口，群详情页在下面打开、点行，用户看不到这一页
         ReuseSearchCoverForget();
         UIWindow *win = vc.view.window;
-        UIView *snap = win ? [win snapshotViewAfterScreenUpdates:NO] : nil;
+        UIView *snap = win ? (ReuseStaticSnapshot(win, nil) ?: [win snapshotViewAfterScreenUpdates:NO]) : nil;   // r9：静态图，垫在面板下面也不会变白
         if (snap) { snap.frame = win.bounds; snap.userInteractionEnabled = YES; [win addSubview:snap]; gReuseSearchCover = snap; }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gReuseSearchCover.superview && !gReuseSearchShown) ReuseSearchCoverForget();
@@ -7846,20 +7942,10 @@ static char kReuseEdgePrevSnapKey;
 - (void)pushViewController:(UIViewController *)vc animated:(BOOL)animated {
     @try {
         if (vc && ReuseEdgeBackEnabled() && self.viewControllers.count >= 1 && self.view.window) {
-            // r8：r7 拍整个窗口会拍成空白。改回只拍页面本身，底栏单独拍一张贴在底部，右滑时底栏一直在
-            UIView *ps = nil;
-            UIView *page = [self.view snapshotViewAfterScreenUpdates:NO];
-            if (page) {
-                ps = [[UIView alloc] initWithFrame:self.view.bounds];
-                ps.clipsToBounds = YES;
-                page.frame = ps.bounds;
-                [ps addSubview:page];
-                UITabBar *tb = self.tabBarController.tabBar;
-                if (tb && !tb.hidden && tb.alpha > 0.01 && tb.window && !self.topViewController.hidesBottomBarWhenPushed) {
-                    UIView *ts = [tb snapshotViewAfterScreenUpdates:NO];
-                    if (ts) { ts.frame = [tb convertRect:tb.bounds toView:self.view]; [ps addSubview:ts]; }
-                }
-            }
+                        // r9：画成静态图片（系统镜像截图在页面离开屏幕后会变空白），底栏一起画进去
+            UITabBar *tb = self.tabBarController.tabBar;
+            BOOL withTab = tb && !self.topViewController.hidesBottomBarWhenPushed;
+            UIView *ps = ReuseStaticSnapshot(self.view, withTab ? tb : nil);
             if (ps) objc_setAssociatedObject(vc, &kReuseEdgePrevSnapKey, ps, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     } @catch (__unused NSException *e) {}
@@ -7883,16 +7969,16 @@ static char kReuseEdgePrevSnapKey;
 
 %hook UIViewController
 - (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
-    // r8：群详情里原生「查找聊天内容」也走面板
+    // r9：群详情里原生「查找聊天内容」：照原样弹出，弹完改成面板样子
     if (!gReuseSearchSheetBusy && !gReuseSearchIntercept && vc && ReuseSearchPanelEnabled() && !vc.isBeingPresented && ReuseSearchIsInfoPage(self) && ReuseSearchLooksLikeChatSearch(vc)) {
-        gReuseSearchSheetBusy = YES;
-        BOOL ok = ReuseSearchPresentInSheet(self, vc, ^(UIViewController *from, UIViewController *what, BOOL anim, void (^done)(void)) {
-            gReuseSearchSheetBusy = YES;
-            [from presentViewController:what animated:anim completion:done];
-            gReuseSearchSheetBusy = NO;
-        }, ^{ if (completion) completion(); });
-        gReuseSearchSheetBusy = NO;
-        if (ok) { ReuseDiagLog(@"search sheet: native entry"); return; }
+        __weak UIViewController *wv = vc;
+        ReuseDiagLog(@"search sheet: native entry");
+        %orig(vc, NO, ^{
+            if (completion) completion();
+            ReuseSearchSheetRestyle(wv, nil, YES);
+            ReuseSearchFixCursor(wv);
+        });
+        return;
     }
     if (gReuseSearchIntercept && gReuseSearchInfoVC && (self == gReuseSearchInfoVC || self == gReuseSearchInfoVC.navigationController)) {
         gReuseSearchIntercept = NO;
@@ -7904,22 +7990,17 @@ static char kReuseEdgePrevSnapKey;
         }
         gReuseSearchSheet = sheet;
         if (sheet) {
-            // r8：面板形式。聊天页截图留着垫在面板下面（面板外看到的就是聊天页），面板关掉时随返回一起移除
-            // 这里再调 present 会重新进本 hook，但拦截标记已清、且 gReuseSearchSheetBusy 挡住原生入口分支，直接走系统原实现
-            gReuseSearchSheetBusy = YES;
-            BOOL ok = ReuseSearchPresentInSheet(self, vc, ^(UIViewController *from, UIViewController *what, BOOL anim, void (^done)(void)) {
-                gReuseSearchSheetBusy = YES;
-                [from presentViewController:what animated:anim completion:done];
-                gReuseSearchSheetBusy = NO;
-            }, ^{ if (completion) completion(); });
-            gReuseSearchSheetBusy = NO;
-
-            if (ok) {
-                gReuseSearchShown = YES;
-                ReuseSearchWatch(2000);
-                return;
-            }
-            gReuseSearchSheet = NO;
+            // r9：照原样不带动画弹出，聊天页截图挪到面板下面垫着，再改成面板样子
+            %orig(vc, NO, ^{
+                if (completion) completion();
+                UIView *cover = gReuseSearchCover;
+                ReuseSearchSheetRestyle(wvc, cover, NO);
+                if (!gReuseSearchSheetVC) ReuseSearchCoverRemove();
+                ReuseSearchFixCursor(wvc);
+            });
+            gReuseSearchShown = YES;
+            ReuseSearchWatch(2000);
+            return;
         }
         void (^done)(void) = ^{
             if (completion) completion();
@@ -7936,6 +8017,15 @@ static char kReuseEdgePrevSnapKey;
 }
 // r6：搜索页关掉时，把聊天页截图垫在搜索页下面，收起动画露出来的是聊天页而不是群详情页
 - (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {
+    UIViewController *nsv = gReuseSearchSheetVC;
+    if (gReuseSearchSheetNative && nsv && nsv.view.superview && (self == nsv || self.presentedViewController == nsv)) {
+        gReuseSearchSheetNative = NO;
+        ReuseSearchSheetSlideOut(nsv, ^{
+            [self dismissViewControllerAnimated:NO completion:completion];
+            ReuseSearchSheetForget();
+        });
+        return;
+    }
     UIViewController *info = gReuseSearchInfoVC;
     // r3：点「取消」关搜索页：不带动画关掉，同一刻直接回聊天页，不再露出过渡页
     if (gReuseSearchShown && info && (self == info || self == info.navigationController || self == info.presentedViewController)) {
@@ -7943,12 +8033,15 @@ static char kReuseEdgePrevSnapKey;
             UIWindow *win = info.view.window;
             if (win) { gReuseSearchCover.frame = win.bounds; [win addSubview:gReuseSearchCover]; }
         }
-        if (gReuseSearchSheet) {
-            // r7：面板向下收起（带动画），收完再越过群详情回聊天页
-            %orig(YES, ^{
-                if (completion) completion();
+        UIViewController *sv = gReuseSearchSheetVC;
+        if (gReuseSearchSheet && sv && sv.view.superview) {
+            // r9：面板自己往下收，收完不带动画关掉，再越过群详情回聊天页（聊天页截图一直垫在下面）
+            ReuseSearchSheetSlideOut(sv, ^{
+                if (gReuseSearchCover) { UIWindow *w = info.view.window ?: sv.view.window; if (w) { gReuseSearchCover.frame = w.bounds; [w addSubview:gReuseSearchCover]; } }
+                [self dismissViewControllerAnimated:NO completion:completion];
                 ReuseSearchCloseToChat(@"search sheet dismiss: back to chat");
             });
+            gReuseSearchShown = NO;   // 防止上面再次进入本分支
             return;
         }
         %orig(NO, completion);
@@ -8185,7 +8278,8 @@ static UINavigationController *ReuseNavOfView(UIView *v) {
 // r6：跟手返回。直接移动真实页面（nav.view，GPU 合成，不再现拍截图），按屏幕圆角裁切；
 // 底下垫「上一页」截图（进页面时拍的），带一点视差和变暗；阴影单独一层、固定路径。
 // 松手过线：弹簧动画滑走后才无动画 pop；没过线：弹回，导航栈从头到尾没动。
-static UIView *gReuseEdgePrev = nil, *gReuseEdgeDim = nil, *gReuseEdgeShadow = nil;
+static UIView *gReuseEdgePrev = nil, *gReuseEdgeDim = nil, *gReuseEdgeShadow = nil, *gReuseEdgeBacking = nil;
+static CACornerMask gReuseEdgeOldCorners = 0;
 static __weak UINavigationController *gReuseEdgeNav = nil;
 static BOOL gReuseEdgeLive = NO;
 static CGFloat gReuseEdgeOldRadius = 0;
@@ -8211,7 +8305,9 @@ static void ReuseEdgeCleanup(UINavigationController *nav) {
         nav.view.transform = CGAffineTransformIdentity;
         nav.view.layer.cornerRadius = gReuseEdgeOldRadius;
         nav.view.layer.masksToBounds = gReuseEdgeOldMask;
+        nav.view.layer.maskedCorners = gReuseEdgeOldCorners;
     }
+    [gReuseEdgeBacking removeFromSuperview]; gReuseEdgeBacking = nil;
     [gReuseEdgeShadow removeFromSuperview]; gReuseEdgeShadow = nil;
     [gReuseEdgeDim removeFromSuperview]; gReuseEdgeDim = nil;
     if (gReuseEdgePrev) { [gReuseEdgePrev removeFromSuperview]; gReuseEdgePrev.transform = CGAffineTransformIdentity; }
@@ -8238,6 +8334,12 @@ static void ReuseEdgeCleanup(UINavigationController *nav) {
         [prev removeFromSuperview];
         prev.transform = CGAffineTransformIdentity;
         prev.frame = fr;
+        // r9：上一页下面垫一层深色底，任何缝隙都不会露出白色
+        UIView *bk = [[UIView alloc] initWithFrame:fr];
+        bk.backgroundColor = [UIColor blackColor];
+        bk.userInteractionEnabled = NO;
+        [host insertSubview:bk belowSubview:nav.view];
+        gReuseEdgeBacking = bk;
         [host insertSubview:prev belowSubview:nav.view];
         UIView *dim = [[UIView alloc] initWithFrame:prev.bounds];
         dim.backgroundColor = [UIColor blackColor];
@@ -8256,7 +8358,9 @@ static void ReuseEdgeCleanup(UINavigationController *nav) {
         [host insertSubview:sh belowSubview:nav.view];
         gReuseEdgeOldRadius = nav.view.layer.cornerRadius;
         gReuseEdgeOldMask = nav.view.layer.masksToBounds;
+        gReuseEdgeOldCorners = nav.view.layer.maskedCorners;
         nav.view.layer.cornerRadius = R;
+        nav.view.layer.maskedCorners = kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;   // r9：只圆右边（滑出去那侧），左边直角，不再露白缝
         nav.view.layer.cornerCurve = kCACornerCurveContinuous;
         nav.view.layer.masksToBounds = YES;
         gReuseEdgePrev = prev; gReuseEdgeDim = dim; gReuseEdgeShadow = sh;
