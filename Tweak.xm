@@ -467,6 +467,7 @@ static BOOL ReuseRoundAvatarEnabled(void);
 static CGFloat ReuseAvatarCornerRadius(void);
 static BOOL ReuseQuoteLocateEnabled(void);
 static BOOL ReuseChatSearchButtonEnabled(void);
+static BOOL ReuseInputSwipeEnabled(void);
 static NSString *ReuseSwipeActionName(BOOL left);
 static void ReuseDiagLog(NSString *line);
 static void ReuseShowToast(NSString *text);
@@ -3163,6 +3164,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"dep": ^BOOL { return ReuseRoundAvatarEnabled(); }},
             @{@"k": @"sw", @"t": @"快速定位引用", @"i": @"arrow.uturn.up", @"c": teal, @"tag": @44},
             @{@"k": @"sw", @"t": @"聊天页搜索按钮", @"i": @"magnifyingglass", @"c": teal, @"tag": @45},
+            @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47},
             @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"reuseShowSwipeRightPicker",
               @"detail": ^NSString * { return ReuseSwipeActionName(NO); }},
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"reuseShowSwipeLeftPicker",
@@ -3256,6 +3258,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             case 43: sw.on = ReuseRoundAvatarEnabled(); break;
             case 44: sw.on = ReuseQuoteLocateEnabled(); break;
             case 45: sw.on = ReuseChatSearchButtonEnabled(); break;
+            case 47: sw.on = ReuseInputSwipeEnabled(); break;
             default: break;
         }
     } else {
@@ -3393,6 +3396,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         case 43: key = @"WeChatReuseRoundAvatar"; break;
         case 44: key = @"WeChatReuseQuoteLocate"; break;
         case 45: key = @"WeChatReuseChatSearchButton"; break;
+        case 47: key = @"WeChatReuseInputSwipe"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
@@ -4129,6 +4133,69 @@ static BOOL ReuseViewHasLabelText(UIView *view, NSString *text) {
 //   左滑手势就清输入框（开关 WeChatReusePlusSwipeClearEnabled，默认开）。
 static char kReusePlusRecognizerKey;
 static char kReusePlusSwipeKey;
+// 0.0-6 r5：输入框左右滑。右滑＝粘贴剪贴板，左滑＝清空输入框文字。
+// 手势挂在输入框（MMGrowTextView）上，和输入框自带的滚动/选字手势同时识别，互不抢。
+static char kReuseInputSwipeToolKey;
+static char kReuseInputSwipeInstalledKey;
+@interface ReuseInputSwipeHandler : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onSwipe:(UISwipeGestureRecognizer *)g;
+@end
+@implementation ReuseInputSwipeHandler
++ (instancetype)shared {
+    static ReuseInputSwipeHandler *h = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ h = [ReuseInputSwipeHandler new]; });
+    return h;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+- (void)onSwipe:(UISwipeGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded || !ReuseInputSwipeEnabled()) return;
+    @try {
+        id tool = objc_getAssociatedObject(g, &kReuseInputSwipeToolKey);
+        UIView *grow = g.view;
+        if (g.direction == UISwipeGestureRecognizerDirectionLeft) {
+            ReuseHapticTick();
+            if (tool) ReuseClearInputBoxFromToolView(tool);
+            ReuseDiagLog(@"input swipe left: clear");
+            return;
+        }
+        UIPasteboard *pb = [UIPasteboard generalPasteboard];
+        if (!pb.hasStrings && !pb.hasImages && !pb.hasURLs) { ReuseShowToast(@"剪贴板是空的"); return; }
+        UITextView *tv = nil;
+        @try { id inner = [grow valueForKey:@"_textView"]; if ([inner isKindOfClass:[UITextView class]]) tv = inner; } @catch (__unused NSException *e) {}
+        if (!tv) tv = ReuseFindTextViewInView(grow);
+        if (!tv) { ReuseDiagLog(@"input swipe right: no textView"); return; }
+        ReuseHapticTick();
+        if (!tv.isFirstResponder) [tv becomeFirstResponder];
+        // 走输入框自己的 paste:，图片也由微信自己处理（会弹它的发图确认）
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try { [tv paste:nil]; } @catch (__unused NSException *e) {}
+            ReuseDiagLog([NSString stringWithFormat:@"input swipe right: paste str=%d img=%d", pb.hasStrings, pb.hasImages]);
+        });
+    } @catch (__unused NSException *e) {}
+}
+@end
+static void ReuseInstallInputSwipe(id toolView) {
+    if (!toolView) return;
+    id grow = nil;
+    @try { if ([toolView respondsToSelector:@selector(textView)]) grow = [toolView textView]; } @catch (__unused NSException *e) {}
+    if (!grow) { @try { if ([toolView respondsToSelector:@selector(getGrowTextView)]) grow = [toolView getGrowTextView]; } @catch (__unused NSException *e) {} }
+    if (!grow) { @try { grow = [toolView valueForKey:@"_textView"]; } @catch (__unused NSException *e) {} }
+    if (![grow isKindOfClass:[UIView class]]) return;
+    UIView *gv = (UIView *)grow;
+    if (objc_getAssociatedObject(gv, &kReuseInputSwipeInstalledKey)) return;
+    ReuseInputSwipeHandler *h = [ReuseInputSwipeHandler shared];
+    for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionLeft), @(UISwipeGestureRecognizerDirectionRight)]) {
+        UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:h action:@selector(onSwipe:)];
+        sw.direction = (UISwipeGestureRecognizerDirection)dir.unsignedIntegerValue;
+        sw.delegate = h;
+        sw.cancelsTouchesInView = NO;
+        objc_setAssociatedObject(sw, &kReuseInputSwipeToolKey, toolView, OBJC_ASSOCIATION_ASSIGN);
+        [gv addGestureRecognizer:sw];
+    }
+    objc_setAssociatedObject(gv, &kReuseInputSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 %hook MMInputToolView
 - (void)didMoveToWindow {
     %orig;
@@ -4142,7 +4209,9 @@ static char kReusePlusSwipeKey;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             __strong typeof(weakToolView) strongToolView = weakToolView;
             if (strongToolView) ReuseSetupSmoothCursorFromToolView(strongToolView);
+            if (strongToolView) { @try { ReuseInstallInputSwipe(strongToolView); } @catch (__unused NSException *e) {} }
         });
+        @try { ReuseInstallInputSwipe(self); } @catch (__unused NSException *e) {}
         id plusBtn = nil;
         if ([self respondsToSelector:@selector(attachmentButton)]) plusBtn = [self attachmentButton];
         if (!plusBtn) { @try { plusBtn = [self valueForKey:@"_attachmentButton"]; } @catch (__unused NSException *e) {} }
@@ -4325,6 +4394,10 @@ static BOOL ReusePlusLongPressEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReusePlusLongPressEnabled"];
     if (!v) return YES;
     return [v boolValue];
+}
+static BOOL ReuseInputSwipeEnabled(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseInputSwipe"];
+    return v ? [v boolValue] : YES;
 }
 static BOOL ReusePlusSwipeClearEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReusePlusSwipeClearEnabled"];
@@ -6421,6 +6494,28 @@ static __weak UIViewController *gReuseSearchVC = nil;
 static BOOL gReuseSearchIntercept = NO;
 static __weak UIViewController *gReuseSearchInfoVC = nil;
 static __weak UIViewController *gReuseSearchChatVC = nil;
+static BOOL gReuseSearchShown = NO;
+static BOOL gReuseSearchNavWasHidden = NO;
+// 0.0-6 r5：搜索页在真的群详情页上弹出（和原生一样）。搜索页关掉、回到群详情那一刻，
+// 自动退回聊天页，用户感觉不到中间那页。
+static void ReuseSearchWatch(int left) {
+    UIViewController *info = gReuseSearchInfoVC;
+    UIViewController *chat = gReuseSearchChatVC;
+    UINavigationController *nav = info.navigationController;
+    if (!info || !nav || ![nav.viewControllers containsObject:info]) { gReuseSearchShown = NO; return; }
+    BOOL covered = info.presentedViewController != nil || nav.presentedViewController != nil || nav.topViewController != info;
+    if (gReuseSearchShown && !covered && !nav.transitionCoordinator) {
+        gReuseSearchShown = NO;
+        gReuseSearchInfoVC = nil;
+        ReuseDiagLog(@"search closed, back to chat");
+        if (chat && [nav.viewControllers containsObject:chat]) [nav popToViewController:chat animated:NO];
+        else [nav popViewControllerAnimated:NO];
+        [nav setNavigationBarHidden:gReuseSearchNavWasHidden animated:NO];
+        return;
+    }
+    if (left <= 0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchWatch(left - 1); });
+}
 // 在页面里的列表中找到某行（任一 label 文字包含给定文字之一），模拟点击。
 static BOOL ReuseTapInfoRowWithText(UIViewController *page, NSArray *texts) {
     UITableView *tv = nil;
@@ -6466,18 +6561,6 @@ static BOOL ReuseTapInfoRowWithText(UIViewController *page, NSArray *texts) {
     }
     ReuseDiagLog([NSString stringWithFormat:@"search: row not found secs=%ld rows=%ld", (long)secs, (long)total]);
     return NO;
-}
-// 把后台那个透明群详情页从导航栈里摘掉
-static void ReuseSearchDropInfoVC(void) {
-    UIViewController *info = gReuseSearchInfoVC;
-    if (!info) return;
-    UINavigationController *nav = info.navigationController;
-    if (!nav) return;
-    NSMutableArray *stack = [nav.viewControllers mutableCopy];
-    if (![stack containsObject:info]) return;
-    [stack removeObject:info];
-    [nav setViewControllers:stack animated:NO];
-    gReuseSearchInfoVC = nil;
 }
 
 @interface ReuseFeatureHelper : NSObject <UIGestureRecognizerDelegate>
@@ -6559,33 +6642,48 @@ static BOOL ReuseSendTextVia(UIViewController *chatVC, NSString *chat, NSString 
     }
     return NO;
 }
-// 诊断：扫一遍名字里带 Forward 的类和它们的 forward 方法（每次启动只扫一次）
+// 诊断（r5 定点版）：只扫微信自己的类。CMessageMgr 里和转发/重发/上传有关的方法，
+// 加上类名像「转发逻辑」的类，带参数类型编码，给下一版接转发用。每次启动只扫一次。
 static void ReuseScanForwardAPIs(void) {
     static BOOL done = NO;
     if (done) return; done = YES;
-    unsigned int n = 0;
-    Class *all = objc_copyClassList(&n);
     NSMutableArray *out = [NSMutableArray array];
-    for (unsigned int i = 0; i < n && out.count < 40; i++) {
-        const char *cn = class_getName(all[i]);
-        if (!cn || !strstr(cn, "orward")) continue;
-        if (strncmp(cn, "NS", 2) == 0 || strncmp(cn, "UI", 2) == 0 || strncmp(cn, "_", 1) == 0) continue;
+    NSArray *mgrKeys = @[@"orward", @"esend", @"pload", @"AppMsg", @"SendMsg"];
+    NSArray *clsKeys = @[@"ForwardMessageLogic", @"ForwardLogic", @"MsgForward", @"ForwardMgr", @"ForwardService", @"ForwardHelper", @"ForwardUtil"];
+    void (^dump)(Class, NSArray *) = ^(Class cls, NSArray *keys) {
         NSMutableArray *ms = [NSMutableArray array];
         for (int meta = 0; meta < 2; meta++) {
-            Class c = meta ? object_getClass((id)all[i]) : all[i];
+            Class c = meta ? object_getClass((id)cls) : cls;
             unsigned int mc = 0; Method *ml = class_copyMethodList(c, &mc);
-            for (unsigned int j = 0; j < mc && ms.count < 10; j++) {
+            for (unsigned int j = 0; j < mc && ms.count < 16; j++) {
                 NSString *mn = NSStringFromSelector(method_getName(ml[j]));
-                if ([mn rangeOfString:@"orward" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                    [mn rangeOfString:@"send" options:NSCaseInsensitiveSearch].location != NSNotFound)
-                    [ms addObject:[NSString stringWithFormat:@"%@%@", meta ? @"+" : @"-", mn]];
+                BOOL hit = NO;
+                for (NSString *k in keys) if ([mn rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) { hit = YES; break; }
+                if (!hit) continue;
+                const char *enc = method_getTypeEncoding(ml[j]);
+                [ms addObject:[NSString stringWithFormat:@"%@%@[%s]", meta ? @"+" : @"-", mn, enc ?: ""]];
             }
             free(ml);
         }
-        if (ms.count) [out addObject:[NSString stringWithFormat:@"%s{%@}", cn, [ms componentsJoinedByString:@" "]]];
+        if (ms.count) [out addObject:[NSString stringWithFormat:@"%s{%@}", class_getName(cls), [ms componentsJoinedByString:@" "]]];
+    };
+    Class mgr = NSClassFromString(@"CMessageMgr");
+    if (mgr) dump(mgr, mgrKeys);
+    unsigned int n = 0;
+    Class *all = objc_copyClassList(&n);
+    for (unsigned int i = 0; i < n && out.count < 24; i++) {
+        const char *img = class_getImageName(all[i]);
+        if (!img || !strstr(img, ".app/")) continue;   // 只要微信自己的二进制里的类
+        NSString *cn = [NSString stringWithUTF8String:class_getName(all[i]) ?: ""];
+        BOOL hit = NO;
+        for (NSString *k in clsKeys) if ([cn containsString:k]) { hit = YES; break; }
+        if (!hit || [cn hasPrefix:@"WC"] || [cn hasPrefix:@"WA"] || [cn hasPrefix:@"WWK"]) continue;
+        dump(all[i], @[@"orward", @"send", @"Contact", @"init"]);
     }
     free(all);
-    ReuseDiagLog([NSString stringWithFormat:@"fwd scan: %@", [out componentsJoinedByString:@" | "]]);
+    NSString *line = [NSString stringWithFormat:@"fwd scan2: %@", [out componentsJoinedByString:@" | "]];
+    if (line.length > 3500) line = [line substringToIndex:3500];
+    ReuseDiagLog(line);
 }
 // 去掉群消息正文前面的「wxid_xxx:\n」
 static NSString *ReuseStripSenderPrefix(NSString *c) {
@@ -6687,8 +6785,12 @@ static void ReuseRepeatSend(UIViewController *chatVC, CMessageWrap *wrap) {
     if (type == 1) {
         NSString *t = ReuseTextFromWrap(wrap);
         if (t.length) ok = ReuseSendTextVia(chatVC, chat, t);
-    } else {
+    } else if (type == 49 && [content isKindOfClass:[NSString class]] && [ReuseXMLFirstTag(content, @"type") isEqualToString:@"6"]) {
+        // 0.0-6 r5：文件克隆只发出了描述 XML、没传文件，对方看到乱码。先停发，扫转发接口给下一版用。
         ReuseScanForwardAPIs();
+        ReuseShowToast(@"文件暂时不能复读，回传「功能诊断」给我");
+        return;
+    } else {
         ok = ReuseCloneAndSend(wrap, chat);
         if (!ok && isQuote) ok = ReuseResendQuote(chatVC, wrap);
     }
@@ -6700,18 +6802,43 @@ static void ReuseReuseFromCell(UIView *cellView, CMessageWrap *wrap) {
     unsigned int type = 0;
     @try { type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {}
     if (type == 3) {
-        UIImage *best = nil; CGFloat area = 0;
+        // r5：气泡里的图不一定是 UIImageView（微信有时直接画在图层上），两种都找，取面积最大的。
+        UIImage *best = nil; CGFloat area = 0; int ivs = 0, layers = 0;
         NSMutableArray *stack = [NSMutableArray arrayWithObject:cellView];
         while (stack.count) {
             UIView *v = stack.lastObject; [stack removeLastObject];
             [stack addObjectsFromArray:v.subviews];
-            if (![v isKindOfClass:[UIImageView class]]) continue;
-            UIImage *im = [(UIImageView *)v image];
+            if (v.hidden || v.alpha < 0.01) continue;
             CGFloat a = v.bounds.size.width * v.bounds.size.height;
-            if (im && a > area && v.bounds.size.width > 50) { area = a; best = im; }
+            if (v.bounds.size.width < 30 || v.bounds.size.height < 30 || a <= area) continue;
+            UIImage *im = nil;
+            if ([v isKindOfClass:[UIImageView class]]) { im = [(UIImageView *)v image]; if (im) ivs++; }
+            if (!im) {
+                id c = v.layer.contents;
+                if (c && CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID()) {
+                    im = [UIImage imageWithCGImage:(__bridge CGImageRef)c scale:[UIScreen mainScreen].scale orientation:UIImageOrientationUp];
+                    layers++;
+                }
+            }
+            if (!im) {
+                for (CALayer *sl in v.layer.sublayers) {
+                    id c = sl.contents;
+                    if (c && CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID() && sl.bounds.size.width >= 30) {
+                        im = [UIImage imageWithCGImage:(__bridge CGImageRef)c scale:[UIScreen mainScreen].scale orientation:UIImageOrientationUp];
+                        layers++; break;
+                    }
+                }
+            }
+            if (im) { area = a; best = im; }
         }
-        if (best) { [UIPasteboard generalPasteboard].image = best; ReuseShowToast(@"图片已复制，在输入框长按粘贴"); }
-        else ReuseShowToast(@"没拿到图片");
+        ReuseDiagLog([NSString stringWithFormat:@"reuse img iv=%d layer=%d best=%@", ivs, layers,
+            best ? NSStringFromCGSize(best.size) : @"nil"]);
+        if (best) {
+            NSData *png = UIImagePNGRepresentation(best);
+            if (png.length) [[UIPasteboard generalPasteboard] setData:png forPasteboardType:@"public.png"];
+            else [UIPasteboard generalPasteboard].image = best;
+            ReuseShowToast(@"图片已复制，右滑输入框即可粘贴");
+        } else ReuseShowToast(@"没拿到图片，回传「功能诊断」给我");
         return;
     }
     if (type != 1 && type != 49) { ReuseShowToast(@"这类消息不能复用"); return; }
@@ -6837,9 +6964,10 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         @try { [info setValue:contact forKey:@"m_chatRoomContact"]; } @catch (__unused NSException *e) { ReuseDiagLog(@"search: set m_chatRoomContact failed"); }
         SEL ims = NSSelectorFromString(@"initMsgSearchHelper:");
         if ([info respondsToSelector:ims]) ((void (*)(id, SEL, int))objc_msgSend)(info, ims, 1);
-        info.view.alpha = 0;
         gReuseSearchInfoVC = info;
         gReuseSearchChatVC = vc;
+        gReuseSearchShown = NO;
+        gReuseSearchNavWasHidden = nav.navigationBarHidden;
         gReuseSearchIntercept = YES;
         [nav pushViewController:info animated:NO];
         // 0.0-6 r3：群详情的 onSearchButton: 是「搜群成员」。改成在群详情列表里找到
@@ -6850,7 +6978,13 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
                 if (!gReuseSearchIntercept) return;
                 gReuseSearchIntercept = NO;
                 ReuseDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
-                ReuseSearchDropInfoVC();
+                UIViewController *inf = gReuseSearchInfoVC;
+                gReuseSearchInfoVC = nil;
+                if (inf && inf.navigationController) {
+                    UINavigationController *n2 = inf.navigationController;
+                    [n2 popToViewController:vc animated:NO];
+                    [n2 setNavigationBarHidden:gReuseSearchNavWasHidden animated:NO];
+                }
                 if ([vc respondsToSelector:@selector(onSearchButton:)]) [(BaseMsgContentViewController *)vc onSearchButton:nil];
             });
         });
@@ -7249,7 +7383,8 @@ static void ReuseQuoteLocate(UIView *cellView) {
         gReuseSearchIntercept = NO;
         ReuseDiagLog([NSString stringWithFormat:@"search push %@", NSStringFromClass([vc class])]);
         %orig(vc, animated);
-        dispatch_async(dispatch_get_main_queue(), ^{ ReuseSearchDropInfoVC(); });
+        gReuseSearchShown = YES;
+        ReuseSearchWatch(2000);
         return;
     }
     %orig;
@@ -7258,12 +7393,13 @@ static void ReuseQuoteLocate(UIView *cellView) {
 
 %hook UIViewController
 - (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
-    if (gReuseSearchIntercept && gReuseSearchInfoVC && self == gReuseSearchInfoVC) {
+    if (gReuseSearchIntercept && gReuseSearchInfoVC && (self == gReuseSearchInfoVC || self == gReuseSearchInfoVC.navigationController)) {
         gReuseSearchIntercept = NO;
         ReuseDiagLog([NSString stringWithFormat:@"search present %@", NSStringFromClass([vc class])]);
-        UIViewController *chatVC = gReuseSearchChatVC;
-        ReuseSearchDropInfoVC();
-        if (chatVC) { [chatVC presentViewController:vc animated:animated completion:completion]; return; }
+        %orig(vc, animated, completion);
+        gReuseSearchShown = YES;
+        ReuseSearchWatch(2000);
+        return;
     }
     %orig;
 }
