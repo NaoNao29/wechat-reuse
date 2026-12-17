@@ -6807,7 +6807,7 @@ static BOOL ReuseForwardToChat(UIViewController *chatVC, CMessageWrap *wrap, NSS
     static id keep = nil;   // 转发是异步的，留住控制器直到下一次
     @try {
         id logic = [[fc alloc] init];
-        keep = logic;
+        keep = logic; (void)keep;
         ((void (*)(id, SEL, id, id))objc_msgSend)(logic, sel, @[wrap], @[contact]);
         ReuseDiagLog(@"repeat via forwardNoConfirm");
         return YES;
