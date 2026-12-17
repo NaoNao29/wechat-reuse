@@ -8280,6 +8280,11 @@ static UINavigationController *ReuseNavOfView(UIView *v) {
 // 松手过线：弹簧动画滑走后才无动画 pop；没过线：弹回，导航栈从头到尾没动。
 static UIView *gReuseEdgePrev = nil, *gReuseEdgeDim = nil, *gReuseEdgeShadow = nil, *gReuseEdgeBacking = nil;
 static CACornerMask gReuseEdgeOldCorners = 0;
+// r10 根因：页面本身(nav.view)是用 transform 平移的，但它的父容器(底栏控制器)是按 frame 摆放它的。
+// 平移还没复位时一旦触发布局（pop、底栏显隐、r7 起主动 layoutIfNeeded），UIKit 会把平移量折算进 frame，
+// transform 复位后页面就停在偏移的位置：回首页整页移出屏幕只剩底栏(空白)，弹回时偏几点露出左侧白边。
+// 修法：开始时记下原 frame；结束时先复位 transform 并把 frame 放回原位，再 pop / 布局；之后再校正一次。
+static CGRect gReuseEdgeOrigFrame;
 static __weak UINavigationController *gReuseEdgeNav = nil;
 static BOOL gReuseEdgeLive = NO;
 static CGFloat gReuseEdgeOldRadius = 0;
@@ -8300,9 +8305,19 @@ static void ReuseEdgeApply(UINavigationController *nav, CGFloat x) {
     gReuseEdgePrev.transform = CGAffineTransformMakeTranslation(w * 0.3 * (1 - p), 0);
     gReuseEdgeDim.alpha = 0.12 * (1 - p);
 }
+static void ReuseEdgeResetFrame(UINavigationController *nav) {
+    if (!nav.view) return;
+    nav.view.transform = CGAffineTransformIdentity;
+    UIView *sup = nav.view.superview;
+    CGRect want = CGRectIsEmpty(gReuseEdgeOrigFrame) ? (sup ? sup.bounds : nav.view.frame) : gReuseEdgeOrigFrame;
+    if (!CGRectEqualToRect(nav.view.frame, want)) {
+        ReuseDiagLog([NSString stringWithFormat:@"edge back fix frame %@ -> %@", NSStringFromCGRect(nav.view.frame), NSStringFromCGRect(want)]);
+        nav.view.frame = want;
+    }
+}
 static void ReuseEdgeCleanup(UINavigationController *nav) {
     if (nav) {
-        nav.view.transform = CGAffineTransformIdentity;
+        ReuseEdgeResetFrame(nav);
         nav.view.layer.cornerRadius = gReuseEdgeOldRadius;
         nav.view.layer.masksToBounds = gReuseEdgeOldMask;
         nav.view.layer.maskedCorners = gReuseEdgeOldCorners;
@@ -8329,7 +8344,11 @@ static void ReuseEdgeCleanup(UINavigationController *nav) {
         UIView *prev = objc_getAssociatedObject(nav.topViewController, &kReuseEdgePrevSnapKey);
         UIView *host = nav.view.superview;
         if (!prev || !host) { ReuseDiagLog(@"edge back no snapshot, fallback"); return; }
+        nav.view.transform = CGAffineTransformIdentity;
         CGRect fr = nav.view.frame;
+        if (nav.view.superview && fabs(fr.origin.x) > 0.5 && CGSizeEqualToSize(fr.size, nav.view.superview.bounds.size)) fr.origin = CGPointZero;   // 之前残留的偏移顺手修掉
+        nav.view.frame = fr;
+        gReuseEdgeOrigFrame = fr;
         CGFloat R = ReuseDisplayCornerRadius();
         [prev removeFromSuperview];
         prev.transform = CGAffineTransformIdentity;
@@ -8394,6 +8413,7 @@ static void ReuseEdgeCleanup(UINavigationController *nav) {
     void (^fin)(BOOL) = ^(__unused BOOL f) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        ReuseEdgeResetFrame(nav);   // r10：先复位，再 pop / 布局（同一帧提交，看不到闪回）
         if (commit && nav.viewControllers.count > 1) [nav popViewControllerAnimated:NO];
         UITabBarController *tbc = nav.tabBarController;
         if (commit && tbc && !nav.topViewController.hidesBottomBarWhenPushed) {
@@ -8408,6 +8428,7 @@ static void ReuseEdgeCleanup(UINavigationController *nav) {
         }
         ReuseEdgeCleanup(nav);
         [CATransaction commit];
+        dispatch_async(dispatch_get_main_queue(), ^{ if (!gReuseEdgeLive) { ReuseEdgeResetFrame(nav); gReuseEdgeOrigFrame = CGRectZero; } });
         if (commit && tbc) dispatch_async(dispatch_get_main_queue(), ^{
             [tbc.tabBar.layer removeAllAnimations];
             if (!nav.topViewController.hidesBottomBarWhenPushed) { tbc.tabBar.hidden = NO; tbc.tabBar.alpha = 1; }
@@ -8420,8 +8441,7 @@ static void ReuseEdgeCleanup(UINavigationController *nav) {
     } else {
         // r8：弹回不带速度、不用弹簧，保证不越过原位（之前弹过头，左边露出一条白边）
         [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:anim completion:^(BOOL f) {
-            nav.view.transform = CGAffineTransformIdentity;
-            fin(f);
+                fin(f);
         }];
     }
 }
