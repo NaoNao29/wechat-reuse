@@ -2959,8 +2959,15 @@ static UIImage *ReuseThumbImage(BOOL highlighted) {
 static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     [slider setMinimumTrackImage:nil forState:UIControlStateNormal];
     [slider setMaximumTrackImage:nil forState:UIControlStateNormal];
-    [slider setThumbImage:ReuseThumbImage(NO) forState:UIControlStateNormal];
-    [slider setThumbImage:ReuseThumbImage(YES) forState:UIControlStateHighlighted];
+    // r3：iOS 26 系统滑杆自带胶囊圆点，拖动时是真的液态玻璃，图片做不出来，直接用系统的；更早系统用胶囊图
+    NSOperatingSystemVersion v26 = {26, 0, 0};
+    if ([[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:v26]) {
+        [slider setThumbImage:nil forState:UIControlStateNormal];
+        [slider setThumbImage:nil forState:UIControlStateHighlighted];
+    } else {
+        [slider setThumbImage:ReuseThumbImage(NO) forState:UIControlStateNormal];
+        [slider setThumbImage:ReuseThumbImage(YES) forState:UIControlStateHighlighted];
+    }
     slider.minimumTrackTintColor = color;
     slider.tintColor = color;
 }
@@ -3108,19 +3115,19 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
     BOOL (^bubbleOn)(void) = ^BOOL { return ReuseRoundBubbleEnabled(); };
     void (^antiRefresh)(void) = ^{ ReuseAntiRecallRefreshVisibleLabels(); };
     void (^bubbleRefresh)(void) = ^{ ReuseBubbleRefreshVisible(); };
-    // 0.0-7 r2：按功能重新分组（设置键、开关 tag 不变）
+    // 0.0-7 r3：精简成 7 组（设置键、开关 tag 不变）
     secs = @[
-        @{@"h": @"通用", @"f": @"长按输入框右侧加号进入本页。", @"rows": @[
+        @{@"h": @"通用", @"f": @"长按输入框右侧加号进入本页。右边缘左滑返回上一级；移除分割线关掉后，已隐藏的线重启微信恢复。", @"rows": @[
             @{@"k": @"sw", @"t": @"消息复用", @"i": @"arrow.up.arrow.down", @"c": green, @"tag": @0},
             @{@"k": @"sw", @"t": @"长按加号进设置", @"i": @"plus.circle", @"c": green, @"tag": @1},
+            @{@"k": @"sw", @"t": @"右边缘左滑返回", @"i": @"arrow.backward", @"c": teal, @"tag": @48},
+            @{@"k": @"sw", @"t": @"移除分割线", @"i": @"minus", @"c": teal, @"tag": @49},
         ]},
-        @{@"h": @"输入框", @"f": @"左滑加号一键清空；输入框里右滑粘贴、左滑清空。", @"rows": @[
+        @{@"h": @"输入框与光标", @"f": @"左滑加号一键清空；输入框里右滑粘贴、左滑清空。光标在输入框里平滑移动；下面的参数改完下次打字生效。", @"rows": @[
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2},
             @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47},
             @{@"k": @"sl", @"t": @"输入框圆角", @"i": @"rectangle.roundedbottom", @"c": green, @"key": @"WeChatReuseInputBoxCornerRadius", @"min": @0, @"max": @30,
               @"get": ^CGFloat { return ReuseInputBoxCornerRadius(); }, @"fmt": num},
-        ]},
-        @{@"h": @"光标", @"f": @"光标在输入框里平滑移动；下面的参数改完下次打字生效。", @"rows": @[
             @{@"k": @"sw", @"t": @"光标平滑滑动", @"i": @"text.cursor", @"c": blue, @"tag": @5},
             @{@"k": @"sl", @"t": @"轮询间隔", @"i": @"timer", @"c": blue, @"key": @"WeChatReuseCursorPollInterval", @"min": @0.02, @"max": @0.2,
               @"get": ^CGFloat { return ReuseCursorPollInterval(); }, @"fmt": sec, @"dep": cursorOn},
@@ -3131,15 +3138,13 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             @{@"k": @"sl", @"t": @"闪烁间隔", @"i": @"lightbulb", @"c": blue, @"key": @"WeChatReuseCursorBlinkInterval", @"min": @0.3, @"max": @1.0,
               @"get": ^CGFloat { return ReuseCursorBlinkInterval(); }, @"fmt": sec, @"dep": cursorOn},
         ]},
-        @{@"h": @"消息操作", @"f": @"左右滑消息执行的动作在这里选；点引用可跳到原消息。", @"rows": @[
+        @{@"h": @"消息", @"f": @"左右滑消息执行的动作在这里选；点引用可跳到原消息。对方撤回的消息照常保留，气泡旁标出「已撤回」。", @"rows": @[
             @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"reuseShowSwipeRightPicker",
               @"detail": ^NSString * { return ReuseSwipeActionName(NO); }},
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"reuseShowSwipeLeftPicker",
               @"detail": ^NSString * { return ReuseSwipeActionName(YES); }},
             @{@"k": @"sw", @"t": @"快速定位引用", @"i": @"arrow.uturn.up", @"c": teal, @"tag": @44},
             @{@"k": @"sw", @"t": @"多选拖动排序", @"i": @"line.3.horizontal", @"c": teal, @"tag": @40},
-        ]},
-        @{@"h": @"防撤回", @"f": @"对方撤回的消息照常保留，气泡旁标出「已撤回」。", @"rows": @[
             @{@"k": @"sw", @"t": @"防撤回", @"i": @"arrow.uturn.backward", @"c": red, @"tag": @19},
             @{@"k": @"sl", @"t": @"标签字号", @"i": @"textformat.size", @"c": red, @"key": @"WeChatReuseAntiRecallLabelFontSize", @"min": @10, @"max": @24,
               @"get": ^CGFloat { return ReuseAntiRecallLabelFontSize(); }, @"fmt": num, @"dep": antiOn, @"after": antiRefresh},
@@ -3148,8 +3153,6 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             @{@"k": @"sl", @"t": @"标签粗细", @"i": @"bold", @"c": red, @"key": @"WeChatReuseAntiRecallLabelWeight", @"min": @0, @"max": @1,
               @"get": ^CGFloat { id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallLabelWeight"]; return v ? [v floatValue] : 0.392f; },
               @"fmt": pct, @"dep": antiOn, @"after": antiRefresh},
-        ]},
-        @{@"h": @"小丑改消息", @"f": @"", @"rows": @[
             @{@"k": @"sw", @"t": @"小丑改消息", @"i": @"theatermasks", @"c": orange, @"tag": @3},
             @{@"k": @"sl", @"t": @"弹窗透明度", @"i": @"circle.lefthalf.filled", @"c": orange, @"key": @"WeChatReuseClownPopupOpacity", @"min": @0.2, @"max": @1.0,
               @"get": ^CGFloat { return ReuseClownPopupOpacity(); }, @"fmt": pct, @"dep": clownOn},
@@ -3173,10 +3176,20 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"get": ^CGFloat { return ReuseAvatarCornerRadius(); }, @"fmt": num,
               @"dep": ^BOOL { return ReuseRoundAvatarEnabled(); }},
         ]},
-        @{@"h": @"聊天页面", @"f": @"", @"rows": @[
+        @{@"h": @"聊天页与会话列表", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。", @"rows": @[
             @{@"k": @"sw", @"t": @"聊天页搜索按钮", @"i": @"magnifyingglass", @"c": teal, @"tag": @45},
             @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"eye.slash", @"c": teal, @"tag": @41},
             @{@"k": @"sw", @"t": @"隐藏备注下原群名", @"i": @"person.2", @"c": teal, @"tag": @42},
+            @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": @"WeChatReuseFoldTopCount", @"min": @1, @"max": @20, @"int": @YES,
+              @"get": ^CGFloat { return (CGFloat)ReuseFoldTopCount(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d 个", (int)lround(v)]; },
+              @"after": ^{
+                  @try {
+                      id context = [%c(MMContext) currentContext];
+                      id center = context ? [context serviceCenter] : nil;
+                      id mgr = center ? [center getService:%c(MainSessionMgr)] : nil;
+                      if (mgr && [mgr respondsToSelector:@selector(updateMainSessionList)]) [mgr updateMainSessionList];
+                  } @catch (__unused NSException *e) {}
+              }},
         ]},
         @{@"h": @"长按菜单", @"f": @"长按消息弹出的菜单；深浅两档分别对应浅色和深色模式。", @"rows": @[
             @{@"k": @"nav", @"t": @"隐藏菜单按钮", @"i": @"eye.slash", @"c": purple, @"sel": @"reuseShowHiddenMenuEditor",
@@ -3189,22 +3202,6 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"get": ^CGFloat { return ReuseMenuBgDarkAlpha(); }, @"fmt": pct},
             @{@"k": @"nav", @"t": @"背景颜色", @"i": @"paintpalette", @"c": purple, @"sel": @"reuseShowMenuBgColorPicker",
               @"detail": ^NSString * { return ReuseMenuBgColorName(); }},
-        ]},
-        @{@"h": @"界面", @"f": @"右边缘左滑返回上一级；移除分割线关掉后，已隐藏的线重启微信恢复。", @"rows": @[
-            @{@"k": @"sw", @"t": @"右边缘左滑返回", @"i": @"arrow.backward", @"c": teal, @"tag": @48},
-            @{@"k": @"sw", @"t": @"移除分割线", @"i": @"minus", @"c": teal, @"tag": @49},
-        ]},
-        @{@"h": @"会话列表", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。", @"rows": @[
-            @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": @"WeChatReuseFoldTopCount", @"min": @1, @"max": @20, @"int": @YES,
-              @"get": ^CGFloat { return (CGFloat)ReuseFoldTopCount(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d 个", (int)lround(v)]; },
-              @"after": ^{
-                  @try {
-                      id context = [%c(MMContext) currentContext];
-                      id center = context ? [context serviceCenter] : nil;
-                      id mgr = center ? [center getService:%c(MainSessionMgr)] : nil;
-                      if (mgr && [mgr respondsToSelector:@selector(updateMainSessionList)]) [mgr updateMainSessionList];
-                  } @catch (__unused NSException *e) {}
-              }},
         ]},
         @{@"h": @"诊断", @"f": @"出问题时复制发给开发者。", @"rows": @[
             @{@"k": @"nav", @"t": @"复制功能诊断", @"i": @"doc.on.doc", @"c": teal, @"sel": @"reuseCopyFeatureDiag"},
@@ -6593,6 +6590,20 @@ static void ReuseSearchFixCursor(UIViewController *vc) {
         ReuseDiagLog(@"search cursor refocus");
     } @catch (__unused NSException *e) {}
 }
+// r3：从搜索页回聊天页（不带动画，直接越过群详情页）
+static void ReuseSearchCloseToChat(NSString *why) {
+    UIViewController *info = gReuseSearchInfoVC;
+    UIViewController *chat = gReuseSearchChatVC;
+    UINavigationController *nav = info.navigationController;
+    gReuseSearchShown = NO;
+    gReuseSearchInfoVC = nil;
+    if (!nav) return;
+    ReuseDiagLog(why);
+    if (chat && [nav.viewControllers containsObject:chat]) [nav popToViewController:chat animated:NO];
+    else if ([nav.viewControllers containsObject:info]) [nav popViewControllerAnimated:NO];
+    [nav setNavigationBarHidden:gReuseSearchNavWasHidden animated:NO];
+    dispatch_async(dispatch_get_main_queue(), ^{ ReuseSearchCoverForget(); });
+}
 static void ReuseSearchWatch(int left) {
     UIViewController *info = gReuseSearchInfoVC;
     UIViewController *chat = gReuseSearchChatVC;
@@ -6600,13 +6611,7 @@ static void ReuseSearchWatch(int left) {
     if (!info || !nav || ![nav.viewControllers containsObject:info]) { gReuseSearchShown = NO; return; }
     BOOL covered = info.presentedViewController != nil || nav.presentedViewController != nil || nav.topViewController != info;
     if (gReuseSearchShown && !covered && !nav.transitionCoordinator) {
-        gReuseSearchShown = NO;
-        gReuseSearchInfoVC = nil;
-        ReuseDiagLog(@"search closed, back to chat");
-        if (chat && [nav.viewControllers containsObject:chat]) [nav popToViewController:chat animated:NO];
-        else [nav popViewControllerAnimated:NO];
-        [nav setNavigationBarHidden:gReuseSearchNavWasHidden animated:NO];
-        dispatch_async(dispatch_get_main_queue(), ^{ ReuseSearchCoverForget(); });
+        ReuseSearchCloseToChat(@"search closed, back to chat");
         return;
     }
     if (left <= 0) { ReuseSearchCoverForget(); return; }
@@ -7356,9 +7361,25 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     UIImageAsset *asset = [[UIImageAsset alloc] init];
     UITraitCollection *lightT = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight];
     UITraitCollection *darkT = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark];
-    [asset registerImage:[base imageWithTintColor:[UIColor blackColor] renderingMode:UIImageRenderingModeAlwaysOriginal] withTraitCollection:lightT];
-    [asset registerImage:[base imageWithTintColor:[UIColor whiteColor] renderingMode:UIImageRenderingModeAlwaysOriginal] withTraitCollection:darkT];
+    // r3：符号图直接注册进 asset 会画成空的（按钮在但看不见）。先实际画成普通位图再注册。
+    UIImage *(^bake)(UIColor *) = ^UIImage *(UIColor *col) {
+        UIImage *tinted = [base imageWithTintColor:col renderingMode:UIImageRenderingModeAlwaysOriginal];
+        CGSize sz = base.size;
+        if (sz.width <= 0 || sz.height <= 0) sz = CGSizeMake(20, 20);
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+        fmt.opaque = NO;
+        UIGraphicsImageRenderer *rr = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+        UIImage *bmp = [rr imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+            [tinted drawInRect:CGRectMake(0, 0, sz.width, sz.height)];
+        }];
+        return [bmp imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    };
+    UIImage *lightImg = bake([UIColor blackColor]);
+    UIImage *darkImg = bake([UIColor whiteColor]);
+    [asset registerImage:lightImg withTraitCollection:lightT];
+    [asset registerImage:darkImg withTraitCollection:darkT];
     UIImage *glyph = [asset imageWithTraitCollection:vc.traitCollection];
+    if (!glyph || glyph.size.width <= 0) glyph = vc.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? darkImg : lightImg;
     UIButton *sbtn = [UIButton buttonWithType:UIButtonTypeCustom];
     [sbtn setImage:glyph forState:UIControlStateNormal];
     sbtn.frame = CGRectMake(0, 0, 36, 44);
@@ -7463,7 +7484,7 @@ static void ReuseQuoteFlash(UITableView *tv, NSIndexPath *ip) {
         UITableViewCell *c = [tv cellForRowAtIndexPath:ip];
         if (!c) return;
         UIView *flash = [[UIView alloc] initWithFrame:c.bounds];
-        flash.backgroundColor = [[UIColor systemYellowColor] colorWithAlphaComponent:0.25];
+        flash.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.25];   // r3：黄改灰
         flash.userInteractionEnabled = NO;
         [c addSubview:flash];
         [UIView animateWithDuration:0.9 delay:0.3 options:0 animations:^{ flash.alpha = 0; }
@@ -7531,10 +7552,13 @@ static void ReuseQuoteAnimateTo(UITableView *tv, CGPoint from, CGPoint target, N
     CGFloat maxY = MAX(minY, tv.contentSize.height - tv.bounds.size.height + tv.adjustedContentInset.bottom);
     target.y = MIN(MAX(target.y, minY), maxY);
     tv.contentOffset = from;
-    [tv setContentOffset:target animated:YES];
+    BOOL needScroll = fabs(target.y - from.y) > 2;
+    if (needScroll) [tv setContentOffset:target animated:YES];
     if (!flashIP) return;
     __weak UITableView *wtv = tv;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // r3：不用滚就立刻亮；要滚就在系统滚动动画（约 0.3 秒）停下时亮
+    double wait = needScroll ? 0.3 : 0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UITableView *t = wtv;
         if (t && flashIP.section < t.numberOfSections && flashIP.row < [t numberOfRowsInSection:flashIP.section]) ReuseQuoteFlash(t, flashIP);
     });
@@ -7650,6 +7674,16 @@ static void ReuseQuoteLocate(UIView *cellView) {
 // r6：搜索页关掉时，把聊天页截图垫在搜索页下面，收起动画露出来的是聊天页而不是群详情页
 - (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {
     UIViewController *info = gReuseSearchInfoVC;
+    // r3：点「取消」关搜索页：不带动画关掉，同一刻直接回聊天页，不再露出过渡页
+    if (gReuseSearchShown && info && (self == info || self == info.navigationController || self == info.presentedViewController)) {
+        if (gReuseSearchCover && !gReuseSearchCover.superview) {
+            UIWindow *win = info.view.window;
+            if (win) { gReuseSearchCover.frame = win.bounds; [win addSubview:gReuseSearchCover]; }
+        }
+        %orig(NO, completion);
+        ReuseSearchCloseToChat(@"search dismiss: direct back to chat");
+        return;
+    }
     if (gReuseSearchShown && info && gReuseSearchCover && !gReuseSearchCover.superview &&
         (self == info || self == info.navigationController || self == info.presentedViewController)) {
         @try {
@@ -7856,6 +7890,11 @@ static UINavigationController *ReuseNavOfView(UIView *v) {
     return [o.view isKindOfClass:[UIScrollView class]] || [o isKindOfClass:[UIPanGestureRecognizer class]];
 }
 - (void)onEdge:(UIScreenEdgePanGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) {   // r3：手势触发的那一刻轻振一下
+        UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [fb impactOccurred];
+        return;
+    }
     if (g.state != UIGestureRecognizerStateEnded) return;
     CGFloat dx = [g translationInView:g.view].x;
     CGFloat vx = [g velocityInView:g.view].x;
