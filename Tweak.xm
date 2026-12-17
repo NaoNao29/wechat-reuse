@@ -471,6 +471,7 @@ static BOOL ReuseInputSwipeEnabled(void);
 static BOOL ReuseEdgeBackEnabled(void);
 static BOOL ReuseNoSeparatorEnabled(void);
 static NSString *ReuseSwitchStatesString(void);
+static BOOL ReuseQuoteRoundEnabled(void);
 static BOOL ReuseRoundBubbleEnabled(void);
 static BOOL ReuseQuoteReturnToAnchor(void);
 static void ReuseHideHairlinesIn(UIView *root, int depth);
@@ -3171,6 +3172,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
               @"detail": ^NSString * { return ReuseBubbleColorName(NO, YES); }, @"dep": bubbleOn},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": @"WeChatReuseEmoticonCornerRadius", @"min": @0, @"max": @30,
               @"get": ^CGFloat { return ReuseEmoticonCornerRadius(); }, @"fmt": num},
+            @{@"k": @"sw", @"t": @"引用圆角", @"i": @"text.quote", @"c": teal, @"tag": @50},
             @{@"k": @"sw", @"t": @"圆角头像", @"i": @"person.crop.circle", @"c": teal, @"tag": @43},
             @{@"k": @"sl", @"t": @"头像圆角", @"i": @"circle", @"c": teal, @"key": @"WeChatReuseAvatarCornerRadius", @"min": @0, @"max": @20,
               @"get": ^CGFloat { return ReuseAvatarCornerRadius(); }, @"fmt": num,
@@ -3284,6 +3286,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             case 47: sw.on = ReuseInputSwipeEnabled(); break;
             case 48: sw.on = ReuseEdgeBackEnabled(); break;
             case 49: sw.on = ReuseNoSeparatorEnabled(); break;
+            case 50: sw.on = ReuseQuoteRoundEnabled(); break;
             default: break;
         }
     } else {
@@ -3424,6 +3427,7 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         case 47: key = @"WeChatReuseInputSwipe"; break;
         case 48: key = @"WeChatReuseEdgeBack"; break;
         case 49: key = @"WeChatReuseNoSeparator"; break;
+        case 50: key = @"WeChatReuseQuoteRound"; break;
         default: return;
     }
     NSString *before = ReuseSwitchStatesString();
@@ -4447,6 +4451,8 @@ static BOOL ReusePlusLongPressEnabled(void) {
 // 0.0-7：右边缘左滑返回、移除分割线，默认关
 static BOOL ReuseEdgeBackEnabled(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseEdgeBack"]; }
 static BOOL ReuseNoSeparatorEnabled(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseNoSeparator"]; }
+// r4：引用块灰底圆角（值跟随「气泡圆角」），默认关
+static BOOL ReuseQuoteRoundEnabled(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseQuoteRound"]; }
 static BOOL ReuseInputSwipeEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseInputSwipe"];
     return v ? [v boolValue] : NO;   // 0.0-7：默认关
@@ -5385,10 +5391,10 @@ static BOOL ReuseChatSearchButtonEnabled(void) {
 }
 // 0.0-7 r2：诊断用，所有开关当前状态（tag=值）
 static NSString *ReuseSwitchStatesString(void) {
-    return [NSString stringWithFormat:@"0=%d 1=%d 2=%d 3=%d 5=%d 19=%d 30=%d 40=%d 41=%d 42=%d 43=%d 44=%d 45=%d 47=%d 48=%d 49=%d",
+    return [NSString stringWithFormat:@"0=%d 1=%d 2=%d 3=%d 5=%d 19=%d 30=%d 40=%d 41=%d 42=%d 43=%d 44=%d 45=%d 47=%d 48=%d 49=%d 50=%d",
         ReuseSwitchEnabled(), ReusePlusLongPressEnabled(), ReusePlusSwipeClearEnabled(), ReuseClownEnabled(), ReuseSmoothCursorEnabled(),
         ReuseAntiRecallEnabled(), ReuseRoundBubbleEnabled(), ReuseMsgSortEnabled(), ReuseHideScreenshotForwardEnabled(), ReuseHideGroupOrigNameEnabled(),
-        ReuseRoundAvatarEnabled(), ReuseQuoteLocateEnabled(), ReuseChatSearchButtonEnabled(), ReuseInputSwipeEnabled(), ReuseEdgeBackEnabled(), ReuseNoSeparatorEnabled()];
+        ReuseRoundAvatarEnabled(), ReuseQuoteLocateEnabled(), ReuseChatSearchButtonEnabled(), ReuseInputSwipeEnabled(), ReuseEdgeBackEnabled(), ReuseNoSeparatorEnabled(), ReuseQuoteRoundEnabled()];
 }
 static void ReuseDiagLog(NSString *line) {
     @try {
@@ -7246,16 +7252,34 @@ static void ReuseApplyCellExtras(UIView *cellView) {
     }
     // 0.0-6 修：快速定位。8.0.81 点引用块不一定走 handleTapReferMessage（有时直接打开/放大），
     // 所以在引用块上挂我们自己的点按，并让微信原来的点按等我们失败后才生效。
-    if (ReuseQuoteLocateEnabled()) {
-        static char kReferTapKey;
-        UIView *refer = nil;
+    UIView *referView = nil;
+    if (ReuseQuoteLocateEnabled() || ReuseQuoteRoundEnabled()) {
         NSMutableArray *stack = [NSMutableArray arrayWithArray:cellView.subviews];
         int guard = 0;
         while (stack.count && guard++ < 400) {
             UIView *v = stack.firstObject; [stack removeObjectAtIndex:0];
-            if (!v.hidden && [NSStringFromClass([v class]) rangeOfString:@"Refer" options:NSCaseInsensitiveSearch].location != NSNotFound) { refer = v; break; }
+            if (!v.hidden && [NSStringFromClass([v class]) rangeOfString:@"Refer" options:NSCaseInsensitiveSearch].location != NSNotFound) { referView = v; break; }
             [stack addObjectsFromArray:v.subviews];
         }
+    }
+    // r4：引用块灰底圆角，值跟随「气泡圆角」。灰底可能在引用块本身，也可能是铺满它的子视图（背景图）
+    if (referView && ReuseQuoteRoundEnabled()) {
+        CGFloat qr = ReuseBubbleCornerRadius();
+        if (referView.bounds.size.height > 0) qr = MIN(qr, referView.bounds.size.height / 2.0);
+        referView.layer.cornerRadius = qr;
+        referView.layer.cornerCurve = kCACornerCurveContinuous;
+        referView.layer.masksToBounds = YES;
+        for (UIView *sub in referView.subviews) {
+            if (sub.bounds.size.width >= referView.bounds.size.width - 2 && sub.bounds.size.height >= referView.bounds.size.height - 2) {
+                sub.layer.cornerRadius = qr;
+                sub.layer.cornerCurve = kCACornerCurveContinuous;
+                sub.layer.masksToBounds = YES;
+            }
+        }
+    }
+    if (ReuseQuoteLocateEnabled()) {
+        static char kReferTapKey;
+        UIView *refer = referView;
         if (refer) {
             UITapGestureRecognizer *mine = objc_getAssociatedObject(refer, &kReferTapKey);
             if (!mine) {
@@ -7353,7 +7377,7 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     UIColor *tint = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor whiteColor] : [UIColor blackColor];
     }];
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightRegular];   // r4：细一点
     UIImage *base = [UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg];
     // 0.0-7 r2：微信导航栏会盖掉 tintColor（还是蓝）。改成原色图：黑、白各一张注册进 UIImageAsset，
     // 浅色/深色模式系统自动换，导航栏颜色管不到它，跟「…」一样。
@@ -7363,13 +7387,17 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     // r3：符号图直接注册进 asset 会画成空的（按钮在但看不见）。先实际画成普通位图再注册。
     UIImage *(^bake)(UIColor *) = ^UIImage *(UIColor *col) {
         UIImage *tinted = [base imageWithTintColor:col renderingMode:UIImageRenderingModeAlwaysOriginal];
-        CGSize sz = base.size;
-        if (sz.width <= 0 || sz.height <= 0) sz = CGSizeMake(20, 20);
+        // r4：固定画进 17×17 的框（等比缩放居中），大小对齐旁边的「…」
+        CGSize box = CGSizeMake(17, 17);
+        CGSize src = base.size;
+        if (src.width <= 0 || src.height <= 0) src = box;
+        CGFloat k = MIN(box.width / src.width, box.height / src.height);
+        CGSize dst = CGSizeMake(src.width * k, src.height * k);
         UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
         fmt.opaque = NO;
-        UIGraphicsImageRenderer *rr = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+        UIGraphicsImageRenderer *rr = [[UIGraphicsImageRenderer alloc] initWithSize:box format:fmt];
         UIImage *bmp = [rr imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
-            [tinted drawInRect:CGRectMake(0, 0, sz.width, sz.height)];
+            [tinted drawInRect:CGRectMake((box.width - dst.width) / 2.0, (box.height - dst.height) / 2.0, dst.width, dst.height)];
         }];
         return [bmp imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
     };
@@ -7381,6 +7409,7 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     if (!glyph || glyph.size.width <= 0) glyph = vc.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? darkImg : lightImg;
     UIButton *sbtn = [UIButton buttonWithType:UIButtonTypeCustom];
     [sbtn setImage:glyph forState:UIControlStateNormal];
+    sbtn.imageView.contentMode = UIViewContentModeCenter;
     sbtn.frame = CGRectMake(0, 0, 36, 44);
     [sbtn addTarget:[ReuseFeatureHelper shared] action:@selector(onChatSearchTap:) forControlEvents:UIControlEventTouchUpInside];
     UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithCustomView:sbtn];
@@ -7888,20 +7917,73 @@ static UINavigationController *ReuseNavOfView(UIView *v) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o {
     return [o.view isKindOfClass:[UIScrollView class]] || [o isKindOfClass:[UIPanGestureRecognizer class]];
 }
+// r4：跟手返回。按下时把当前页截图盖在最上面，底下立刻无动画 pop 成上一页；截图跟手指往左移。
+// 松手过线（1/4 屏宽或快速一甩）截图滑出去；没过线截图弹回，再把页面无动画放回导航栈。
+static UIView *gReuseEdgeSnap = nil;
+static UIViewController *gReuseEdgePopped = nil;
+static __weak UINavigationController *gReuseEdgeNav = nil;
 - (void)onEdge:(UIScreenEdgePanGestureRecognizer *)g {
-    if (g.state == UIGestureRecognizerStateBegan) {   // r3：手势触发的那一刻轻振一下
+    UIGestureRecognizerState st = g.state;
+    CGFloat tx = [g translationInView:g.view].x;
+    CGFloat vx = [g velocityInView:g.view].x;
+    if (st == UIGestureRecognizerStateBegan) {
         UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         [fb impactOccurred];
+        [gReuseEdgeSnap removeFromSuperview]; gReuseEdgeSnap = nil; gReuseEdgePopped = nil;
+        UINavigationController *nav = ReuseNavOfView(g.view);
+        gReuseEdgeNav = nav;
+        if (!nav || nav.viewControllers.count < 2) return;   // 弹出页：松手时按距离关闭
+        UIWindow *win = nav.view.window;
+        UIView *snap = [nav.view snapshotViewAfterScreenUpdates:NO];
+        if (!win || !snap) return;
+        snap.frame = [nav.view convertRect:nav.view.bounds toView:win];
+        snap.layer.shadowColor = [UIColor blackColor].CGColor;
+        snap.layer.shadowOpacity = 0.25;
+        snap.layer.shadowRadius = 10;
+        snap.layer.shadowOffset = CGSizeMake(3, 0);
+        snap.layer.shadowPath = [UIBezierPath bezierPathWithRect:snap.bounds].CGPath;
+        snap.userInteractionEnabled = YES;
+        [win addSubview:snap];
+        gReuseEdgeSnap = snap;
+        gReuseEdgePopped = nav.topViewController;
+        [nav popViewControllerAnimated:NO];
+        ReuseDiagLog(@"edge back interactive begin");
         return;
     }
-    if (g.state != UIGestureRecognizerStateEnded) return;
-    CGFloat dx = [g translationInView:g.view].x;
-    CGFloat vx = [g velocityInView:g.view].x;
-    if (!(dx < -60 || vx < -500)) return;
-    UINavigationController *nav = ReuseNavOfView(g.view);
-    if (!nav) return;
-    if (nav.viewControllers.count > 1) { ReuseDiagLog(@"edge back pop"); [nav popViewControllerAnimated:YES]; return; }
-    if (nav.presentingViewController) { ReuseDiagLog(@"edge back dismiss"); [nav dismissViewControllerAnimated:YES completion:nil]; }
+    if (st == UIGestureRecognizerStateChanged) {
+        if (gReuseEdgeSnap) gReuseEdgeSnap.transform = CGAffineTransformMakeTranslation(MIN(0, tx), 0);
+        return;
+    }
+    if (st != UIGestureRecognizerStateEnded && st != UIGestureRecognizerStateCancelled && st != UIGestureRecognizerStateFailed) return;
+    UINavigationController *nav = gReuseEdgeNav;
+    CGFloat w = g.view.bounds.size.width > 0 ? g.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    CGFloat progress = MAX(0, -tx) / w;
+    BOOL commit = st == UIGestureRecognizerStateEnded && (progress > 0.25 || vx < -300) && vx < 300;
+    UIView *snap = gReuseEdgeSnap;
+    if (!snap) {   // 弹出页 / 没截到图：按旧方式，过线就关
+        if (commit && nav) {
+            if (nav.viewControllers.count > 1) { ReuseDiagLog(@"edge back pop"); [nav popViewControllerAnimated:YES]; }
+            else if (nav.presentingViewController) { ReuseDiagLog(@"edge back dismiss"); [nav dismissViewControllerAnimated:YES completion:nil]; }
+        }
+        return;
+    }
+    gReuseEdgeSnap = nil;
+    UIViewController *popped = gReuseEdgePopped;
+    gReuseEdgePopped = nil;
+    if (commit) {
+        ReuseDiagLog([NSString stringWithFormat:@"edge back commit p=%.2f v=%.0f", progress, vx]);
+        [UIView animateWithDuration:0.12 + 0.2 * (1 - progress) delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            snap.transform = CGAffineTransformMakeTranslation(-snap.bounds.size.width - 20, 0);
+        } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
+    } else {
+        ReuseDiagLog([NSString stringWithFormat:@"edge back cancel p=%.2f v=%.0f", progress, vx]);
+        [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            snap.transform = CGAffineTransformIdentity;
+        } completion:^(__unused BOOL f) {
+            if (nav && popped && ![nav.viewControllers containsObject:popped]) [nav pushViewController:popped animated:NO];
+            dispatch_async(dispatch_get_main_queue(), ^{ [snap removeFromSuperview]; });
+        }];
+    }
 }
 @end
 
