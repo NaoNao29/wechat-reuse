@@ -6606,7 +6606,6 @@ static void ReuseSearchCloseToChat(NSString *why) {
 }
 static void ReuseSearchWatch(int left) {
     UIViewController *info = gReuseSearchInfoVC;
-    UIViewController *chat = gReuseSearchChatVC;
     UINavigationController *nav = info.navigationController;
     if (!info || !nav || ![nav.viewControllers containsObject:info]) { gReuseSearchShown = NO; return; }
     BOOL covered = info.presentedViewController != nil || nav.presentedViewController != nil || nav.topViewController != info;
