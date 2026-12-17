@@ -7106,7 +7106,7 @@ static void ReuseSearchSheetGrid(UIViewController *vc) {
         if (tile.hidden != hide) tile.hidden = hide;
     }
     static BOOL logged = NO;
-    if (!logged) { logged = YES; ReuseDiagLog([NSString stringWithFormat:@"search grid items=%lu first=%@ tap=%d pitch=%.0f", (unsigned long)items.count, NSStringFromClass([items.firstObject class]), [(UIView *)items.firstObject userInteractionEnabled], pitch]); }
+    if (!logged) { logged = YES; ReuseDiagLog([NSString stringWithFormat:@"search grid items=%lu first=%@ tap=%d pitch=%.0f", (unsigned long)items.count, NSStringFromClass([items.firstObject class]), [(UIView *)items.firstObject isUserInteractionEnabled], pitch]); }
 }
 @interface ReuseSearchBarTarget : NSObject
 + (instancetype)shared;
