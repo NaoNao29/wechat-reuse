@@ -4359,6 +4359,271 @@ static void ReuseInstallInputSwipe(id toolView) {
     }
     objc_setAssociatedObject(gv, &kReuseInputSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+// ---------- r21：「+」重新找（微信热更新后「+」可能换了类 / 换了实例 / 不是 UIButton） ----------
+// 旧做法只在 didMoveToWindow 里认 attachmentButton 且必须是 UIButton，手势目标是输入栏自己；
+// 按钮被重建或换类以后长按、左滑都没了。r21：
+//  按顺序找：(a) attachmentButton / _attachmentButton（KVC、实例变量，任何 UIView 类）
+//           (b) 输入栏里 target-action 含 onAttachmentModeChangeButtonClicked: 的 UIControl
+//           (c) accessibilityLabel 「更多功能」/ More
+//           (d) 输入栏里最右边可点的控件
+//  didMoveToWindow + layoutSubviews（节流）都装；找到的视图换了就装到新的上；同一个视图只装一次（关联对象标记）。
+//  手势目标是我们自己的 ReusePlusHandler：长按直接开设置面板，左滑直接清输入框；短按不碰（还是微信的）。
+static char kReusePlusR21MarkKey;   // 视图 / 手势上：我们装的
+static char kReusePlusR21RefKey;    // 输入栏上：当前「+」（弱引用盒子）
+static char kReusePlusR21TimeKey;   // 输入栏上：上次查找时间
+static BOOL gReusePlusTreeLogged = NO;
+static int gReusePlusFindLogN = 0;
+static int gReusePlusInstallLogN = 0;
+@interface ReusePlusRef : NSObject
+@property (nonatomic, weak) UIView *view;
+@end
+@implementation ReusePlusRef
+@end
+static UIView *ReusePlusToolOf(UIView *v) {
+    Class tc = NSClassFromString(@"MMInputToolView");
+    if (!tc) return nil;
+    for (UIView *x = v; x; x = x.superview) {
+        if ([x isKindOfClass:tc]) return x;
+    }
+    return nil;
+}
+@interface ReusePlusHandler : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onLongPress:(UILongPressGestureRecognizer *)g;
+- (void)onSwipe:(UISwipeGestureRecognizer *)g;
+@end
+@implementation ReusePlusHandler
++ (instancetype)shared {
+    static ReusePlusHandler *h = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ h = [ReusePlusHandler new]; });
+    return h;
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if ([g isKindOfClass:[UILongPressGestureRecognizer class]]) {
+        BOOL en = ReusePlusLongPressEnabled();
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp fire enabled=%d", en ? 1 : 0]);
+        return en;   // 关着：不开始，短按/长按都还是微信自己的
+    }
+    if ([g isKindOfClass:[UISwipeGestureRecognizer class]]) return ReusePlusSwipeClearEnabled();
+    return YES;
+}
+- (void)onLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    @try {
+        if (!ReusePlusLongPressEnabled()) return;
+        UIView *pv = g.view;
+        // 同一个视图上微信自己的点按手势取消掉（不然松手时还会打开「+」面板）
+        for (UIGestureRecognizer *o in pv.gestureRecognizers) {
+            if (o == g || objc_getAssociatedObject(o, &kReusePlusR21MarkKey)) continue;
+            if (o.enabled) { o.enabled = NO; o.enabled = YES; }
+        }
+        if ([pv isKindOfClass:[UIControl class]]) [(UIControl *)pv cancelTrackingWithEvent:nil];
+        ReuseHapticTick();
+        UIView *tool = ReusePlusToolOf(pv);
+        UIViewController *chatVC = nil;
+        if (tool && [tool respondsToSelector:@selector(baseMsgContentViewController)]) {
+            id vc = [(MMInputToolView *)tool baseMsgContentViewController];
+            if ([vc isKindOfClass:[UIViewController class]]) chatVC = (UIViewController *)vc;
+        }
+        if (!chatVC) {
+            UIResponder *r = pv;
+            while (r && ![r isKindOfClass:[UIViewController class]]) r = [r nextResponder];
+            if ([r isKindOfClass:[UIViewController class]]) chatVC = (UIViewController *)r;
+        }
+        if (!chatVC) { ReuseDiagLog(@"plus lp push top=none"); return; }
+        UIViewController *top = chatVC.navigationController ?: chatVC;
+        while (top.presentedViewController) top = top.presentedViewController;
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp push top=%@", NSStringFromClass([top class])]);
+        // v43：键盘开着先收起，返回时再弹回来
+        UITextView *inputTV = ReuseFindInputTextView(chatVC);
+        gReuseRestoreKeyboard = (inputTV && [inputTV isFirstResponder]);
+        if (gReuseRestoreKeyboard) [inputTV resignFirstResponder];
+        ReusePushSettingsPage(chatVC);
+    } @catch (NSException *e) {
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp exception %@", e.name]);
+    }
+}
+- (void)onSwipe:(UISwipeGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    @try {
+        if (!ReusePlusSwipeClearEnabled()) return;
+        UIView *tool = ReusePlusToolOf(g.view);
+        if (!tool) { ReuseDiagLog(@"plus swipe clear: no input bar"); return; }
+        ReuseHapticTick();
+        ReuseClearInputBoxFromToolView(tool);
+        ReuseDiagLog(@"plus swipe clear");
+    } @catch (NSException *e) {
+        ReuseDiagLog([NSString stringWithFormat:@"plus swipe exception %@", e.name]);
+    }
+}
+@end
+static BOOL ReusePlusUsable(UIView *v, UIView *tool) {
+    if (!v || !tool || v == tool || ![v isKindOfClass:[UIView class]]) return NO;
+    if (![v isDescendantOfView:tool]) return NO;
+    if (v.hidden || v.alpha < 0.01) return NO;
+    return v.bounds.size.width >= 10 && v.bounds.size.height >= 10;
+}
+static BOOL ReusePlusHasAttachAction(UIControl *c) {
+    BOOL hit = NO;
+    @try {
+        for (id t in [c allTargets]) {
+            NSArray *acts = [c actionsForTarget:t forControlEvent:UIControlEventAllEvents];
+            for (NSString *a in acts) {
+                if ([a isKindOfClass:[NSString class]] && [a containsString:@"AttachmentModeChange"]) { hit = YES; break; }
+            }
+            if (hit) break;
+        }
+    } @catch (__unused NSException *e) { hit = NO; }
+    return hit;
+}
+static BOOL ReusePlusLabelMatch(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || !s.length) return NO;
+    if ([s containsString:@"更多功能"]) return YES;
+    return [s isEqualToString:@"More"] || [s hasPrefix:@"More "];
+}
+static BOOL ReusePlusSkipSubtree(UIView *x) {
+    if ([x isKindOfClass:[UITextView class]] || [x isKindOfClass:[UITextField class]]) return YES;
+    return [NSStringFromClass([x class]) containsString:@"GrowTextView"];
+}
+static BOOL ReusePlusTappable(UIView *x) {
+    if ([x isKindOfClass:[UIControl class]]) return ((UIControl *)x).enabled;
+    for (UIGestureRecognizer *g in x.gestureRecognizers) {
+        if ([g isKindOfClass:[UITapGestureRecognizer class]] && !objc_getAssociatedObject(g, &kReusePlusR21MarkKey)) return YES;
+    }
+    return NO;
+}
+// 找到的视图不接触摸（装饰图）：往上找一个接触摸、不太大的祖先
+static UIView *ReusePlusTouchHost(UIView *v, UIView *tool) {
+    UIView *x = v;
+    while (x && x != tool && !x.userInteractionEnabled) x = x.superview;
+    if (!x || x == tool || x.bounds.size.width > 90 || x.bounds.size.height > 90) return nil;
+    return x;
+}
+static UIView *ReusePlusFind(UIView *tool, NSString **via) {
+    if (!tool) return nil;
+    UIView *v = nil;
+    // (a) attachmentButton / _attachmentButton
+    @try {
+        if ([tool respondsToSelector:@selector(attachmentButton)]) {
+            id b = [(MMInputToolView *)tool attachmentButton];
+            if ([b isKindOfClass:[UIView class]]) v = (UIView *)b;
+        }
+    } @catch (__unused NSException *e) { v = nil; }
+    if (!ReusePlusUsable(v, tool)) {
+        v = nil;
+        @try { id b = [tool valueForKey:@"_attachmentButton"]; if ([b isKindOfClass:[UIView class]]) v = (UIView *)b; } @catch (__unused NSException *e) { v = nil; }
+    }
+    if (!ReusePlusUsable(v, tool)) {
+        v = nil;
+        @try {
+            Ivar iv = class_getInstanceVariable([tool class], "_attachmentButton");
+            if (!iv) iv = class_getInstanceVariable([tool class], "attachmentButton");
+            const char *ty = iv ? ivar_getTypeEncoding(iv) : NULL;
+            if (ty && ty[0] == '@') {
+                id b = object_getIvar(tool, iv);
+                if ([b isKindOfClass:[UIView class]]) v = (UIView *)b;
+            }
+        } @catch (__unused NSException *e) { v = nil; }
+    }
+    if (ReusePlusUsable(v, tool)) {
+        UIView *h = v.userInteractionEnabled ? v : ReusePlusTouchHost(v, tool);
+        if (h) { if (via) *via = @"a"; return h; }
+    }
+    // (b)(c)(d) 一次遍历
+    UIView *byAction = nil, *byLabel = nil, *rightmost = nil;
+    CGFloat bestX = -1;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[tool, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 400) {
+        NSArray *e = q[i++];
+        UIView *x = e[0];
+        int d = [e[1] intValue];
+        if (x != tool) {
+            if (x.hidden || x.alpha < 0.01) continue;
+            if (ReusePlusSkipSubtree(x)) continue;
+            if (!byAction && [x isKindOfClass:[UIControl class]] && ReusePlusUsable(x, tool) && ReusePlusHasAttachAction((UIControl *)x)) byAction = x;
+            if (!byLabel && ReusePlusUsable(x, tool) && ReusePlusLabelMatch(x.accessibilityLabel)) byLabel = x;
+            if (ReusePlusUsable(x, tool) && x.userInteractionEnabled && ReusePlusTappable(x) && x.bounds.size.width <= 80 && x.bounds.size.height <= 80) {
+                CGRect r = [x convertRect:x.bounds toView:tool];
+                if (CGRectGetMaxX(r) > bestX + 0.5) { bestX = CGRectGetMaxX(r); rightmost = x; }
+            }
+        }
+        if (d < 6) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+    }
+    if (byAction) { if (via) *via = @"b"; return byAction; }
+    if (byLabel) {
+        UIView *h = byLabel.userInteractionEnabled ? byLabel : ReusePlusTouchHost(byLabel, tool);
+        if (h) { if (via) *via = @"c"; return h; }
+    }
+    if (rightmost) { if (via) *via = @"d"; return rightmost; }
+    return nil;
+}
+static void ReusePlusLogTree(UIView *tool) {
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"plus tree %@ %@:", NSStringFromClass([tool class]), NSStringFromCGRect(tool.frame)];
+    NSMutableArray *st = [NSMutableArray array];
+    for (UIView *sv in [tool.subviews reverseObjectEnumerator]) [st addObject:@[sv, @1]];
+    int n = 0;
+    while (st.count && n < 80 && ms.length < 3000) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0];
+        int d = [e[1] intValue];
+        n++;
+        [ms appendFormat:@" | L%d %@%@%@ %@", d, NSStringFromClass([x class]), x.hidden ? @"(h)" : @"", x.accessibilityLabel.length ? [NSString stringWithFormat:@"[%@]", x.accessibilityLabel] : @"", NSStringFromCGRect(x.frame)];
+        if (d < 3) for (UIView *sv in [x.subviews reverseObjectEnumerator]) [st addObject:@[sv, @(d + 1)]];
+    }
+    ReuseDiagLog(ms);
+}
+static void ReusePlusInstallOn(UIView *v) {
+    if (!v || objc_getAssociatedObject(v, &kReusePlusR21MarkKey)) return;
+    ReusePlusHandler *h = [ReusePlusHandler shared];
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:h action:@selector(onLongPress:)];
+    lp.minimumPressDuration = 0.5;
+    lp.delegate = h;
+    objc_setAssociatedObject(lp, &kReusePlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [v addGestureRecognizer:lp];
+    UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:h action:@selector(onSwipe:)];
+    sw.direction = UISwipeGestureRecognizerDirectionLeft;
+    sw.delegate = h;
+    objc_setAssociatedObject(sw, &kReusePlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [v addGestureRecognizer:sw];
+    objc_setAssociatedObject(v, &kReusePlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void ReusePlusEnsure(UIView *tool, NSString *from) {
+    if (!tool || !tool.window) return;
+    ReusePlusRef *ref = objc_getAssociatedObject(tool, &kReusePlusR21RefKey);
+    UIView *cur = ref.view;
+    NSString *via = nil;
+    UIView *found = ReusePlusFind(tool, &via);
+    if (!found) {
+        if (!gReusePlusTreeLogged) { gReusePlusTreeLogged = YES; ReusePlusLogTree(tool); }
+        return;
+    }
+    BOOL marked = objc_getAssociatedObject(found, &kReusePlusR21MarkKey) != nil;
+    if (found == cur && marked) return;
+    if (found != cur && gReusePlusFindLogN < 12) {
+        gReusePlusFindLogN++;
+        ReuseDiagLog([NSString stringWithFormat:@"plus find via=%@ cls=%@ frame=%@", via ?: @"?", NSStringFromClass([found class]), NSStringFromCGRect([found convertRect:found.bounds toView:tool])]);
+    }
+    ReusePlusInstallOn(found);
+    if (!ref) { ref = [ReusePlusRef new]; objc_setAssociatedObject(tool, &kReusePlusR21RefKey, ref, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    ref.view = found;
+    if (!marked && gReusePlusInstallLogN < 12) {
+        gReusePlusInstallLogN++;
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp install from=%@ via=%@ cls=%@ replaced=%d", from ?: @"?", via ?: @"?", NSStringFromClass([found class]), cur != nil ? 1 : 0]);
+    }
+}
+static void ReusePlusEnsureThrottled(UIView *tool) {
+    if (!tool || !tool.window) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *last = objc_getAssociatedObject(tool, &kReusePlusR21TimeKey);
+    ReusePlusRef *ref = objc_getAssociatedObject(tool, &kReusePlusR21RefKey);
+    UIView *cur = ref.view;
+    BOOL have = cur && cur.window && [cur isDescendantOfView:tool] && !cur.hidden;
+    if (last && now - [last doubleValue] < (have ? 1.0 : 0.3)) return;
+    objc_setAssociatedObject(tool, &kReusePlusR21TimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ReusePlusEnsure(tool, @"layout");
+}
 %hook MMInputToolView
 - (void)didMoveToWindow {
     %orig;
@@ -4375,27 +4640,20 @@ static void ReuseInstallInputSwipe(id toolView) {
             if (strongToolView) { @try { ReuseInstallInputSwipe(strongToolView); } @catch (__unused NSException *e) {} }
         });
         @try { ReuseInstallInputSwipe(self); } @catch (__unused NSException *e) {}
-        id plusBtn = nil;
-        if ([self respondsToSelector:@selector(attachmentButton)]) plusBtn = [self attachmentButton];
-        if (!plusBtn) { @try { plusBtn = [self valueForKey:@"_attachmentButton"]; } @catch (__unused NSException *e) {} }
-        if (![plusBtn isKindOfClass:[UIButton class]]) return;
-        static char kReusePlusLongPressKey;
-        if (objc_getAssociatedObject(plusBtn, &kReusePlusLongPressKey)) return;
-        UILongPressGestureRecognizer *gr = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onAttachmentModeChangeButtonClicked:)];
-        gr.minimumPressDuration = 0.5;
-        objc_setAssociatedObject(gr, &kReusePlusRecognizerKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [plusBtn addGestureRecognizer:gr];
-        // 左滑清输入框：同一个按钮、同一个动作，hook 里按手势类型分流。
-        UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onAttachmentModeChangeButtonClicked:)];
-        swipe.direction = UISwipeGestureRecognizerDirectionLeft;
-        objc_setAssociatedObject(swipe, &kReusePlusSwipeKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [plusBtn addGestureRecognizer:swipe];
-        objc_setAssociatedObject(plusBtn, &kReusePlusLongPressKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // r21：「+」按顺序重新找（a 属性/实例变量 → b target-action → c 无障碍标签 → d 最右边可点的），手势目标是 ReusePlusHandler。
+        // 旧的「必须是 UIButton、目标是输入栏自己」装法去掉（onAttachmentModeChangeButtonClicked: 里旧标记的分流保留，无害）。
+        @try { ReusePlusEnsure(self, @"window"); } @catch (__unused NSException *e) {}
+        __weak UIView *weakTool2 = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIView *t2 = weakTool2;
+            if (t2) { @try { ReusePlusEnsure(t2, @"window+0.6"); } @catch (__unused NSException *e) {} }
+        });
     } @catch (__unused NSException *e) {}
 }
 - (void)layoutSubviews {
     %orig;
     if (ReuseNoSeparatorEnabled()) { @try { ReuseHideHairlinesIn(self, 2); } @catch (__unused NSException *e) {} }   // 0.0-7：输入栏上边的线
+    @try { ReusePlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）
     @try {
         // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
         // 不知道它在哪个状态下可见，藏它可能破坏那个状态；只同步圆角。
@@ -4530,6 +4788,7 @@ static void ReuseInstallInputSwipe(id toolView) {
 %end
 
 static BOOL ReuseSearchFocusHeld(UITextField *tf);   // r18：面板打开动画期间先不让搜索框拿焦点（定义在搜索面板那段）
+static BOOL ReuseSearchOwnBlocksNative(UITextField *tf);   // r21：主面板原生输入框不拿焦点，交给我们的输入框（定义在搜索面板那段）
 %hook UITextField
 - (void)didMoveToWindow {
     %orig;
@@ -4539,6 +4798,7 @@ static BOOL ReuseSearchFocusHeld(UITextField *tf);   // r18：面板打开动画
 }
 - (BOOL)becomeFirstResponder {
     if (ReuseSearchFocusHeld(self)) return NO;   // r18：动画完了在 openDone 里再聚焦
+    if (ReuseSearchOwnBlocksNative(self)) return NO;   // r21
     BOOL r = %orig;
     @try {
         if (r) ReuseSmoothCursorSetupForInputView(self);
@@ -6763,6 +7023,24 @@ static BOOL gReuseSearchNavWasHidden = NO;
 // 0.0-6 r5：搜索页在真的群详情页上弹出（和原生一样）。搜索页关掉、回到群详情那一刻，
 // 自动退回聊天页，用户感觉不到中间那页。
 // 0.0-7：搜索框在布局前就拿到了焦点，光标停在最左边。弹出完成后先布局，再重新聚焦一次。
+// r21：主面板自己的搜索框（顶栏中间、⚙ 和 ✕ 之间）。微信打开后约 0.5 秒让 UISearchController 进入搜索状态，
+// 原生搜索栏往上跳约 105 点、frame 被它重设（诊断 bar {8,71,424,48}，+1s 还是 424 宽）。改为：原生搜索栏留着但透明、不接触摸，
+// 我们的胶囊（9467）+ 输入框（9468）放在面板容器里（和 ⚙ / ✕ 同层），文字转给原生搜索栏走微信原来的搜索；
+// 竖直位置在打开时量一次就锁住，面板整页上移量（gReuseSearchSheetOY）也锁住，原生那边怎么跳都不再带动布局。
+static UIView *gReuseSearchOwnCap = nil;
+static UITextField *gReuseSearchOwnField = nil;
+static __weak UIViewController *gReuseSearchOwnVC = nil;
+static __weak UISearchBar *gReuseSearchOwnBar = nil;
+static __weak UITextField *gReuseSearchOwnNativeTf = nil;
+static __weak UIView *gReuseSearchOwnNativeHost = nil;   // 被藏起来的那一层（UISearchBar，或类名含 SearchBar 的容器 / 输入框本身）
+static __weak UISearchController *gReuseSearchOwnSC = nil;
+static CGFloat gReuseSearchOwnMidY = 0;
+static BOOL gReuseSearchOwnHiddenLogged = NO;
+static int gReuseSearchOwnLogN = 0;
+static NSUInteger gReuseSearchOwnSeq = 0;
+static BOOL ReuseSearchOwnActive(UIViewController *vc) {
+    return vc != nil && gReuseSearchOwnField != nil && gReuseSearchOwnVC == vc;
+}
 static UITextField *ReuseFindTextField(UIView *v, int depth) {
     if (!v || depth < 0) return nil;
     if ([v isKindOfClass:[UITextField class]]) return (UITextField *)v;
@@ -6772,6 +7050,12 @@ static UITextField *ReuseFindTextField(UIView *v, int depth) {
 static void ReuseSearchFixCursor(UIViewController *vc) {
     if (!vc) return;
     @try {
+        // r21：主面板有我们自己的输入框：聚焦它（原来聚焦原生输入框会让 UISearchController 进搜索状态，原生栏跳约 105 点）
+        if (ReuseSearchOwnActive(vc) && gReuseSearchOwnField.window && !gReuseSearchOwnCap.hidden) {
+            if (!gReuseSearchOwnField.isFirstResponder) [gReuseSearchOwnField becomeFirstResponder];
+            ReuseDiagLog(@"search cursor refocus own field");
+            return;
+        }
         [vc.view setNeedsLayout];
         [vc.view layoutIfNeeded];
         UITextField *tf = ReuseFindTextField(vc.view, 12);
@@ -6908,6 +7192,7 @@ static void ReuseSearchSheetSetTY(UIViewController *vc, CGFloat ty) {
     vc.view.transform = t; gReuseSearchSheetBg.transform = t; gReuseSearchSheetGrab.transform = t;
     if (gReuseSearchBack.superview == vc.view.superview) gReuseSearchBack.transform = t;
     if (gReuseSearchClose.superview == vc.view.superview) gReuseSearchClose.transform = t;
+    if (gReuseSearchOwnCap.superview == vc.view.superview) gReuseSearchOwnCap.transform = t;   // r21
 }
 // r17：开/关动画、右滑：面板各层按「整张卡片的中心」缩放 + 平移（每层绕自己的中心变换，换算成绕卡片中心）
 static NSArray *ReuseSearchSheetLayers(UIViewController *vc) {
@@ -6919,6 +7204,7 @@ static NSArray *ReuseSearchSheetLayers(UIViewController *vc) {
     if (gReuseSearchSheetGrab.superview == c) [vs addObject:gReuseSearchSheetGrab];
     if (gReuseSearchBack.superview == c) [vs addObject:gReuseSearchBack];
     if (gReuseSearchClose.superview == c) [vs addObject:gReuseSearchClose];
+    if (gReuseSearchOwnCap.superview == c) [vs addObject:gReuseSearchOwnCap];   // r21：我们的搜索胶囊跟着开/关动画
     return vs;
 }
 static void ReuseSearchSheetSetFx(UIViewController *vc, CGFloat s, CGFloat dx, CGFloat dy) {
@@ -7255,6 +7541,7 @@ static BOOL ReuseSearchIsMemMsgList(UIViewController *vc) {
 // 搜索框：白色方块换成玻璃胶囊（和 ✕ 一样高）
 static UITextField *ReuseSearchMainField(UIViewController *vc);   // r20：前置声明
 static void ReuseSearchSheetField(UIViewController *vc) {
+    if (vc == gReuseSearchSheetVC && ReuseSearchOwnActive(vc) && !ReuseSearchPushedSubOrCard(vc)) return;   // r21：主面板用我们自己的搜索框
     // r20：主面板用 UISearchBar 里那个输入框（和 FitRow 同一个），卡片页照旧
     UITextField *tf = (vc == gReuseSearchSheetVC && !ReuseSearchPushedSubOrCard(vc)) ? ReuseSearchMainField(vc) : ReuseFindTextField(vc.view, 14);
     if (ReuseSearchIsMemMsgList(vc)) return;   // r20：成员消息列表用我们自己的胶囊和输入框
@@ -8198,6 +8485,184 @@ static void ReuseSearchChips(UIView *root) {
         if (nlog++ < 6) ReuseDiagLog([NSString stringWithFormat:@"search chip glass %@ %@", ReuseSearchLabelIn(v, 3), NSStringFromCGSize(s)]);
     }
 }
+// r21：「证件 / 银行卡 / 二维码 / 截图 / 人物」（IntelligentMsgImgLabelListView 里的标签）和「本周」做成 iOS 26 玻璃胶囊
+// （UIGlassEffect，没有就系统模糊材质；ReuseSearchGlassCapsule）。标签的底色不丢：并进玻璃里当淡色（选中态还看得出来），
+// 浅色模式下接近白色的文字改成 labelColor 保证看得清。点击还是微信的（玻璃不接触摸，垫在最底层）。
+static char kReuseLabelChipKey, kReuseLabelChipGlassKey, kReuseWeekChipKey, kReuseLabelChipTimeKey;
+static NSInteger gReuseLabelChipLastN = -1;
+static int gReuseLabelChipLogN = 0;
+static void ReuseSearchLabelChipReadable(UIView *chip) {
+    if (chip.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) return;
+    NSMutableArray *st = [NSMutableArray arrayWithObject:chip];
+    int gd = 0;
+    while (st.count && gd++ < 40) {
+        UIView *x = st.lastObject; [st removeLastObject];
+        if ([x isKindOfClass:[UILabel class]]) {
+            UILabel *l = (UILabel *)x;
+            UIColor *tc = [l.textColor resolvedColorWithTraitCollection:l.traitCollection];
+            if (tc && ReuseColorNearWhite(tc.CGColor)) l.textColor = [UIColor labelColor];
+            continue;
+        }
+        [st addObjectsFromArray:x.subviews];
+    }
+}
+// 标签自己的底色（微信选中 / 未选中时设的）挪进玻璃当淡色。标签底色换成一个几乎透明的「记号色」，
+// 下一遍看到不是记号色 = 微信又改了（选中态变了），再挪一次；改成透明就把淡色也去掉。
+static UIColor *ReuseSearchChipSentinel(void) {
+    static UIColor *c = nil;
+    static dispatch_once_t o;
+    dispatch_once(&o, ^{ c = [UIColor colorWithRed:0 green:0 blue:0 alpha:0.002]; });
+    return c;
+}
+static void ReuseSearchLabelChipAbsorbBg(UIView *chip, UIView *glass) {
+    UIView *tintV = [glass isKindOfClass:[UIVisualEffectView class]] ? [(UIVisualEffectView *)glass contentView] : glass;
+    UIColor *sen = ReuseSearchChipSentinel();
+    NSMutableArray *srcs = [NSMutableArray arrayWithObject:chip];
+    if ([chip isKindOfClass:[UICollectionViewCell class]]) {
+        UICollectionViewCell *cc = (UICollectionViewCell *)chip;
+        [srcs addObject:cc.contentView];
+        if (cc.backgroundView) [srcs addObject:cc.backgroundView];
+    }
+    BOOL changed = NO, chipChanged = NO;
+    UIColor *tint = nil;
+    for (UIView *x in srcs) {
+        if (x.layer.backgroundColor && CGColorGetAlpha(x.layer.backgroundColor) > 0.01 && !x.backgroundColor) x.layer.backgroundColor = NULL;
+        UIColor *bc = x.backgroundColor;
+        if (bc && CGColorEqualToColor(bc.CGColor, sen.CGColor)) continue;   // 还是我们设的
+        changed = YES;
+        if (x == chip) chipChanged = YES;
+        CGFloat a = bc ? CGColorGetAlpha(bc.CGColor) : 0;
+        if (a > 0.01 && !tint) tint = [bc colorWithAlphaComponent:MIN((CGFloat)0.45, a * (CGFloat)0.45)];
+        x.backgroundColor = sen;
+    }
+    if (!changed) return;
+    if (tint) tintV.backgroundColor = tint;
+    else if (chipChanged) tintV.backgroundColor = [UIColor clearColor];
+}
+static void ReuseSearchLabelChipStyle(UIView *chip) {
+    UIView *glass = objc_getAssociatedObject(chip, &kReuseLabelChipGlassKey);
+    CGSize s = chip.bounds.size;
+    if (!glass && objc_getAssociatedObject(chip, &kReuseChipKey)) {   // r17 的 ReuseSearchChips 已经垫过玻璃：用它那块
+        for (UIView *sv in chip.subviews) {
+            if (sv.tag == 9452 && [sv isKindOfClass:[UIVisualEffectView class]]) { glass = sv; objc_setAssociatedObject(chip, &kReuseLabelChipGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC); break; }
+        }
+    }
+    if (!glass || glass.superview != chip) {
+        glass = ReuseSearchGlassCapsule();
+        glass.frame = chip.bounds;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [chip insertSubview:glass atIndex:0];
+        objc_setAssociatedObject(chip, &kReuseLabelChipGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(chip, &kReuseLabelChipKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        chip.layer.borderWidth = 0;
+        // 和标签一样大的背景图 / 模糊藏掉（小图标不动）
+        for (UIView *sv in chip.subviews) {
+            if (sv == glass || (sv.tag >= 9431 && sv.tag <= 9466)) continue;
+            BOOL big = sv.bounds.size.width >= s.width * 0.8 && sv.bounds.size.height >= s.height * 0.8;
+            if (big && ([sv isKindOfClass:[UIImageView class]] || [sv isKindOfClass:[UIVisualEffectView class]]) && !sv.hidden) sv.hidden = YES;
+        }
+    }
+    CGFloat r = s.height / 2.0;
+    if (fabs(chip.layer.cornerRadius - r) > 0.1) chip.layer.cornerRadius = r;
+    if (fabs(glass.layer.cornerRadius - r) > 0.1) glass.layer.cornerRadius = r;
+    if (!ReuseRectNear(glass.frame, chip.bounds)) glass.frame = chip.bounds;
+    ReuseSearchLabelChipAbsorbBg(chip, glass);
+    ReuseSearchLabelChipReadable(chip);
+}
+static BOOL ReuseSearchIsWeekLabel(UILabel *l) {
+    NSString *t = l.text ?: l.attributedText.string;
+    if (!t.length) return NO;
+    if ([t isEqualToString:@"本周"]) return YES;
+    // 同类的分组标题（本月 / 2026年11月…）：在分组标题视图里、字很短
+    if (t.length > 12) return NO;
+    for (UIView *u = l.superview; u; u = u.superview) {
+        if ([u isKindOfClass:[UITableViewHeaderFooterView class]] || [u isKindOfClass:[UICollectionReusableView class]]) {
+            return ![u isKindOfClass:[UICollectionViewCell class]];
+        }
+        if ([u isKindOfClass:[UITableViewCell class]] || [u isKindOfClass:[UIScrollView class]]) return NO;
+    }
+    return NO;
+}
+static void ReuseSearchWeekChip(UILabel *l) {
+    UIView *sup = l.superview;
+    UIView *glass = objc_getAssociatedObject(l, &kReuseWeekChipKey);
+    BOOL want = sup && !l.hidden && l.alpha > 0.01 && ReuseSearchIsWeekLabel(l);
+    if (!want) { if (glass && !glass.hidden) glass.hidden = YES; return; }
+    if (!glass || glass.superview != sup) {
+        [glass removeFromSuperview];
+        glass = ReuseSearchGlassCapsule();
+        [sup insertSubview:glass belowSubview:l];
+        objc_setAssociatedObject(l, &kReuseWeekChipKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (glass.hidden) glass.hidden = NO;
+    CGRect lf = l.frame;
+    CGSize ts = [l sizeThatFits:CGSizeMake(CGFLOAT_MAX, lf.size.height)];
+    CGFloat tw = MIN(ts.width, lf.size.width > 0 ? lf.size.width : ts.width);
+    CGFloat h = MAX((CGFloat)26, ts.height + 10);
+    CGFloat w = tw + 24;
+    CGFloat x0 = lf.origin.x - 12;
+    if (l.textAlignment == NSTextAlignmentCenter) x0 = CGRectGetMidX(lf) - w / 2.0;
+    else if (l.textAlignment == NSTextAlignmentRight) x0 = CGRectGetMaxX(lf) - tw - 12;
+    if (x0 < 2) x0 = 2;
+    CGRect gf = CGRectMake(x0, CGRectGetMidY(lf) - h / 2.0, w, h);
+    if (!ReuseRectNear(glass.frame, gf)) glass.frame = gf;
+    if (fabs(glass.layer.cornerRadius - h / 2.0) > 0.1) glass.layer.cornerRadius = h / 2.0;
+    if (l.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark) {
+        UIColor *tc = [l.textColor resolvedColorWithTraitCollection:l.traitCollection];
+        if (tc && ReuseColorNearWhite(tc.CGColor)) l.textColor = [UIColor labelColor];
+    }
+}
+static void ReuseSearchLabelChipsGlass(UIView *root) {
+    if (!root || !root.window) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *last = objc_getAssociatedObject(root, &kReuseLabelChipTimeKey);
+    if (last && now - [last doubleValue] < 0.3) return;   // 节流：每 0.3 秒一遍
+    objc_setAssociatedObject(root, &kReuseLabelChipTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray *lists = [NSMutableArray array];
+    NSMutableArray *weeks = [NSMutableArray array];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:root];
+    int gd = 0;
+    while (st.count && gd++ < 1500) {
+        UIView *v = st.lastObject; [st removeLastObject];
+        if (v.hidden || (v.tag >= 9431 && v.tag <= 9468)) continue;
+        NSString *cn = NSStringFromClass([v class]);
+        if ([cn containsString:@"ImgLabelList"]) { [lists addObject:v]; continue; }
+        if ([v isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)v).text;
+            if (t.length && t.length <= 12) [weeks addObject:v];
+            continue;
+        }
+        [st addObjectsFromArray:v.subviews];
+    }
+    NSInteger n = 0;
+    for (UIView *L in lists) {
+        NSMutableArray *q = [NSMutableArray arrayWithArray:L.subviews];
+        int g2 = 0;
+        while (q.count && g2++ < 300) {
+            UIView *x = q.lastObject; [q removeLastObject];
+            if (x.hidden || (x.tag >= 9431 && x.tag <= 9468)) continue;
+            if ([x isKindOfClass:[UILabel class]] || [x isKindOfClass:[UIImageView class]]) continue;
+            CGSize z = x.bounds.size;
+            BOOL sized = z.height >= 22 && z.height <= 48 && z.width >= 28 && z.width <= 220;
+            BOOL chipLike = sized && ![x isKindOfClass:[UIScrollView class]] && ([x isKindOfClass:[UICollectionViewCell class]] || [x isKindOfClass:[UIControl class]] || ReuseSearchLabelIn(x, 3) != nil);
+            if (chipLike) {
+                @try { ReuseSearchLabelChipStyle(x); n++; } @catch (__unused NSException *e) {}
+                continue;
+            }
+            [q addObjectsFromArray:x.subviews];
+        }
+    }
+    for (UILabel *l in weeks) {
+        BOOL isWeek = ReuseSearchIsWeekLabel(l);
+        if (isWeek) n++;
+        if (isWeek || objc_getAssociatedObject(l, &kReuseWeekChipKey)) { @try { ReuseSearchWeekChip(l); } @catch (__unused NSException *e) {} }
+    }
+    if (n != gReuseLabelChipLastN && gReuseLabelChipLogN < 8) {
+        gReuseLabelChipLastN = n;
+        gReuseLabelChipLogN++;
+        ReuseDiagLog([NSString stringWithFormat:@"search label chip glass n=%ld lists=%lu", (long)n, (unsigned long)lists.count]);
+    }
+}
 // r15：CADisplayLink 会强引用 target，用一个弱引用的小对象转一下
 @interface ReuseWeakProxyTick : NSObject
 @property (nonatomic, weak) id owner;
@@ -8246,6 +8711,13 @@ static void ReuseSearchChips(UIView *root) {
 @property (nonatomic, strong) NSMutableSet *memberHiddenRows;
 @property (nonatomic, assign) BOOL memberScanned, memberAvatarSet, memberBoxLogged, memberAvatarLogged;
 @property (nonatomic, assign) NSUInteger memberFilterLogN;
+// r21：头像读到非空为止（滚动 / 刷新时重读）；数据数组找不到时（当时 0 行）稍后重找；候选实例变量记一次日志
+@property (nonatomic, weak) UIImage *memberAvatarSrc;
+@property (nonatomic, assign) CFTimeInterval memberAvatarAt, memberAvatarCheckAt;
+@property (nonatomic, assign) CGFloat memberAvatarOffY;
+@property (nonatomic, assign) NSInteger memberScanRows;
+@property (nonatomic, assign) NSUInteger memberRescanN;
+@property (nonatomic, assign) BOOL memberCandLogged;
 - (void)memberRestore;
 - (void)back;
 - (void)closeAll;
@@ -8434,6 +8906,7 @@ static void ReuseSearchCardHostPop(ReuseSearchCardHost *h, BOOL all, void (^then
 // 只在我们的卡片页里：根视图和那条 98 点的视图清底，FlutterView opaque = NO、底色透明，控制器响应 setViewOpaque: 就设 NO；
 // 再把 FlutterView 的 layer.compositingFilter 设成 multiplyBlendMode（正片叠底：白色像素透出下面的玻璃，文字图片照常；代价是彩色玻璃上颜色略暗）。
 static char kReuseNoteFlutterKey;
+static char kReuseNoteFlutterModeKey, kReuseNoteFlutterFilterKey;   // r21
 static void ReuseSearchNoteFlutterClear(UIViewController *inr) {
     if (!inr || !inr.isViewLoaded) return;
     UIViewController *top = [inr isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)inr topViewController] : inr;
@@ -8478,11 +8951,74 @@ static void ReuseSearchNoteFlutterClear(UIViewController *inr) {
             if ([c respondsToSelector:so]) { @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(c, so, NO); } @catch (__unused NSException *e) {} }
         }
     }
-    @try {
-        id cur = [fv.layer valueForKey:@"compositingFilter"];
-        if (![cur isEqual:@"multiplyBlendMode"]) [fv.layer setValue:@"multiplyBlendMode" forKey:@"compositingFilter"];
-    } @catch (__unused NSException *e) {}
-    if (first) ReuseDiagLog([NSString stringWithFormat:@"search note flutter clear opaque=%d blend=1", (int)fv.opaque]);
+    if (first) ReuseDiagLog([NSString stringWithFormat:@"search note flutter clear opaque=%d", (int)fv.opaque]);
+    // r21：r19 的「opaque=0 + fv 自己正片叠底」之后还是整页白。两种模式：
+    //  A：正片叠底加在 FlutterView 外面那层（宿主 = fv.superview，没有就 fv），用 CAFilter 对象（没有 CAFilter 就用字符串），
+    //     只有 CAFilter 类在、它的 filterTypes 里有 multiplyBlendMode（或者没有 filterTypes 可查）、图层能读回滤镜、并且是浅色模式才用（深色模式下正片叠底会把白字吃掉）；
+    //  B：否则把 FlutterView 做成卡片：左右各缩 10 点、20 点连续圆角，下面就是我们的玻璃底。
+    NSString *mode = objc_getAssociatedObject(fv, &kReuseNoteFlutterModeKey);
+    UIView *host = fv.superview && fv.superview != root.superview ? fv.superview : fv;
+    if (!mode) {
+        NSString *why = @"ok";
+        BOOL okA = YES;
+        Class fc = NSClassFromString(@"CAFilter");
+        id filt = nil;
+        if (top.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) { okA = NO; why = @"dark"; }
+        if (okA && !fc) { okA = NO; why = @"no CAFilter"; }
+        if (okA) {
+            SEL ft = NSSelectorFromString(@"filterTypes");
+            if ([fc respondsToSelector:ft]) {
+                id types = ((id (*)(id, SEL))objc_msgSend)(fc, ft);
+                if ([types isKindOfClass:[NSArray class]] && ![(NSArray *)types containsObject:@"multiplyBlendMode"]) { okA = NO; why = @"type missing"; }
+            }
+        }
+        if (okA && ![host.layer respondsToSelector:NSSelectorFromString(@"setCompositingFilter:")]) { okA = NO; why = @"layer no filter"; }
+        if (okA) {
+            SEL fw = NSSelectorFromString(@"filterWithType:");
+            @try { if ([fc respondsToSelector:fw]) filt = ((id (*)(id, SEL, id))objc_msgSend)(fc, fw, @"multiplyBlendMode"); } @catch (__unused NSException *e) { filt = nil; }
+            @try {
+                [host.layer setValue:(filt ?: @"multiplyBlendMode") forKey:@"compositingFilter"];
+                if (host != fv) [fv.layer setValue:nil forKey:@"compositingFilter"];   // r19 加在 fv 上的去掉，不叠两次
+                if (![host.layer valueForKey:@"compositingFilter"]) { okA = NO; why = @"filter not kept"; }
+            } @catch (__unused NSException *e) { okA = NO; why = @"exception"; }
+        }
+        mode = okA ? @"A" : @"B";
+        objc_setAssociatedObject(fv, &kReuseNoteFlutterModeKey, mode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (okA) objc_setAssociatedObject(fv, &kReuseNoteFlutterFilterKey, filt ?: @"multiplyBlendMode", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        else {
+            @try { [fv.layer setValue:nil forKey:@"compositingFilter"]; if (host != fv) [host.layer setValue:nil forKey:@"compositingFilter"]; } @catch (__unused NSException *e) {}
+        }
+        ReuseDiagLog([NSString stringWithFormat:@"search note flutter mode=%@ why=%@ host=%@ filt=%@", mode, why, NSStringFromClass([host class]), filt ? NSStringFromClass([filt class]) : @"string"]);
+    }
+    if ([mode isEqualToString:@"A"]) {
+        id want = objc_getAssociatedObject(fv, &kReuseNoteFlutterFilterKey);
+        @try {
+            id cur = [host.layer valueForKey:@"compositingFilter"];
+            if (want && cur != want && ![cur isEqual:want]) [host.layer setValue:want forKey:@"compositingFilter"];
+        } @catch (__unused NSException *e) {}
+        return;
+    }
+    // B：卡片
+    UIView *sup = fv.superview;
+    if (!sup) return;
+    if (fv == root) {
+        // FlutterView 就是页面根视图（frame 归卡片页管）：不改 frame，用圆角遮罩裁出左右各 10 点的卡片
+        CGRect mr = CGRectInset(fv.bounds, 10, 0);
+        if (mr.size.width < 40) return;
+        CAShapeLayer *m = [fv.layer.mask isKindOfClass:[CAShapeLayer class]] ? (CAShapeLayer *)fv.layer.mask : nil;
+        if (!m) { m = [CAShapeLayer layer]; fv.layer.mask = m; }
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:mr cornerRadius:20];
+        if (!m.path || !CGPathEqualToPath(m.path, path.CGPath)) { m.frame = fv.bounds; m.path = path.CGPath; }
+        return;
+    }
+    CGRect of = ReuseOrigFrame(fv);
+    if (of.size.width > 40) {
+        CGRect wf = CGRectMake(of.origin.x + 10, of.origin.y, of.size.width - 20, of.size.height);
+        if (!ReuseRectNear(fv.frame, wf)) ReuseSetFrameKeep(fv, wf);
+    }
+    if (fabs(fv.layer.cornerRadius - 20) > 0.1) fv.layer.cornerRadius = 20;
+    if (![fv.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) fv.layer.cornerCurve = kCACornerCurveContinuous;
+    if (!fv.layer.masksToBounds) fv.layer.masksToBounds = YES;
 }
 // r19：笔记列表页 MsgBrowserTabController：和其他卡片页一样做原生近白清底（白色单元格 / 整宽白块）
 static BOOL ReuseSearchIsNoteList(UIViewController *inr) {
@@ -8817,6 +9353,68 @@ static UIImage *ReuseMemHeadImage(UIView *hv) {
     if (c && CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID()) return [UIImage imageWithCGImage:(__bridge CGImageRef)c];
     return nil;
 }
+// r21：头像图是不是空的（透明 / 没有像素）：缩到 8×8 画一遍，看有没有不透明的点
+static BOOL ReuseImageNonEmpty(UIImage *im) {
+    if (![im isKindOfClass:[UIImage class]]) return NO;
+    if (im.size.width < 4 || im.size.height < 4) return NO;
+    CGImageRef cg = im.CGImage;
+    if (!cg) return im.CIImage != nil;
+    unsigned char px[8 * 8 * 4];
+    memset(px, 0, sizeof(px));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return YES;
+    CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 8 * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return YES;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 8), cg);
+    CGContextRelease(ctx);
+    int opaque = 0;
+    for (int i = 0; i < 8 * 8; i++) if (px[i * 4 + 3] > 16) opaque++;
+    return opaque >= 4;
+}
+static UIImage *ReuseLayerImage(CALayer *ly, int depth) {
+    if (!ly || depth > 2) return nil;
+    id c = ly.contents;
+    if (c && CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID()) {
+        UIImage *im = [UIImage imageWithCGImage:(__bridge CGImageRef)c];
+        if (ReuseImageNonEmpty(im)) return im;
+    }
+    for (CALayer *sl in ly.sublayers) {
+        UIImage *im = ReuseLayerImage(sl, depth + 1);
+        if (im) return im;
+    }
+    return nil;
+}
+// r21：头像按顺序取：① MMHeadImageView 里 UIImageView 子视图的图（非空）② 图层 contents（含 2 层子图层）③ 把头像视图截一张图
+static UIImage *ReuseMemHeadImageR21(UIView *hv, NSString **via) {
+    if (!hv) return nil;
+    NSMutableArray *st = [NSMutableArray arrayWithObject:hv];
+    int gd = 0;
+    while (st.count && gd++ < 40) {
+        UIView *x = st.lastObject; [st removeLastObject];
+        if ([x isKindOfClass:[UIImageView class]] && !x.hidden && x.alpha > 0.01) {
+            UIImage *im = ((UIImageView *)x).image;
+            if (ReuseImageNonEmpty(im) && x.bounds.size.width >= 12) { if (via) *via = @"imageview"; return im; }
+        }
+        [st addObjectsFromArray:x.subviews];
+    }
+    UIImage *li = ReuseLayerImage(hv.layer, 0);
+    if (li) { if (via) *via = @"layer"; return li; }
+    if (hv.window && hv.bounds.size.width >= 12 && hv.bounds.size.height >= 12) {
+        UIImage *snap = nil;
+        @try {
+            UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:hv.bounds.size];
+            snap = [r imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+                [hv drawViewHierarchyInRect:hv.bounds afterScreenUpdates:NO];
+            }];
+        } @catch (__unused NSException *e) { snap = nil; }
+        if (ReuseImageNonEmpty(snap)) { if (via) *via = @"snapshot"; return snap; }
+    }
+    // r20 的老办法（image 属性 / 按钮图）兜底，同样要非空
+    UIImage *old = ReuseMemHeadImage(hv);
+    if (ReuseImageNonEmpty(old)) { if (via) *via = @"legacy"; return old; }
+    return nil;
+}
 static UIView *ReuseSearchFindAvatarIn(UIView *root) {
     if (!root) return nil;
     Class hc = NSClassFromString(@"MMHeadImageView");
@@ -8887,8 +9485,34 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
     UITableView *tbl = self.memberTable;
     NSInteger rows = -1;
     @try { if (tbl.dataSource && tbl.numberOfSections > 0) rows = [tbl.dataSource tableView:tbl numberOfRowsInSection:0]; } @catch (__unused NSException *e) { rows = -1; }
+    self.memberScanRows = rows;
     NSMutableArray *cands = [NSMutableArray array];
-    @try { for (id o in ReuseMemPlainOwners(top, tbl)) ReuseMemObjectArrays(o, cands); } @catch (__unused NSException *e) {}
+    NSMutableArray *owners = [NSMutableArray array];
+    @try {
+        [owners addObjectsFromArray:ReuseMemPlainOwners(top, tbl)];
+        // r21：再往下一层：数据源 / 逻辑对象自己的普通对象实例变量（消息数组常在它们里面）
+        NSArray *lvl1 = [owners copy];
+        for (id o in lvl1) {
+            if (o == top || owners.count >= 40) continue;
+            for (id o2 in ReuseMemPlainOwners(o, nil)) { if (owners.count < 40 && ![owners containsObject:o2]) [owners addObject:o2]; }
+        }
+        for (id o in owners) ReuseMemObjectArrays(o, cands);
+    } @catch (__unused NSException *e) {}
+    if (!self.memberCandLogged) {
+        self.memberCandLogged = YES;
+        NSMutableString *ms = [NSMutableString stringWithFormat:@"search member cands rows=%ld owners=", (long)rows];
+        for (id o in owners) [ms appendFormat:@"%@,", NSStringFromClass([o class])];
+        [ms appendString:@" arrays="];
+        NSUInteger k = 0;
+        for (NSArray *c in cands) {
+            if (k++ >= 24) break;
+            const char *nm = ivar_getName((Ivar)[(NSValue *)c[1] pointerValue]);
+            NSArray *arr = c[2];
+            id first = arr.count ? arr[0] : nil;
+            [ms appendFormat:@" %@.%s(%@ n=%lu el=%@ txt=%d)", NSStringFromClass([c[0] class]), nm ? nm : "?", NSStringFromClass([arr class]), (unsigned long)arr.count, first ? NSStringFromClass([first class]) : @"-", ReuseMemArrayUsable(arr) ? 1 : 0];
+        }
+        ReuseDiagLog(ms.length > 2500 ? [ms substringToIndex:2500] : ms);
+    }
     NSArray *best = nil; BOOL bestMatch = NO;
     for (NSArray *c in cands) {
         NSArray *arr = c[2];
@@ -9122,19 +9746,44 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
         UIEdgeInsets ci = tbl.contentInset; ci.top += adjWant - adj; tbl.contentInset = ci;
         if (atTop) tbl.contentOffset = CGPointMake(tbl.contentOffset.x, -tbl.adjustedContentInset.top);
     }
-    if (!self.memberScanned && tbl.window) [self memberScanData];
-    // 头像：第一行的 MMHeadImageView，读到图为止
-    if (!self.memberAvatarSet) {
+    // r21：表格还是 0 行时先不扫（数据是异步来的），最多等 2 秒；扫的时候是 0 行、现在有行了就重扫（最多 4 次，筛选中不重扫）
+    if (!self.memberScanned && tbl.window) {
+        NSInteger nr0 = 0;
+        @try { if (tbl.numberOfSections > 0) nr0 = [tbl numberOfRowsInSection:0]; } @catch (__unused NSException *e) { nr0 = 0; }
+        if (nr0 > 0 || CACurrentMediaTime() - self.appearAt > 2.0) [self memberScanData];
+    } else if (self.memberScanned && tbl.window && !self.memberQuery.length && self.memberScanRows <= 0 && self.memberRescanN < 4 && ![self.memberPath isEqualToString:@"data"] && !(self.frameN % 15)) {
+        NSInteger nr1 = 0;
+        @try { if (tbl.numberOfSections > 0) nr1 = [tbl numberOfRowsInSection:0]; } @catch (__unused NSException *e) { nr1 = 0; }
+        if (nr1 > 0) {
+            self.memberRescanN++;
+            [self memberScanData];
+            ReuseDiagLog([NSString stringWithFormat:@"search member rescan rows=%ld data=%@ path=%@", (long)nr1, self.memberDataDesc ?: @"?", self.memberPath ?: @"?"]);
+        }
+    }
+    // 头像：第一行（没有就最上面看得见的那行）的 MMHeadImageView。r21：图要非空（r20 读到的是空图）；
+    // 没读到每 6 帧 / 一滚动就重读；读到后 10 秒内图换了（占位图 → 真头像）也跟着换
+    CFTimeInterval nowA = CACurrentMediaTime();
+    BOOL scrolled = fabs(tbl.contentOffset.y - self.memberAvatarOffY) > 20;
+    BOOL due = !self.memberAvatarSet ? (scrolled || !(self.frameN % 6)) : ((nowA - self.memberAvatarAt) < 10 && (scrolled || nowA - self.memberAvatarCheckAt > 1.0));
+    if (due) {
+        self.memberAvatarCheckAt = nowA;
+        self.memberAvatarOffY = tbl.contentOffset.y;
         UITableViewCell *c0 = nil;
         @try { if (tbl.numberOfSections > 0 && [tbl numberOfRowsInSection:0] > 0) c0 = [tbl cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]]; } @catch (__unused NSException *e) { c0 = nil; }
         if (!c0) {
             NSIndexPath *best = nil;
             for (UITableViewCell *cl in tbl.visibleCells) { NSIndexPath *ip = [tbl indexPathForCell:cl]; if (ip && (!best || [ip compare:best] == NSOrderedAscending)) { best = ip; c0 = cl; } }
         }
-        UIImage *im = ReuseMemHeadImage(ReuseSearchFindAvatarIn(c0.contentView ?: c0));
-        if (im) {
+        NSString *via = nil;
+        UIImage *im = nil;
+        @try { im = ReuseMemHeadImageR21(ReuseSearchFindAvatarIn(c0.contentView ?: c0), &via); } @catch (__unused NSException *e) { im = nil; }
+        BOOL firstSet = !self.memberAvatarSet;
+        if (im && im != self.memberAvatarSrc && (firstSet || ![via isEqualToString:@"snapshot"])) {   // 已有头像后不再用截图替换（每次截图都是新图）
             self.memberAvatar.image = im;
+            self.memberAvatarSrc = im;
+            if (firstSet) self.memberAvatarAt = nowA;
             self.memberAvatarSet = YES;
+            ReuseDiagLog([NSString stringWithFormat:@"search member avatar via=%@ size=%@ first=%d", via ?: @"?", NSStringFromCGSize(im.size), firstSet ? 1 : 0]);
             if (self.memberBoxLogged && !self.memberAvatarLogged) {
                 self.memberAvatarLogged = YES;
                 ReuseDiagLog([NSString stringWithFormat:@"search member box avatar=1 data=%@ path=%@", self.memberDataDesc ?: @"?", self.memberPath ?: @"?"]);
@@ -9211,6 +9860,7 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
             ReuseSearchSheetRows(inr.view);
             ReuseSearchSheetField(inr);
             ReuseSearchChips(inr.view);
+            ReuseSearchLabelChipsGlass(inr.view);   // r21：图片标签（证件/银行卡…）和「本周」玻璃胶囊
             [self memberNav];   // r18：成员消息列表的头像 + 搜索栏
             if (self.deep || ReuseSearchIsNoteList(inr)) ReuseSearchClearWhite(inr.view);   // r17：更深的子页（笔记…）白底；r19：笔记列表页也做
             else ReuseSearchClearWebIn(inr.view);             // r18：别的卡片页里有 WKWebView 也清
@@ -9495,6 +10145,333 @@ static void ReuseSearchCardLayout(UIView *v, UIView *bg, UIView *anchor, CGFloat
     if (bg && fabs(bg.layer.cornerRadius - R) > 0.1) bg.layer.cornerRadius = R;   // r17
 }
 // 顶栏：主页面 = ‹（关面板）+ 搜索胶囊 + 微信的 ✕；子页 = ‹（回功能格子）+ 微信标题/右上角 + 我们的 ✕（没有右上角按钮时）
+// ================= r21：主面板自己的搜索框 =================
+static UISearchBar *ReuseSearchMainBar(UIViewController *vc, UITextField **outTf);   // 定义在 FitRow 那段
+@interface ReuseSearchOwnTarget : NSObject <UITextFieldDelegate>
++ (instancetype)shared;
+- (void)changed:(UITextField *)tf;
+@end
+static UISearchController *ReuseSearchOwnFindSC(UIViewController *vc, UISearchBar *bar) {
+    UISearchController *sc = nil;
+    @try {
+        id x = vc.navigationItem.searchController;
+        if ([x isKindOfClass:[UISearchController class]]) sc = (UISearchController *)x;
+    } @catch (__unused NSException *e) { sc = nil; }
+    if (!sc) {
+        for (NSString *k in @[@"searchController", @"m_searchController", @"mSearchController", @"m_oSearchController"]) {
+            BOOL has = [vc respondsToSelector:NSSelectorFromString(k)] || class_getInstanceVariable([vc class], k.UTF8String) != NULL ||
+                       class_getInstanceVariable([vc class], [@"_" stringByAppendingString:k].UTF8String) != NULL;
+            if (!has) continue;
+            id x = nil;
+            @try { x = [vc valueForKey:k]; } @catch (__unused NSException *e) { x = nil; }
+            if ([x isKindOfClass:[UISearchController class]]) { sc = (UISearchController *)x; break; }
+        }
+    }
+    if (!sc) {
+        for (Class k = [vc class]; k && k != [UIViewController class] && !sc; k = class_getSuperclass(k)) {
+            unsigned int n = 0;
+            Ivar *list = class_copyIvarList(k, &n);
+            for (unsigned int i = 0; i < n && !sc; i++) {
+                const char *ty = ivar_getTypeEncoding(list[i]);
+                if (!ty || ty[0] != '@' || !strstr(ty, "SearchController")) continue;   // 只读类型名里带 SearchController 的实例变量
+                id o = nil;
+                @try { o = object_getIvar(vc, list[i]); } @catch (__unused NSException *e) { o = nil; }
+                if ([o isKindOfClass:[UISearchController class]]) sc = (UISearchController *)o;
+            }
+            if (list) free(list);
+        }
+    }
+    if (!sc) {
+        for (UIViewController *ch in vc.childViewControllers) {
+            if ([ch isKindOfClass:[UISearchController class]]) { sc = (UISearchController *)ch; break; }
+        }
+    }
+    if (!sc && [vc.presentedViewController isKindOfClass:[UISearchController class]]) sc = (UISearchController *)vc.presentedViewController;
+    if (!sc && bar) {
+        id d = bar.delegate;
+        if ([d isKindOfClass:[UISearchController class]]) sc = (UISearchController *)d;
+    }
+    return sc;
+}
+static NSInteger ReuseSearchOwnResultCount(UIViewController *vc) {
+    NSInteger n = 0;
+    NSMutableArray *roots = [NSMutableArray array];
+    if (vc.isViewLoaded) [roots addObject:vc.view];
+    UISearchController *sc = gReuseSearchOwnSC;
+    UIViewController *rc = sc.searchResultsController;
+    if (rc && rc.isViewLoaded && rc.view.window && vc.isViewLoaded && ![rc.view isDescendantOfView:vc.view]) [roots addObject:rc.view];
+    for (UIView *root in roots) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:root];
+        NSUInteger i = 0;
+        while (i < q.count && i < 500) {
+            UIView *x = q[i++];
+            if (x.hidden || x.alpha < 0.01) continue;
+            if ([x isKindOfClass:[UITableView class]]) {
+                UITableView *tv = (UITableView *)x;
+                @try {
+                    NSInteger ns = tv.numberOfSections;
+                    for (NSInteger s2 = 0; s2 < ns; s2++) n += [tv numberOfRowsInSection:s2];
+                } @catch (__unused NSException *e) {}
+                continue;
+            }
+            if ([x isKindOfClass:[UICollectionView class]]) {
+                UICollectionView *cv = (UICollectionView *)x;
+                @try {
+                    NSInteger ns = cv.numberOfSections;
+                    for (NSInteger s2 = 0; s2 < ns; s2++) n += [cv numberOfItemsInSection:s2];
+                } @catch (__unused NSException *e) {}
+                continue;
+            }
+            [q addObjectsFromArray:x.subviews];
+        }
+    }
+    return n;
+}
+// 文字转给原生搜索：搜索栏 / 输入框 text，再走原生的「文字变了」：
+//  输入框上有搜索栏挂的 EditingChanged 动作 → 直接发这个事件（和键盘打字一样）；
+//  否则调搜索栏代理 searchBar:textDidChange: + UISearchController 的 updateSearchResultsForSearchController:；都没有就发事件 + 通知。
+// UISearchController 有结果更新器、还没进搜索状态、要搜的字不为空：先进搜索状态（导航栏不收起；原生栏是透明的、布局锁住，看不到跳）。
+static void ReuseSearchOwnForward(NSString *q, BOOL submit) {
+    UIViewController *vc = gReuseSearchOwnVC;
+    if (!vc) return;
+    UISearchBar *bar = gReuseSearchOwnBar;
+    UITextField *ntf = gReuseSearchOwnNativeTf;
+    NSString *text = q ?: @"";
+    NSMutableString *path = [NSMutableString string];
+    BOOL act = NO;
+    @try {
+        if (bar && ![(bar.text ?: @"") isEqualToString:text]) bar.text = text;
+        if (ntf && ![(ntf.text ?: @"") isEqualToString:text]) ntf.text = text;
+        UISearchController *sc = gReuseSearchOwnSC;
+        if (!submit && text.length && sc && !sc.active && sc.searchResultsUpdater) {
+            if (sc.hidesNavigationBarDuringPresentation) sc.hidesNavigationBarDuringPresentation = NO;
+            sc.active = YES;
+            act = YES;
+        }
+        if (submit) {
+            id<UISearchBarDelegate> d = bar.delegate;
+            if (bar && [d respondsToSelector:@selector(searchBarSearchButtonClicked:)]) { [d searchBarSearchButtonClicked:bar]; [path appendString:@"submit-delegate"]; }
+            else if (ntf) { [ntf sendActionsForControlEvents:UIControlEventEditingDidEndOnExit]; [path appendString:@"submit-action"]; }
+        } else {
+            BOOL nativeAction = NO;
+            if (ntf && bar) {
+                NSArray *acts = [ntf actionsForTarget:bar forControlEvent:UIControlEventEditingChanged];
+                nativeAction = acts.count > 0;
+            }
+            if (nativeAction) {
+                [ntf sendActionsForControlEvents:UIControlEventEditingChanged];
+                [path appendString:@"native"];
+            } else {
+                id<UISearchBarDelegate> d = bar.delegate;
+                if (bar && [d respondsToSelector:@selector(searchBar:textDidChange:)]) { [d searchBar:bar textDidChange:text]; [path appendString:@"delegate"]; }
+                id<UISearchResultsUpdating> up = sc.searchResultsUpdater;
+                if (sc && up && [up respondsToSelector:@selector(updateSearchResultsForSearchController:)]) {
+                    [up updateSearchResultsForSearchController:sc];
+                    [path appendString:(path.length ? @"+updater" : @"updater")];
+                }
+                if (!path.length && ntf) {
+                    [ntf sendActionsForControlEvents:UIControlEventEditingChanged];
+                    [[NSNotificationCenter defaultCenter] postNotificationName:UITextFieldTextDidChangeNotification object:ntf];
+                    [path appendString:@"action"];
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        [path appendFormat:@" exc=%@", e.name];
+    }
+    if (gReuseSearchOwnLogN >= 40) return;
+    NSUInteger seq = ++gReuseSearchOwnSeq;
+    NSUInteger len = text.length;
+    NSString *pth = [path copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (seq != gReuseSearchOwnSeq || gReuseSearchOwnLogN >= 40) return;   // 连续打字只记最后一次
+        gReuseSearchOwnLogN++;
+        UIViewController *v2 = gReuseSearchOwnVC;
+        NSInteger n = -1;
+        @try { if (v2) n = ReuseSearchOwnResultCount(v2); } @catch (__unused NSException *e) { n = -1; }
+        UISearchController *sc2 = gReuseSearchOwnSC;
+        ReuseDiagLog([NSString stringWithFormat:@"search own field q=%lu results=%ld path=%@ act=%d active=%d submit=%d", (unsigned long)len, (long)n, pth.length ? pth : @"none", act ? 1 : 0, sc2.active ? 1 : 0, submit ? 1 : 0]);
+    });
+}
+@implementation ReuseSearchOwnTarget
++ (instancetype)shared { static ReuseSearchOwnTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [ReuseSearchOwnTarget new]; }); return t; }
+- (void)changed:(UITextField *)tf { ReuseSearchOwnForward(tf.text, NO); }
+- (BOOL)textFieldShouldReturn:(UITextField *)tf {
+    ReuseSearchOwnForward(tf.text, YES);
+    [tf resignFirstResponder];
+    return YES;
+}
+- (BOOL)textFieldShouldClear:(UITextField *)tf {
+    dispatch_async(dispatch_get_main_queue(), ^{ ReuseSearchOwnForward(@"", NO); });
+    return YES;
+}
+@end
+// 原生搜索栏：透明、不接触摸、无障碍隐藏（不移除、不设 hidden，微信和 UISearchController 照常用它）
+static void ReuseSearchOwnHideNative(UIViewController *vc) {
+    if (!ReuseSearchOwnActive(vc)) return;
+    UIView *hv = gReuseSearchOwnNativeHost;
+    if (!hv) {
+        UITextField *t2 = nil;
+        UISearchBar *b2 = ReuseSearchMainBar(vc, &t2);
+        if (b2) { gReuseSearchOwnBar = b2; hv = b2; }
+        if (t2) gReuseSearchOwnNativeTf = t2;
+        if (!hv) hv = gReuseSearchOwnNativeTf;
+        gReuseSearchOwnNativeHost = hv;
+    }
+    if (!hv) return;
+    if (hv.alpha > 0.001) hv.alpha = 0;
+    if (hv.userInteractionEnabled) hv.userInteractionEnabled = NO;
+    if (!hv.accessibilityElementsHidden) hv.accessibilityElementsHidden = YES;
+    UITextField *ntf = gReuseSearchOwnNativeTf;
+    if (ntf.isFirstResponder && gReuseSearchOwnField.window && !gReuseSearchOwnCap.hidden) {
+        [ntf resignFirstResponder];
+        [gReuseSearchOwnField becomeFirstResponder];
+    }
+    if (!gReuseSearchOwnHiddenLogged) {
+        gReuseSearchOwnHiddenLogged = YES;
+        UIView *c = vc.view.superview;
+        ReuseDiagLog([NSString stringWithFormat:@"search native bar hidden cls=%@ frame=%@ sc=%d", NSStringFromClass([hv class]), c ? NSStringFromCGRect([hv convertRect:hv.bounds toView:c]) : @"?", gReuseSearchOwnSC != nil ? 1 : 0]);
+    }
+}
+// 原生输入框要拿焦点（微信自动聚焦 / UISearchController 进搜索状态）：挡掉，焦点给我们的输入框
+static BOOL ReuseSearchOwnBlocksNative(UITextField *tf) {
+    UIViewController *vc = gReuseSearchOwnVC;
+    UITextField *own = gReuseSearchOwnField;
+    if (!tf || !own || tf == own || !vc || vc != gReuseSearchSheetVC) return NO;
+    if (!own.window || gReuseSearchOwnCap.hidden) return NO;
+    UIView *host = gReuseSearchOwnNativeHost;
+    BOOL native = tf == gReuseSearchOwnNativeTf || (host && [tf isDescendantOfView:host]);
+    if (!native) return NO;
+    if (!own.isFirstResponder && !gReuseSearchFocusHold) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UITextField *o2 = gReuseSearchOwnField;
+            if (o2.window && !o2.isFirstResponder) [o2 becomeFirstResponder];
+        });
+    }
+    static int nRedir = 0;
+    if (nRedir < 5) { nRedir++; ReuseDiagLog(@"search own field: native focus redirected"); }
+    return YES;
+}
+static void ReuseSearchOwnFieldLayout(UIViewController *vc, BOOL show) {
+    UIView *cap = gReuseSearchOwnCap;
+    if (!cap || !ReuseSearchOwnActive(vc)) return;
+    UIView *c = vc.view.superview;
+    if (!c) return;
+    if (cap.superview != c) { [cap removeFromSuperview]; cap.transform = vc.view.transform; [c addSubview:cap]; }
+    else if ([c.subviews indexOfObject:cap] < [c.subviews indexOfObject:vc.view]) [c bringSubviewToFront:cap];
+    if (cap.hidden == show) cap.hidden = !show;
+    if (!show) {
+        if (gReuseSearchOwnField.isFirstResponder) [gReuseSearchOwnField resignFirstResponder];
+        return;
+    }
+    CGRect cr = ReuseSearchMainCapsuleRect(c, gReuseSearchOwnMidY);
+    if (CGAffineTransformIsIdentity(cap.transform) && !ReuseRectNear(cap.frame, cr)) cap.frame = cr;
+    CGRect fr = CGRectMake(6, 4, MAX(40, cr.size.width - 16), cr.size.height - 8);
+    if (!ReuseRectNear(gReuseSearchOwnField.frame, fr)) gReuseSearchOwnField.frame = fr;
+}
+static void ReuseSearchOwnTeardown(BOOL restoreNative) {
+    if (restoreNative) {
+        UIView *hv = gReuseSearchOwnNativeHost;
+        if (hv) { hv.alpha = 1; hv.userInteractionEnabled = YES; hv.accessibilityElementsHidden = NO; }
+    }
+    if (gReuseSearchOwnField.isFirstResponder) [gReuseSearchOwnField resignFirstResponder];
+    gReuseSearchOwnField.text = @"";
+    [gReuseSearchOwnCap removeFromSuperview];
+    gReuseSearchOwnCap.transform = CGAffineTransformIdentity;
+    gReuseSearchOwnCap.alpha = 1;
+    gReuseSearchOwnVC = nil;
+    gReuseSearchOwnBar = nil;
+    gReuseSearchOwnNativeTf = nil;
+    gReuseSearchOwnNativeHost = nil;
+    gReuseSearchOwnSC = nil;
+}
+// 打开时（Restyle 里第一次 ApplyFrame 之后、打开动画之前，vc.view 还没有变换）：量原生输入框的竖直中线并锁住，建胶囊和输入框，藏原生栏
+static void ReuseSearchOwnFieldSetup(UIViewController *vc) {
+    UIView *c = vc.view.superview;
+    if (!vc || !c) return;
+    if (ReuseSearchPushedSub(vc)) return;
+    UITextField *ntf = nil;
+    UISearchBar *bar = ReuseSearchMainBar(vc, &ntf);
+    if (!ntf) ntf = ReuseFindTextField(vc.view, 14);
+    if (!bar && !ntf) { ReuseDiagLog(@"search own field skip: no native bar"); return; }
+    UIView *hostV = bar;
+    if (!hostV) {
+        hostV = ntf;
+        UIView *up = ntf.superview;
+        for (int lv = 0; lv < 4 && up && up != vc.view; lv++, up = up.superview) {
+            if ([NSStringFromClass([up class]) containsString:@"SearchBar"]) { hostV = up; break; }
+        }
+    }
+    CGRect P = ReuseSearchSheetPanelRect(c);
+    CGFloat mid = P.origin.y + 48;
+    UIView *ref = ntf ?: (UIView *)bar;
+    if (ref.window && CGAffineTransformIsIdentity(vc.view.transform)) {
+        CGFloat m = CGRectGetMidY([ref convertRect:ref.bounds toView:c]);
+        if (m > P.origin.y + 10 && m < P.origin.y + 160) mid = m;
+    }
+    gReuseSearchOwnVC = vc;
+    gReuseSearchOwnBar = bar;
+    gReuseSearchOwnNativeTf = ntf;
+    gReuseSearchOwnNativeHost = hostV;
+    gReuseSearchOwnSC = ReuseSearchOwnFindSC(vc, bar);
+    gReuseSearchOwnMidY = mid;
+    gReuseSearchOwnHiddenLogged = NO;
+    gReuseSearchOwnLogN = 0;
+    if (!gReuseSearchOwnCap) {
+        UIVisualEffect *g = ReuseLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+        UIVisualEffectView *gv = [[UIVisualEffectView alloc] initWithEffect:g];
+        gv.tag = 9467;
+        gv.clipsToBounds = YES;
+        gv.layer.cornerRadius = 24;
+        gv.layer.cornerCurve = kCACornerCurveContinuous;
+        gv.layer.borderWidth = 0.5;
+        gv.layer.borderColor = ReuseSearchTileBorder().CGColor;
+        UITextField *tf = [[UITextField alloc] initWithFrame:CGRectZero];
+        tf.tag = 9468;
+        tf.borderStyle = UITextBorderStyleNone;
+        tf.backgroundColor = [UIColor clearColor];
+        tf.font = [UIFont systemFontOfSize:17];
+        tf.textColor = [UIColor labelColor];
+        tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"搜索" attributes:@{NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}];
+        UIImageView *mg = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightMedium]]];
+        mg.tintColor = [UIColor secondaryLabelColor];
+        mg.contentMode = UIViewContentModeCenter;
+        mg.frame = CGRectMake(0, 0, 30, 32);
+        tf.leftView = mg;
+        tf.leftViewMode = UITextFieldViewModeAlways;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        tf.returnKeyType = UIReturnKeySearch;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.delegate = [ReuseSearchOwnTarget shared];
+        [tf addTarget:[ReuseSearchOwnTarget shared] action:@selector(changed:) forControlEvents:UIControlEventEditingChanged];
+        [gv.contentView addSubview:tf];
+        gReuseSearchOwnCap = gv;
+        gReuseSearchOwnField = tf;
+    }
+    NSString *pre = ntf.text.length ? ntf.text : bar.text;
+    gReuseSearchOwnField.text = pre ?: @"";
+    gReuseSearchOwnCap.hidden = NO;
+    gReuseSearchOwnCap.alpha = 1;
+    if (gReuseSearchOwnCap.superview != c) { [gReuseSearchOwnCap removeFromSuperview]; [c addSubview:gReuseSearchOwnCap]; }
+    gReuseSearchOwnCap.transform = vc.view.transform;
+    ReuseSearchOwnFieldLayout(vc, YES);
+    ReuseSearchOwnHideNative(vc);
+    UISearchController *sc = gReuseSearchOwnSC;
+    ReuseDiagLog([NSString stringWithFormat:@"search own field setup mid=%.1f cap=%@ bar=%@ tf=%@ sc=%d updater=%d active=%d", mid,
+        NSStringFromCGRect(gReuseSearchOwnCap.frame), bar ? NSStringFromClass([bar class]) : @"none", ntf ? NSStringFromClass([ntf class]) : @"none",
+        sc != nil ? 1 : 0, sc.searchResultsUpdater != nil ? 1 : 0, sc.active ? 1 : 0]);
+    __weak UIViewController *wvc = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *sv = wvc;
+        if (!sv || !ReuseSearchOwnActive(sv) || !sv.view.superview) return;
+        UIView *cc = sv.view.superview;
+        UIView *hv = gReuseSearchOwnNativeHost;
+        UISearchController *sc2 = gReuseSearchOwnSC;
+        ReuseDiagLog([NSString stringWithFormat:@"search own field +1s cap=%@ want=%@ native=%@ nativeAlpha=%.2f active=%d fr=%d", NSStringFromCGRect([gReuseSearchOwnCap convertRect:gReuseSearchOwnCap.bounds toView:cc]),
+            NSStringFromCGRect(ReuseSearchMainCapsuleRect(cc, gReuseSearchOwnMidY)), hv ? NSStringFromCGRect([hv convertRect:hv.bounds toView:cc]) : @"none", hv ? (double)hv.alpha : -1.0,
+            sc2.active ? 1 : 0, gReuseSearchOwnField.isFirstResponder ? 1 : 0]);
+    });
+}
 static void ReuseSearchSheetBarLayout(UIViewController *vc) {
     UIView *c = vc.view.superview;
     if (!c) return;
@@ -9545,6 +10522,8 @@ static void ReuseSearchSheetBarLayout(UIViewController *vc) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchTreeDump(wt.view, NSStringFromClass([wt class])); });
         }
         ReuseSearchSubNavStyle(top);
+    } else if (ReuseSearchOwnActive(vc)) {
+        midY = gReuseSearchOwnMidY;   // r21：打开时量好锁住，原生栏跳动不带动顶栏
     } else {
         UITextField *tf = ReuseFindTextField(vc.view, 14);
         if (tf.window) midY = CGRectGetMidY([tf convertRect:tf.bounds toView:host]);
@@ -9568,6 +10547,7 @@ static void ReuseSearchSheetBarLayout(UIViewController *vc) {
         [gReuseSearchBack setImage:im forState:UIControlStateNormal];
     }
     if (top) ReuseSearchPanelSettingsHide(NO);
+    @try { ReuseSearchOwnFieldLayout(vc, top == nil && !presentedSub); } @catch (__unused NSException *e) {}   // r21
 }
 // 子页是 present 出来的：同样做成卡片，下面垫聊天页（打开前截的图，不含主面板）
 static void ReuseSearchSubRestyle(UIViewController *sub, UIImage *backdrop) {
@@ -9761,6 +10741,10 @@ static void ReuseSearchSheetFitRowLegacy(UIViewController *vc, UITextField *tf) 
 }
 static void ReuseSearchSheetFitRow(UIViewController *vc) {
     if (!vc) return;
+    if (ReuseSearchOwnActive(vc)) {   // r21：主面板用我们自己的搜索框：原生栏不挪，只保持透明 / 不接触摸
+        @try { ReuseSearchOwnHideNative(vc); } @catch (__unused NSException *e) {}
+        return;
+    }
     UIView *v = vc.view, *c = v.superview;
     if (!c) { ReuseSearchFitSkip(vc, @"no superview"); return; }
     if (gReuseSearchFitBusy) return;   // 自己改 frame 引起的重入（不记）
@@ -9834,6 +10818,7 @@ static void ReuseSearchSheetOpenPrep(UIViewController *vc) {
 - (void)tick {
     UIViewController *vc = gReuseSearchSheetVC;
     if (!vc) { [self stop]; return; }
+    if (gReuseSearchOwnCap && !gReuseSearchOwnCap.hidden && (!vc.view.superview || gReuseSearchNavSub)) gReuseSearchOwnCap.hidden = YES;   // r21：卡片子页显示时我们的搜索胶囊也收起
     if (!vc.view.superview) { if (!gReuseSearchNavSub) [self stop]; return; }   // r14：卡片子页显示时面板暂时不在屏幕上
     if (gReuseSearchNavSub) return;
     if (gReuseSearchSheetAnimating || !CGAffineTransformIsIdentity(vc.view.transform)) {
@@ -9859,6 +10844,7 @@ static void ReuseSearchSheetApplyFrame(UIViewController *vc) {
     if (!gReuseSearchSheetOYSet) { gReuseSearchSheetOY = P.origin.y; gReuseSearchSheetOYSet = YES; }
     // 微信仍按全屏给状态栏留位置：量出搜索框实际位置，整页上移，让搜索框在拖动条下方约 16 点
     BOOL onSub = ReuseSearchPushedSub(vc) != nil;   // r13：子页显示时不按搜索框重新量
+    if (ReuseSearchOwnActive(vc) && gReuseSearchSheetOYSet) onSub = YES;   // r21：有自己的搜索框后整页上移量锁住（原生栏跳动不再带动面板）
     for (int it = 0; it < 3; it++) {
         CGRect want = CGRectMake(P.origin.x, gReuseSearchSheetOY, P.size.width, CGRectGetMaxY(P) - gReuseSearchSheetOY);
         if (!CGRectEqualToRect(v.frame, want)) { v.frame = want; [v layoutIfNeeded]; }
@@ -9936,8 +10922,9 @@ static void ReuseSearchCloseUnderlay(UIViewController *vc) {
 static void ReuseSearchCloseKeyboard(UIViewController *vc) {
     gReuseSearchFocusHold = NO;
     UITextField *tf = ReuseFindTextField(vc.view, 14);
-    BOOL was = tf.isFirstResponder;
+    BOOL was = tf.isFirstResponder || gReuseSearchOwnField.isFirstResponder;
     [tf resignFirstResponder];
+    [gReuseSearchOwnField resignFirstResponder];   // r21
     [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder) to:nil from:nil forEvent:nil];
     ReuseDiagLog([NSString stringWithFormat:@"search close kb=%d", was ? 1 : 0]);
 }
@@ -10348,6 +11335,7 @@ static void ReuseSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL na
         gReuseSearchUserClosed = NO;
         ReuseSearchReopenHide();
         gReuseSearchSheetOYSet = NO;
+        ReuseSearchOwnTeardown(NO);   // r21：上一次的自己搜索框状态清掉（这次重新量）
         [gReuseSearchSheetDim removeFromSuperview];
         [gReuseSearchSheetBg removeFromSuperview];
         [gReuseSearchSheetGrab removeFromSuperview];
@@ -10393,6 +11381,7 @@ static void ReuseSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL na
         ReuseSearchSheetBarLayout(vc);
         ReuseSearchSheetClear(vc);
         ReuseSearchSheetApplyFrame(vc);
+        @try { [v layoutIfNeeded]; ReuseSearchOwnFieldSetup(vc); } @catch (NSException *eo) { ReuseDiagLog([NSString stringWithFormat:@"search own field setup fail %@", eo.name]); ReuseSearchOwnTeardown(YES); }   // r21
         ReuseSearchSheetField(vc);
         ReuseSearchSwipeInstall(v);   // r17：面板右滑返回（开关默认关，关着时手势不接触摸）
         @try { ReuseSearchHideCancel(vc); ReuseSearchSheetFitRow(vc); ReuseSearchSheetBarLayout(vc); } @catch (__unused NSException *e2) {}
@@ -10480,6 +11469,7 @@ static void ReuseSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL na
         });
     } @catch (NSException *e) {
         ReuseDiagLog([NSString stringWithFormat:@"search sheet restyle fail %@", e.reason]);
+        ReuseSearchOwnTeardown(YES);   // r21
         gReuseSearchSheetAnimating = NO;   // r17
         gReuseSearchFocusHold = NO;        // r18：焦点、截图都放开
         if (gReuseSearchCoverHold) ReuseSearchCoverForget();
@@ -10514,6 +11504,7 @@ static void ReuseSearchSheetForget(void) {
     gReuseSearchBack.alpha = 1; gReuseSearchClose.alpha = 1; gReuseSearchRightProxy.alpha = 1; gReuseSearchRightProxy.hidden = YES;
     [gReuseSearchSubBg removeFromSuperview]; gReuseSearchSubBg = nil;
     gReuseSearchSubVC = nil; gReuseSearchLastSub = nil; gReuseSearchRootCount = 0;
+    ReuseSearchOwnTeardown(NO);   // r21
     gReuseSearchSheetVC = nil;
     gReuseSearchSheetNative = NO;
 }
@@ -12082,6 +13073,20 @@ static UINavigationController *ReuseNavOfView(UIView *v) {
     BOOL ok = nav.viewControllers.count > 1 || nav.presentingViewController != nil;
     ReuseDiagLog([NSString stringWithFormat:@"edge back begin ok=%d depth=%lu", ok, (unsigned long)nav.viewControllers.count]);
     return ok;
+}
+// r21：手指落在聊天输入栏（MMInputToolView，含右下角「+」）上时右边缘返回不接这次触摸，「+」长按 / 左滑交给输入栏
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if (![g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) return YES;
+    Class tc = NSClassFromString(@"MMInputToolView");
+    if (!tc) return YES;
+    for (UIView *x = touch.view; x; x = x.superview) {
+        if ([x isKindOfClass:tc]) {
+            static int nSkip = 0;
+            if (nSkip < 5) { nSkip++; ReuseDiagLog(@"edge back skip: touch on input bar"); }
+            return NO;
+        }
+    }
+    return YES;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o {
