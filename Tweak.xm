@@ -4312,6 +4312,11 @@ static void ReuseInstallInputSwipe(id toolView) {
 // 只在长按+进过设置页的情况下才动（gReuseRestoreKeyboard 标记），
 // 其他时候进聊天页一律原样放行；放主队列下一轮再弹，等 pop 动画彻底完了。
 %hook BaseMsgContentViewController
+// 0.0-6 r6：搜索按钮在页面将要出现时就装好，和导航栏一起出来（viewDidAppear 里的补装保留）
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
+}
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
@@ -6495,6 +6500,14 @@ static BOOL gReuseSearchIntercept = NO;
 static __weak UIViewController *gReuseSearchInfoVC = nil;
 static __weak UIViewController *gReuseSearchChatVC = nil;
 static BOOL gReuseSearchShown = NO;
+static UIView *gReuseSearchCover = nil;   // r6：聊天页截图，盖住中间的群详情页
+static void ReuseSearchCoverRemove(void) {
+    [gReuseSearchCover removeFromSuperview];
+}
+static void ReuseSearchCoverForget(void) {
+    [gReuseSearchCover removeFromSuperview];
+    gReuseSearchCover = nil;
+}
 static BOOL gReuseSearchNavWasHidden = NO;
 // 0.0-6 r5：搜索页在真的群详情页上弹出（和原生一样）。搜索页关掉、回到群详情那一刻，
 // 自动退回聊天页，用户感觉不到中间那页。
@@ -6511,9 +6524,10 @@ static void ReuseSearchWatch(int left) {
         if (chat && [nav.viewControllers containsObject:chat]) [nav popToViewController:chat animated:NO];
         else [nav popViewControllerAnimated:NO];
         [nav setNavigationBarHidden:gReuseSearchNavWasHidden animated:NO];
+        dispatch_async(dispatch_get_main_queue(), ^{ ReuseSearchCoverForget(); });
         return;
     }
-    if (left <= 0) return;
+    if (left <= 0) { ReuseSearchCoverForget(); return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchWatch(left - 1); });
 }
 // 在页面里的列表中找到某行（任一 label 文字包含给定文字之一），模拟点击。
@@ -6772,6 +6786,34 @@ static BOOL ReuseResendQuote(UIViewController *chatVC, CMessageWrap *wrap) {
     } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat quote EXC %@", e.reason]); }
     return NO;
 }
+// 0.0-6 r6：走微信自己的「直接转发（不弹确认）」：ForwardMessageLogicController
+// -forwardNoConfirmForMsgList:toContacts:（诊断 fwd scan2 里扫到的，参数都是数组）。
+// 文件、图片、视频等带附件的消息，由微信自己处理上传/秒传，对方收到的和原消息一样。
+static BOOL ReuseForwardToChat(UIViewController *chatVC, CMessageWrap *wrap, NSString *chat) {
+    Class fc = NSClassFromString(@"ForwardMessageLogicController");
+    SEL sel = NSSelectorFromString(@"forwardNoConfirmForMsgList:toContacts:");
+    if (!fc || ![fc instancesRespondToSelector:sel] || !wrap) { ReuseDiagLog(@"repeat fwd: api missing"); return NO; }
+    id contact = nil;
+    SEL gcc = NSSelectorFromString(@"getChatContact");
+    @try { if (chatVC && [chatVC respondsToSelector:gcc]) contact = ((id (*)(id, SEL))objc_msgSend)(chatVC, gcc); } @catch (__unused NSException *e) {}
+    if (!contact && chat.length) {
+        @try {
+            id center = [[%c(MMContext) currentContext] serviceCenter];
+            id mgr = [center getService:%c(CContactMgr)];
+            if ([mgr respondsToSelector:@selector(getContactByName:)]) contact = [mgr getContactByName:chat];
+        } @catch (__unused NSException *e) {}
+    }
+    if (!contact) { ReuseDiagLog(@"repeat fwd: no contact"); return NO; }
+    static id keep = nil;   // 转发是异步的，留住控制器直到下一次
+    @try {
+        id logic = [[fc alloc] init];
+        keep = logic;
+        ((void (*)(id, SEL, id, id))objc_msgSend)(logic, sel, @[wrap], @[contact]);
+        ReuseDiagLog(@"repeat via forwardNoConfirm");
+        return YES;
+    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat fwd EXC %@", e.reason]); }
+    return NO;
+}
 static void ReuseRepeatSend(UIViewController *chatVC, CMessageWrap *wrap) {
     unsigned int type = 0;
     @try { type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {}
@@ -6786,10 +6828,9 @@ static void ReuseRepeatSend(UIViewController *chatVC, CMessageWrap *wrap) {
         NSString *t = ReuseTextFromWrap(wrap);
         if (t.length) ok = ReuseSendTextVia(chatVC, chat, t);
     } else if (type == 49 && [content isKindOfClass:[NSString class]] && [ReuseXMLFirstTag(content, @"type") isEqualToString:@"6"]) {
-        // 0.0-6 r5：文件克隆只发出了描述 XML、没传文件，对方看到乱码。先停发，扫转发接口给下一版用。
-        ReuseScanForwardAPIs();
-        ReuseShowToast(@"文件暂时不能复读，回传「功能诊断」给我");
-        return;
+        // 0.0-6 r5：文件克隆只发出了描述 XML、没传文件，对方看到乱码。r6 改走微信转发；转发不行就不发，不再克隆。
+        ok = ReuseForwardToChat(chatVC, wrap, chat);
+        if (!ok) ReuseScanForwardAPIs();
     } else {
         ok = ReuseCloneAndSend(wrap, chat);
         if (!ok && isQuote) ok = ReuseResendQuote(chatVC, wrap);
@@ -6969,6 +7010,14 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         gReuseSearchShown = NO;
         gReuseSearchNavWasHidden = nav.navigationBarHidden;
         gReuseSearchIntercept = YES;
+        // r6：先拿聊天页截图盖住整个窗口，群详情页在下面打开、点行，用户看不到这一页
+        ReuseSearchCoverForget();
+        UIWindow *win = vc.view.window;
+        UIView *snap = win ? [win snapshotViewAfterScreenUpdates:NO] : nil;
+        if (snap) { snap.frame = win.bounds; snap.userInteractionEnabled = YES; [win addSubview:snap]; gReuseSearchCover = snap; }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gReuseSearchCover.superview && !gReuseSearchShown) ReuseSearchCoverForget();
+        });
         [nav pushViewController:info animated:NO];
         // 0.0-6 r3：群详情的 onSearchButton: 是「搜群成员」。改成在群详情列表里找到
         // 文字为「查找聊天内容」的那一行，模拟点它（调列表 delegate 的 didSelectRow）。
@@ -6980,6 +7029,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
                 ReuseDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
                 UIViewController *inf = gReuseSearchInfoVC;
                 gReuseSearchInfoVC = nil;
+                ReuseSearchCoverForget();
                 if (inf && inf.navigationController) {
                     UINavigationController *n2 = inf.navigationController;
                     [n2 popToViewController:vc animated:NO];
@@ -7163,10 +7213,26 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     NSMutableArray *items = [NSMutableArray arrayWithArray:vc.navigationItem.rightBarButtonItems ?: @[]];
     for (UIBarButtonItem *it in items) if (it.tag == 987660) return;
     ReuseDiagLog([NSString stringWithFormat:@"search install items=%lu vc=%@", (unsigned long)items.count, NSStringFromClass([vc class])]);
-    UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]
+    // 0.0-6 r6：颜色跟微信右上角「…」一致；它没给模板色时用动态色（浅色近黑、深色近白），切深浅色自动跟。
+    UIColor *tint = nil;
+    for (UIBarButtonItem *it in items) {
+        if (it.tintColor) { tint = it.tintColor; break; }
+        UIView *cv = it.customView;
+        if ([cv isKindOfClass:[UIButton class]]) {
+            UIImage *im = [(UIButton *)cv imageForState:UIControlStateNormal];
+            if (im && im.renderingMode == UIImageRenderingModeAlwaysTemplate) { tint = cv.tintColor; break; }
+        }
+    }
+    if (!tint) tint = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:0.90 alpha:1] : [UIColor colorWithWhite:0.10 alpha:1];
+    }];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
+    UIImage *glyph = [[UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:glyph
                                                                 style:UIBarButtonItemStylePlain
                                                                target:[ReuseFeatureHelper shared]
                                                                action:@selector(onChatSearchTap:)];
+    search.tintColor = tint;
     search.tag = 987660;
     gReuseSearchVC = vc;
     [items addObject:search];
@@ -7384,6 +7450,7 @@ static void ReuseQuoteLocate(UIView *cellView) {
         ReuseDiagLog([NSString stringWithFormat:@"search push %@", NSStringFromClass([vc class])]);
         %orig(vc, animated);
         gReuseSearchShown = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ReuseSearchCoverRemove(); });
         ReuseSearchWatch(2000);
         return;
     }
@@ -7396,10 +7463,31 @@ static void ReuseQuoteLocate(UIView *cellView) {
     if (gReuseSearchIntercept && gReuseSearchInfoVC && (self == gReuseSearchInfoVC || self == gReuseSearchInfoVC.navigationController)) {
         gReuseSearchIntercept = NO;
         ReuseDiagLog([NSString stringWithFormat:@"search present %@", NSStringFromClass([vc class])]);
-        %orig(vc, animated, completion);
+        void (^done)(void) = ^{ ReuseSearchCoverRemove(); if (completion) completion(); };
+        %orig(vc, animated, done);
         gReuseSearchShown = YES;
         ReuseSearchWatch(2000);
         return;
+    }
+    %orig;
+}
+// r6：搜索页关掉时，把聊天页截图垫在搜索页下面，收起动画露出来的是聊天页而不是群详情页
+- (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {
+    UIViewController *info = gReuseSearchInfoVC;
+    if (gReuseSearchShown && info && gReuseSearchCover && !gReuseSearchCover.superview &&
+        (self == info || self == info.navigationController || self == info.presentedViewController)) {
+        @try {
+            UIViewController *pvc = info.presentedViewController ?: info.navigationController.presentedViewController;
+            UIWindow *win = info.view.window ?: pvc.view.window;
+            UIView *top = pvc.view;
+            while (top.superview && top.superview != win) top = top.superview;
+            if (win) {
+                gReuseSearchCover.frame = win.bounds;
+                if (top.superview == win) [win insertSubview:gReuseSearchCover belowSubview:top];
+                else [win addSubview:gReuseSearchCover];
+                ReuseDiagLog(@"search dismiss: cover in");
+            }
+        } @catch (__unused NSException *e) {}
     }
     %orig;
 }
