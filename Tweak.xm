@@ -9072,7 +9072,6 @@ static void ReuseSearchPanelSettingsHide(BOOL animated) {
     }];
 }
 @end
-static char kReuseSwipeInstalledKey;
 static void ReuseSearchSwipeInstall(UIView *v) {
     if (!v || objc_getAssociatedObject(v, &kReuseSwipeInstalledKey)) return;
     UIPanGestureRecognizer *p = [[UIPanGestureRecognizer alloc] initWithTarget:[ReuseSearchSwipeBack shared] action:@selector(onPan:)];
