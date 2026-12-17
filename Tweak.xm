@@ -452,7 +452,7 @@
 @end
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-static NSString * const kReusePluginVersion = @"0.0-6";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
+static NSString * const kReusePluginVersion = @"0.0-7";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
 
 // 前置声明：开关状态函数定义在文件后半段，hook 里先用到。
 static BOOL ReuseSwitchEnabled(void);
@@ -468,6 +468,9 @@ static CGFloat ReuseAvatarCornerRadius(void);
 static BOOL ReuseQuoteLocateEnabled(void);
 static BOOL ReuseChatSearchButtonEnabled(void);
 static BOOL ReuseInputSwipeEnabled(void);
+static BOOL ReuseEdgeBackEnabled(void);
+static BOOL ReuseNoSeparatorEnabled(void);
+static void ReuseHideHairlinesIn(UIView *root, int depth);
 static NSString *ReuseSwipeActionName(BOOL left);
 static void ReuseDiagLog(NSString *line);
 static void ReuseShowToast(NSString *text);
@@ -3165,6 +3168,8 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             @{@"k": @"sw", @"t": @"快速定位引用", @"i": @"arrow.uturn.up", @"c": teal, @"tag": @44},
             @{@"k": @"sw", @"t": @"聊天页搜索按钮", @"i": @"magnifyingglass", @"c": teal, @"tag": @45},
             @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47},
+            @{@"k": @"sw", @"t": @"右边缘左滑返回", @"i": @"arrow.backward", @"c": teal, @"tag": @48},
+            @{@"k": @"sw", @"t": @"移除分割线", @"i": @"minus", @"c": teal, @"tag": @49},
             @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"reuseShowSwipeRightPicker",
               @"detail": ^NSString * { return ReuseSwipeActionName(NO); }},
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"reuseShowSwipeLeftPicker",
@@ -3259,6 +3264,8 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
             case 44: sw.on = ReuseQuoteLocateEnabled(); break;
             case 45: sw.on = ReuseChatSearchButtonEnabled(); break;
             case 47: sw.on = ReuseInputSwipeEnabled(); break;
+            case 48: sw.on = ReuseEdgeBackEnabled(); break;
+            case 49: sw.on = ReuseNoSeparatorEnabled(); break;
             default: break;
         }
     } else {
@@ -3397,6 +3404,8 @@ static void ReuseStyleSlider(UISlider *slider, UIColor *color) {
         case 44: key = @"WeChatReuseQuoteLocate"; break;
         case 45: key = @"WeChatReuseChatSearchButton"; break;
         case 47: key = @"WeChatReuseInputSwipe"; break;
+        case 48: key = @"WeChatReuseEdgeBack"; break;
+        case 49: key = @"WeChatReuseNoSeparator"; break;
         default: return;
     }
     [[NSUserDefaults standardUserDefaults] setBool:sw.isOn forKey:key];
@@ -4232,6 +4241,7 @@ static void ReuseInstallInputSwipe(id toolView) {
 }
 - (void)layoutSubviews {
     %orig;
+    if (ReuseNoSeparatorEnabled()) { @try { ReuseHideHairlinesIn(self, 2); } @catch (__unused NSException *e) {} }   // 0.0-7：输入栏上边的线
     @try {
         // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
         // 不知道它在哪个状态下可见，藏它可能破坏那个状态；只同步圆角。
@@ -4390,33 +4400,36 @@ static void ReuseInstallInputSwipe(id toolView) {
 
 static BOOL ReuseSwitchEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseEnabled"];
-    if (!v) return YES;
+    if (!v) return NO;   // 0.0-7：所有开关默认关（只影响没设过的新用户）
     return [v boolValue];
 }
 
-// v21：三个新开关，默认都是开（没存过就当开，跟复用开关同一路）。
+// v21 起的开关；0.0-7 起全部默认关（没存过就当关）。
 static BOOL ReusePlusLongPressEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReusePlusLongPressEnabled"];
-    if (!v) return YES;
+    if (!v) return NO;   // 0.0-7：所有开关默认关（只影响没设过的新用户）
     return [v boolValue];
 }
+// 0.0-7：右边缘左滑返回、移除分割线，默认关
+static BOOL ReuseEdgeBackEnabled(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseEdgeBack"]; }
+static BOOL ReuseNoSeparatorEnabled(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseNoSeparator"]; }
 static BOOL ReuseInputSwipeEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseInputSwipe"];
-    return v ? [v boolValue] : YES;
+    return v ? [v boolValue] : NO;   // 0.0-7：默认关
 }
 static BOOL ReusePlusSwipeClearEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReusePlusSwipeClearEnabled"];
-    if (!v) return YES;
+    if (!v) return NO;   // 0.0-7：所有开关默认关（只影响没设过的新用户）
     return [v boolValue];
 }
 static BOOL ReuseClownEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseClownEnabled"];
-    if (!v) return YES;
+    if (!v) return NO;   // 0.0-7：所有开关默认关（只影响没设过的新用户）
     return [v boolValue];
 }
 static BOOL ReuseAntiRecallEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseAntiRecallEnabled"];
-    if (!v) return YES;
+    if (!v) return NO;   // 0.0-7：所有开关默认关（只影响没设过的新用户）
     return [v boolValue];
 }
 // v74：防撤回标签字号，10～24，默认 15。
@@ -4533,7 +4546,7 @@ static CGFloat ReuseMenuCornerRadius(void) {
 // v35：平滑光标开关，默认开（没存过就当开，跟其他开关同一路）。
 static BOOL ReuseSmoothCursorEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseSmoothCursorEnabled"];
-    if (!v) return YES;
+    if (!v) return NO;   // 0.0-7：所有开关默认关（只影响没设过的新用户）
     return [v boolValue];
 }
 // v48：光标可调参数——放进设置页「输入体验」组，用户自己拖滑杆试效果。
@@ -5312,7 +5325,7 @@ static NSString * const kReuseSortDiagKey = @"WeChatReuseSortDiag";
 static __weak UIView *gReuseSortBar = nil;   // 0.0-6：多选底部工具栏
 static BOOL ReuseMsgSortEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseMsgSortEnabled"];
-    return v ? [v boolValue] : YES;
+    return v ? [v boolValue] : NO;   // 0.0-7：默认关
 }
 static BOOL ReuseHideScreenshotForwardEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseHideScreenshotForward"];
@@ -5330,11 +5343,11 @@ static CGFloat ReuseAvatarCornerRadius(void) {
 }
 static BOOL ReuseQuoteLocateEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseQuoteLocate"];
-    return v ? [v boolValue] : YES;
+    return v ? [v boolValue] : NO;   // 0.0-7：默认关
 }
 static BOOL ReuseChatSearchButtonEnabled(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"WeChatReuseChatSearchButton"];
-    return v ? [v boolValue] : YES;
+    return v ? [v boolValue] : NO;   // 0.0-7：默认关
 }
 static void ReuseDiagLog(NSString *line) {
     @try {
@@ -6511,6 +6524,28 @@ static void ReuseSearchCoverForget(void) {
 static BOOL gReuseSearchNavWasHidden = NO;
 // 0.0-6 r5：搜索页在真的群详情页上弹出（和原生一样）。搜索页关掉、回到群详情那一刻，
 // 自动退回聊天页，用户感觉不到中间那页。
+// 0.0-7：搜索框在布局前就拿到了焦点，光标停在最左边。弹出完成后先布局，再重新聚焦一次。
+static UITextField *ReuseFindTextField(UIView *v, int depth) {
+    if (!v || depth < 0) return nil;
+    if ([v isKindOfClass:[UITextField class]]) return (UITextField *)v;
+    for (UIView *sv in v.subviews) { UITextField *f = ReuseFindTextField(sv, depth - 1); if (f) return f; }
+    return nil;
+}
+static void ReuseSearchFixCursor(UIViewController *vc) {
+    if (!vc) return;
+    @try {
+        [vc.view setNeedsLayout];
+        [vc.view layoutIfNeeded];
+        UITextField *tf = ReuseFindTextField(vc.view, 12);
+        if (!tf) return;
+        [tf layoutIfNeeded];
+        if (tf.isFirstResponder) [tf resignFirstResponder];
+        [tf becomeFirstResponder];
+        UITextPosition *end = tf.endOfDocument;
+        if (end) tf.selectedTextRange = [tf textRangeFromPosition:end toPosition:end];
+        ReuseDiagLog(@"search cursor refocus");
+    } @catch (__unused NSException *e) {}
+}
 static void ReuseSearchWatch(int left) {
     UIViewController *info = gReuseSearchInfoVC;
     UIViewController *chat = gReuseSearchChatVC;
@@ -6956,6 +6991,12 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:g.view];
         // 0.0-6 r3：1.2 倍太敏感，上下滑也常被当成横滑。改成水平速度是竖直的 2 倍以上才起手。
         BOOL ok = fabs(v.x) > fabs(v.y) * 2.0 && fabs(v.x) > 80;
+        // 0.0-7：右边缘返回打开时，从屏幕右侧 24pt 以内起手的滑动让给返回手势
+        if (ok && ReuseEdgeBackEnabled()) {
+            UIWindow *w = g.view.window;
+            CGPoint p = [g locationInView:w];
+            if (w && p.x > w.bounds.size.width - 24) return NO;
+        }
         return ok;
     }
     return YES;
@@ -7021,9 +7062,22 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         [nav pushViewController:info animated:NO];
         // 0.0-6 r3：群详情的 onSearchButton: 是「搜群成员」。改成在群详情列表里找到
         // 文字为「查找聊天内容」的那一行，模拟点它（调列表 delegate 的 didSelectRow）。
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            BOOL called = ReuseTapInfoRowWithText(info, @[@"查找聊天内容", @"查找聊天记录", @"Search Chat History"]);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // 0.0-7：不再固定等 0.25 秒；推入后下一帧就点，列表还没出来就每 0.05 秒再试（最多 20 次）
+        __block void (^tryTap)(int) = nil;
+        __block BOOL called = NO;
+        void (^tapOnce)(int) = ^(int n) {
+            if (!gReuseSearchIntercept) return;
+            [info.view layoutIfNeeded];
+            called = ReuseTapInfoRowWithText(info, @[@"查找聊天内容", @"查找聊天记录", @"Search Chat History"]);
+            if (!called && n > 0) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (tryTap) tryTap(n - 1); });
+            }
+        };
+        tryTap = tapOnce;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            tryTap(20);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                tryTap = nil;
                 if (!gReuseSearchIntercept) return;
                 gReuseSearchIntercept = NO;
                 ReuseDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
@@ -7213,18 +7267,9 @@ static void ReuseInstallChatSearchButton(UIViewController *vc) {
     NSMutableArray *items = [NSMutableArray arrayWithArray:vc.navigationItem.rightBarButtonItems ?: @[]];
     for (UIBarButtonItem *it in items) if (it.tag == 987660) return;
     ReuseDiagLog([NSString stringWithFormat:@"search install items=%lu vc=%@", (unsigned long)items.count, NSStringFromClass([vc class])]);
-    // 0.0-6 r6：颜色跟微信右上角「…」一致；它没给模板色时用动态色（浅色近黑、深色近白），切深浅色自动跟。
-    UIColor *tint = nil;
-    for (UIBarButtonItem *it in items) {
-        if (it.tintColor) { tint = it.tintColor; break; }
-        UIView *cv = it.customView;
-        if ([cv isKindOfClass:[UIButton class]]) {
-            UIImage *im = [(UIButton *)cv imageForState:UIControlStateNormal];
-            if (im && im.renderingMode == UIImageRenderingModeAlwaysTemplate) { tint = cv.tintColor; break; }
-        }
-    }
-    if (!tint) tint = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:0.90 alpha:1] : [UIColor colorWithWhite:0.10 alpha:1];
+    // 0.0-7：「…」的 tintColor 继承的是系统蓝，不能照抄。直接用动态色：浅色黑、深色白，切模式自动跟。
+    UIColor *tint = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor whiteColor] : [UIColor blackColor];
     }];
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
     UIImage *glyph = [[UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
@@ -7463,8 +7508,14 @@ static void ReuseQuoteLocate(UIView *cellView) {
     if (gReuseSearchIntercept && gReuseSearchInfoVC && (self == gReuseSearchInfoVC || self == gReuseSearchInfoVC.navigationController)) {
         gReuseSearchIntercept = NO;
         ReuseDiagLog([NSString stringWithFormat:@"search present %@", NSStringFromClass([vc class])]);
-        void (^done)(void) = ^{ ReuseSearchCoverRemove(); if (completion) completion(); };
-        %orig(vc, animated, done);
+        __weak UIViewController *wvc = vc;
+        void (^done)(void) = ^{
+            if (completion) completion();
+            ReuseSearchFixCursor(wvc);
+            ReuseSearchCoverRemove();
+        };
+        // 0.0-7：不带动画弹出，点了立刻出来
+        %orig(vc, NO, done);
         gReuseSearchShown = YES;
         ReuseSearchWatch(2000);
         return;
@@ -7494,7 +7545,7 @@ static void ReuseQuoteLocate(UIView *cellView) {
 %end
 
 // 图片不透明部分的竖直中心，相对图片显示框中心的偏移（pt，向下为正）。结果按图片缓存。
-static CGFloat ReuseImageVisualCenterOffset(UIImage *img, CGFloat viewH) {
+__attribute__((unused)) static CGFloat ReuseImageVisualCenterOffset(UIImage *img, CGFloat viewH) {
     if (!img || viewH <= 0) return 0;
     static NSMapTable *cache = nil;
     if (!cache) cache = [NSMapTable weakToStrongObjectsMapTable];
@@ -7558,6 +7609,9 @@ static void ReuseCenterTitleAux(UIView *titleView) {
         CGFloat glyphMid = baseline - tf.capHeight / 2.0;
         CGPoint tc = [titleView convertPoint:CGPointMake(0, glyphMid) fromView:title];
         CGFloat midY = tc.y;
+        // 0.0-7：铃铛对齐汉字的视觉中线（汉字比 capHeight 高，中线约在基线上方 0.38 倍字号）
+        CGFloat hanMid = baseline - tf.pointSize * 0.38;
+        CGFloat iconMidY = [titleView convertPoint:CGPointMake(0, hanMid) fromView:title].y;
         for (UILabel *l in labels) {
             if (l == title || l.hidden) continue;
             if (l.font.pointSize > maxFont - 1) continue;         // 和主标题一样大的不动（可能是双行标题）
@@ -7570,11 +7624,9 @@ static void ReuseCenterTitleAux(UIView *titleView) {
             CGRect ivf = [iv convertRect:iv.bounds toView:titleView];
             CGRect ttf = [title convertRect:title.bounds toView:titleView];
             if (CGRectGetMidX(ivf) < CGRectGetMidX(ttf)) continue;
-            UIImage *img = [iv isKindOfClass:[UIImageView class]] ? [(UIImageView *)iv image] : [(UIButton *)iv currentImage];
-            // 图标图片本身上下留白不一样（铃铛下面空得多），按不透明像素的中心对齐。
-            CGFloat visOff = ReuseImageVisualCenterOffset(img, iv.bounds.size.height);
-            CGPoint want = [iv.superview convertPoint:CGPointMake(0, midY) fromView:titleView];
-            CGFloat wantY = want.y - visOff;
+            // 0.0-7：不再按不透明像素中心（铃铛上的斜线把它往上带），改用图标框中线对汉字中线
+            CGPoint want = [iv.superview convertPoint:CGPointMake(0, iconMidY) fromView:titleView];
+            CGFloat wantY = want.y;
             if (fabs(iv.center.y - wantY) > 0.3) iv.center = CGPointMake(iv.center.x, wantY);
         }
     } @catch (__unused NSException *e) {}
@@ -7650,6 +7702,153 @@ static void ReuseCenterTitleAux(UIView *titleView) {
         return;
     }
     %orig;
+}
+%end
+
+
+
+// ---------- 0.0-7：右边缘左滑返回 ----------
+@interface ReuseEdgeBackHelper : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onEdge:(UIScreenEdgePanGestureRecognizer *)g;
+@end
+@implementation ReuseEdgeBackHelper
++ (instancetype)shared { static ReuseEdgeBackHelper *h; static dispatch_once_t o; dispatch_once(&o, ^{ h = [ReuseEdgeBackHelper new]; }); return h; }
+static UIViewController *ReuseTopVCFrom(UIViewController *vc) {
+    while (vc) {
+        if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) { vc = vc.presentedViewController; continue; }
+        if ([vc isKindOfClass:[UINavigationController class]] && [(UINavigationController *)vc topViewController]) { vc = [(UINavigationController *)vc topViewController]; continue; }
+        if ([vc isKindOfClass:[UITabBarController class]] && [(UITabBarController *)vc selectedViewController]) { vc = [(UITabBarController *)vc selectedViewController]; continue; }
+        break;
+    }
+    return vc;
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (!ReuseEdgeBackEnabled()) return NO;
+    UIViewController *top = ReuseTopVCFrom(g.view.window.rootViewController);
+    if (!top) return NO;
+    UINavigationController *nav = top.navigationController;
+    if (nav && nav.viewControllers.count > 1) return YES;
+    return top.presentingViewController != nil;   // 弹出来的页面：左滑关闭
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o {
+    return [o.view isKindOfClass:[UIScrollView class]] || [o isKindOfClass:[UIPanGestureRecognizer class]];
+}
+- (void)onEdge:(UIScreenEdgePanGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    CGFloat dx = [g translationInView:g.view].x;
+    CGFloat vx = [g velocityInView:g.view].x;
+    if (!(dx < -60 || vx < -500)) return;
+    UIViewController *top = ReuseTopVCFrom(g.view.window.rootViewController);
+    if (!top) return;
+    UINavigationController *nav = top.navigationController;
+    if (nav && nav.viewControllers.count > 1) { [nav popViewControllerAnimated:YES]; return; }
+    if (top.presentingViewController) [top dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+static void ReuseInstallEdgeBack(UIWindow *w) {
+    if (!w) return;
+    static char kKey;
+    if (objc_getAssociatedObject(w, &kKey)) return;
+    UIScreenEdgePanGestureRecognizer *g = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:[ReuseEdgeBackHelper shared] action:@selector(onEdge:)];
+    g.edges = UIRectEdgeRight;
+    g.delegate = [ReuseEdgeBackHelper shared];
+    g.cancelsTouchesInView = YES;
+    [w addGestureRecognizer:g];
+    objc_setAssociatedObject(w, &kKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+%hook UIWindow
+- (void)makeKeyAndVisible {
+    %orig;
+    @try { ReuseInstallEdgeBack(self); } @catch (__unused NSException *e) {}
+}
+- (void)becomeKeyWindow {
+    %orig;
+    @try { ReuseInstallEdgeBack(self); } @catch (__unused NSException *e) {}
+}
+%end
+
+// ---------- 0.0-7：移除分割线 ----------
+// 只隐藏「纯」UIView / UIImageView：厚度 ≤ 1pt、没有子视图、够长（横线 ≥ 40pt，竖线 ≥ 12pt）。
+static void ReuseHideHairlinesIn(UIView *root, int depth) {
+    if (!root || depth < 0) return;
+    for (UIView *v in root.subviews) {
+        Class c = [v class];
+        if ((c == [UIView class] || c == [UIImageView class]) && v.subviews.count == 0 && !v.hidden) {
+            CGSize sz = v.bounds.size;
+            BOOL hLine = sz.height > 0 && sz.height <= 1.0 && sz.width >= 40;
+            BOOL vLine = sz.width > 0 && sz.width <= 1.0 && sz.height >= 12;
+            if (c == [UIImageView class] && [(UIImageView *)v image] && !hLine && !vLine) continue;
+            if (hLine || vLine) {
+                v.hidden = YES;
+                static char kHid; objc_setAssociatedObject(v, &kHid, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                continue;
+            }
+        }
+        ReuseHideHairlinesIn(v, depth - 1);
+    }
+}
+
+%hook UITableView
+- (void)setSeparatorStyle:(UITableViewCellSeparatorStyle)style {
+    %orig(ReuseNoSeparatorEnabled() ? UITableViewCellSeparatorStyleNone : style);
+}
+- (void)layoutSubviews {
+    %orig;
+    if (ReuseNoSeparatorEnabled() && self.separatorStyle != UITableViewCellSeparatorStyleNone) self.separatorStyle = UITableViewCellSeparatorStyleNone;
+}
+%end
+
+%hook UITableViewCell
+- (void)layoutSubviews {
+    %orig;
+    if (ReuseNoSeparatorEnabled()) { @try { ReuseHideHairlinesIn(self, 3); } @catch (__unused NSException *e) {} }
+}
+%end
+
+%hook UITableViewHeaderFooterView
+- (void)layoutSubviews {
+    %orig;
+    if (ReuseNoSeparatorEnabled()) { @try { ReuseHideHairlinesIn(self, 3); } @catch (__unused NSException *e) {} }
+}
+%end
+
+%hook UICollectionViewCell
+- (void)layoutSubviews {
+    %orig;
+    if (ReuseNoSeparatorEnabled()) { @try { ReuseHideHairlinesIn(self, 3); } @catch (__unused NSException *e) {} }
+}
+%end
+
+%hook UINavigationBar
+- (void)layoutSubviews {
+    %orig;
+    if (!ReuseNoSeparatorEnabled()) return;
+    @try {
+        if (self.standardAppearance.shadowColor) {
+            UINavigationBarAppearance *a = [self.standardAppearance copy]; a.shadowColor = [UIColor clearColor]; a.shadowImage = nil; self.standardAppearance = a;
+        }
+        if (self.scrollEdgeAppearance.shadowColor) {
+            UINavigationBarAppearance *a = [self.scrollEdgeAppearance copy]; a.shadowColor = [UIColor clearColor]; a.shadowImage = nil; self.scrollEdgeAppearance = a;
+        }
+        ReuseHideHairlinesIn(self, 3);
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+%hook UITabBar
+- (void)layoutSubviews {
+    %orig;
+    if (!ReuseNoSeparatorEnabled()) return;
+    @try {
+        if (self.standardAppearance.shadowColor) {
+            UITabBarAppearance *a = [self.standardAppearance copy]; a.shadowColor = [UIColor clearColor]; a.shadowImage = nil; self.standardAppearance = a;
+        }
+        ReuseHideHairlinesIn(self, 3);
+    } @catch (__unused NSException *e) {}
 }
 %end
 
