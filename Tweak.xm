@@ -4624,6 +4624,8 @@ static void ReusePlusEnsureThrottled(UIView *tool) {
     objc_setAssociatedObject(tool, &kReusePlusR21TimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     ReusePlusEnsure(tool, @"layout");
 }
+static void ReuseChatInputGlassHook(UIView *tool);   // r25：卡片里的聊天页输入栏玻璃（定义在后面）
+static void ReuseChatInputGlassApply(UIView *tool);  // r25
 %hook MMInputToolView
 - (void)didMoveToWindow {
     %orig;
@@ -4654,6 +4656,7 @@ static void ReusePlusEnsureThrottled(UIView *tool) {
     %orig;
     if (ReuseNoSeparatorEnabled()) { @try { ReuseHideHairlinesIn(self, 2); } @catch (__unused NSException *e) {} }   // 0.0-7：输入栏上边的线
     @try { ReusePlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）
+    ReuseChatInputGlassHook(self);   // r25：只在套进卡片的聊天页（里面自己判断）
     @try {
         // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
         // 不知道它在哪个状态下可见，藏它可能破坏那个状态；只同步圆角。
@@ -7909,76 +7912,60 @@ static void ReuseSetFrameKeep(UIView *v, CGRect f) {
     ReuseSetFrameIfNeeded(v, f);
     objc_setAssociatedObject(v, &kReuseSetFrameKey, [NSValue valueWithCGRect:v.frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-static BOOL ReuseLooksLikeTimeText(NSString *t) {
-    if (!t.length || t.length > 12) return NO;
-    for (NSString *k in @[@"昨天", @"前天", @"星期", @"周", @"刚刚", @"分钟", @"小时", @"天前", @"年", @"月", @":", @"/", @"-"]) if ([t containsString:k]) return YES;
-    return NO;
-}
+// r25：ReuseLooksLikeTimeText 删掉（时间标签不再挪）
 static BOOL ReuseSearchRowSignificant(UIView *x) {
     return !x.hidden && x.alpha > 0.01 && x.bounds.size.width > 0.5 && x.bounds.size.height > 0.5 && CGAffineTransformIsIdentity(x.transform) && !(x.tag >= 9431 && x.tag <= 9466);
 }
 // r17：玻璃行里的内容离行胶囊左右边至少 14 点；右侧时间标签竖直对齐行中线
-static void ReuseSearchRowInset(UIView *cl) {
+// r25：设备上文字在不同行偏 0 / 1 / 2 倍的 14 点（微信重排时按已经挪过的邻居 frame 算，ReuseOrigFrame 把挪过的当成新原值，复用 / 重排后再挪一次）。
+// 改为：不再挪微信的任何子视图、不动内容层；以前挪过的（记着 kReuseSetFrameKey / kReuseOrigFrameKey）当前还是我们写的那个 frame 就换回原 frame，
+// 记号全部清掉。内容由微信自己排，我们只有 9440 行玻璃（backgroundView，单元格 bounds 左右各缩 10）。不加位移（shift=0）。
+// 返回换回的个数（moved）。
+static int gReuseRowStableLogN = 0;
+static NSMutableSet *gReuseRowStableSeen = nil;
+static char kReuseRowRestoredKey;
+static NSUInteger ReuseSearchRowRestore(UIView *cl) {
     UIView *cv = ReuseCellContent(cl);
-    if (!cv || cv.bounds.size.width < 120 || cv.bounds.size.height < 24) return;
-    // 只有一个整宽的容器：往里走一层再排
-    UIView *base = cv;
-    for (int lv = 0; lv < 2; lv++) {
-        UIView *only = nil; NSUInteger n = 0;
-        for (UIView *x in base.subviews) if (ReuseSearchRowSignificant(x)) { n++; only = x; }
-        if (n == 1 && only.subviews.count && only.bounds.size.width >= base.bounds.size.width - 2 && ![only isKindOfClass:[UILabel class]] && ![only isKindOfClass:[UIImageView class]]) base = only;
-        else break;
-    }
-    CGFloat w = base.bounds.size.width;
-    CGRect capR = [cl convertRect:CGRectInset(cl.bounds, 10, 3) toView:base];
-    CGFloat minL = capR.origin.x + 14, maxR = CGRectGetMaxX(capR) - 14, rowMid = CGRectGetMidY(capR);
-    NSMutableArray *subs = [NSMutableArray array], *origs = [NSMutableArray array];
-    CGFloat L = 9999, R = -9999, rightMinX = 9999;
-    for (UIView *x in base.subviews) {
-        if (!ReuseSearchRowSignificant(x)) continue;
-        CGRect o = ReuseOrigFrame(x);
-        if (o.size.width >= w - 2 && o.origin.x <= 1) continue;   // 整行宽的底/线不算内容
-        [subs addObject:x]; [origs addObject:[NSValue valueWithCGRect:o]];
-        L = MIN(L, o.origin.x); R = MAX(R, CGRectGetMaxX(o));
-        if (o.origin.x >= w * 0.5) rightMinX = MIN(rightMinX, o.origin.x);
-    }
-    if (!subs.count) return;
-    CGFloat dxL = MAX(0, minL - L), dxR = MAX(0, R - maxR);
-    CGFloat rightLimit = rightMinX < 9999 ? rightMinX - dxR - 6 : maxR;
-    for (NSUInteger i = 0; i < subs.count; i++) {
-        UIView *x = subs[i];
-        CGRect o = [origs[i] CGRectValue], n = o;
-        BOOL isRight = o.origin.x >= w * 0.5;
-        if (isRight) n.origin.x -= dxR;
-        else {
-            n.origin.x += dxL;
-            CGFloat lim = CGRectGetMaxX(o) <= rightMinX + 1 ? rightLimit : maxR;
-            if ([x isKindOfClass:[UILabel class]] && CGRectGetMaxX(n) > lim) n.size.width = MAX(8, lim - n.origin.x);
-        }
-        // 右侧时间标签：竖直居中到行中线
-        if (isRight && [x isKindOfClass:[UILabel class]] && o.size.width <= w * 0.4 && ReuseLooksLikeTimeText(((UILabel *)x).text)) n.origin.y = rowMid - n.size.height / 2.0;
-        if (!ReuseRectNear(n, o) || !ReuseRectNear(x.frame, n)) ReuseSetFrameKeep(x, n);
-    }
-    // 套在右侧小容器里的时间标签
-    NSMutableArray *st = [NSMutableArray array];
-    for (UIView *x in subs) if (![x isKindOfClass:[UILabel class]]) [st addObject:@[x, @1]];
+    if (!cv || objc_getAssociatedObject(cl, &kReuseRowRestoredKey)) return 0;   // 每个单元格只换回一次（以后不再写，复用也不会再有记号）
+    objc_setAssociatedObject(cl, &kReuseRowRestoredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSUInteger moved = 0;
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[cv, @0]];
     int gd = 0;
-    while (st.count && gd++ < 60) {
+    while (st.count && gd++ < 160) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
-        for (UIView *sv in x.subviews) {
-            if (!ReuseSearchRowSignificant(sv)) continue;
-            if ([sv isKindOfClass:[UILabel class]]) {
-                CGRect r = [x convertRect:sv.frame toView:base];
-                if (r.origin.x >= w * 0.5 && r.size.width <= w * 0.4 && ReuseLooksLikeTimeText(((UILabel *)sv).text)) {
-                    CGRect o = ReuseOrigFrame(sv), n = o;
-                    CGFloat midInX = [base convertPoint:CGPointMake(0, rowMid) toView:x].y;
-                    n.origin.y = midInX - n.size.height / 2.0;
-                    if (!ReuseRectNear(sv.frame, n)) ReuseSetFrameKeep(sv, n);
-                }
-            } else if (d < 3) [st addObject:@[sv, @(d + 1)]];
+        if (x != cv && !(x.tag >= 9431 && x.tag <= 9474)) {
+            NSValue *sv = objc_getAssociatedObject(x, &kReuseSetFrameKey), *ov = objc_getAssociatedObject(x, &kReuseOrigFrameKey);
+            if (sv || ov) {
+                if (sv && ov && ReuseRectNear(x.frame, sv.CGRectValue) && !ReuseRectNear(x.frame, ov.CGRectValue)) { x.frame = ov.CGRectValue; moved++; }
+                objc_setAssociatedObject(x, &kReuseSetFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(x, &kReuseOrigFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
         }
+        if (d < 4) for (UIView *c in x.subviews) [st addObject:@[c, @(d + 1)]];
     }
+    if (moved) [cl setNeedsLayout];
+    return moved;
+}
+static void ReuseSearchRowInset(UIView *cl) {
+    NSUInteger moved = ReuseSearchRowRestore(cl);
+    // 诊断：每种单元格类一条（看微信内容左边离行玻璃多远）；换回过 frame 的另外记（最多 20 条）
+    if (gReuseRowStableLogN >= 20) return;
+    NSString *cn = NSStringFromClass([cl class]);
+    if (!gReuseRowStableSeen) gReuseRowStableSeen = [NSMutableSet set];
+    if (!moved && [gReuseRowStableSeen containsObject:cn]) return;
+    UIView *cv = ReuseCellContent(cl);
+    if (!cv || cl.bounds.size.width < 120) return;
+    [gReuseRowStableSeen addObject:cn];
+    gReuseRowStableLogN++;
+    CGFloat L = 9999;
+    for (UIView *x in cv.subviews) {
+        if (!ReuseSearchRowSignificant(x)) continue;
+        CGRect r = [cv convertRect:x.frame toView:cl];
+        if (r.size.width >= cl.bounds.size.width - 2 && r.origin.x <= 1) continue;
+        L = MIN(L, r.origin.x);
+    }
+    ReuseDiagLog([NSString stringWithFormat:@"search result cell layout stable shift=0 moved=%lu cls=%@ cell=%.0f cv=%.0f L=%.0f glass=10", (unsigned long)moved, cn, cl.bounds.size.width, cv.bounds.size.width, L < 9999 ? L : -1]);
 }
 // r17：集合视图格子（图片与视频…）：按真实格子跨度用 contentInset 居中，左右至少 10 点；只在真变了时写
 static void ReuseSearchGridCenter(UICollectionView *cv, NSArray *small, UIView *root) {
@@ -8451,6 +8438,46 @@ static void ReuseSearchItemFire(UIBarButtonItem *it) {
     if (ctl) { [ctl sendActionsForControlEvents:UIControlEventTouchUpInside]; return; }
     if (it.action) [[UIApplication sharedApplication] sendAction:it.action to:it.target from:it forEvent:nil];
 }
+// r25：右上角按钮有没有动作（item 的 action、customView 里控件的 target、手势；微信自己画的按钮的 target / 手势）
+static BOOL ReuseSearchItemHasAction(UIBarButtonItem *it, UIButton *fr) {
+    if (fr && (fr.allTargets.count || fr.gestureRecognizers.count)) return YES;
+    if (!it) return NO;
+    if (it.action) return YES;
+    if (@available(iOS 14.0, *)) { if (it.menu || it.primaryAction) return YES; }
+    UIView *cv = it.customView;
+    if (cv.gestureRecognizers.count) return YES;
+    if ([cv isKindOfClass:[UIControl class]] && ((UIControl *)cv).allTargets.count) return YES;
+    for (UIView *sv in cv.subviews) {
+        if ([sv isKindOfClass:[UIControl class]] && ((UIControl *)sv).allTargets.count) return YES;
+        if (sv.gestureRecognizers.count) return YES;
+    }
+    return NO;
+}
+// r25：按钮图是不是空的（有位图才采样：8×8 里没有不透明点 = 空；SF 符号 / 没有位图的矢量图当作不空）。结果记在图上
+static char kReuseBarImgEmptyKey;
+static BOOL ReuseBarImageEmpty(UIImage *im) {
+    if (![im isKindOfClass:[UIImage class]]) return YES;
+    NSNumber *c = objc_getAssociatedObject(im, &kReuseBarImgEmptyKey);
+    if (c) return c.boolValue;
+    BOOL empty = NO;
+    if (im.size.width < 2 || im.size.height < 2) empty = YES;
+    else if (!im.isSymbolImage && im.CGImage) {
+        unsigned char px[8 * 8 * 4];
+        memset(px, 0, sizeof(px));
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = cs ? CGBitmapContextCreate(px, 8, 8, 8, 8 * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast) : NULL;
+        if (cs) CGColorSpaceRelease(cs);
+        if (ctx) {
+            CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 8), im.CGImage);
+            CGContextRelease(ctx);
+            int opaque = 0;
+            for (int i = 0; i < 8 * 8; i++) if (px[i * 4 + 3] > 16) opaque++;
+            empty = opaque == 0;
+        }
+    }
+    objc_setAssociatedObject(im, &kReuseBarImgEmptyKey, @(empty), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return empty;
+}
 // 子页里的小胶囊（图片页的 证件/银行卡/二维码…）-> 玻璃小胶囊（仍可点）
 static char kReuseChipKey;
 static UIView *ReuseSearchGlassCapsule(void);   // r17：胶囊玻璃在后面定义
@@ -8729,6 +8756,14 @@ static void ReuseSearchPopTransitionWatch(UINavigationController *nav, NSString 
 
 // r24：聊天行 / 表格 / 输入栏后面的底色清成透明（只在套进卡片的聊天页；输入框和按钮本身不动）
 static BOOL ReuseColorVisible(UIColor *c) { return c && CGColorGetAlpha(c.CGColor) > 0.01; }
+// r25：白色（不管透明度）：半透明白也算（子页上「更白」的来源）
+static BOOL ReuseIsWhiteishAny(UIColor *c) {
+    if (!c) return NO;
+    CGFloat r = 0, g = 0, b = 0, a = 0, w = 0;
+    if ([c getRed:&r green:&g blue:&b alpha:&a]) return a > 0.01 && r > 0.9 && g > 0.9 && b > 0.9;
+    if ([c getWhite:&w alpha:&a]) return a > 0.01 && w > 0.9;
+    return NO;
+}
 static NSString *ReuseColorKey(UIColor *c) {
     if (!ReuseColorVisible(c)) return nil;
     CGFloat r = 0, g = 0, b = 0, a = 0;
@@ -8759,6 +8794,7 @@ static NSUInteger ReuseChatRowGlassRemove(UITableViewCell *cl) {
 }
 // 输入栏里 / 后面的底：整宽的背景图、空的模糊层藏掉，整宽的普通容器底色清掉；输入框、按钮、文字不碰
 static BOOL ReuseChatBarKeep(UIView *x) {
+    if (x.tag == 9473 || x.tag == 9474) return YES;   // r25：我们的输入栏玻璃
     if ([x isKindOfClass:[UIControl class]] || [x isKindOfClass:[UITextView class]] || [x isKindOfClass:[UILabel class]]) return YES;
     NSString *cn = NSStringFromClass([x class]);
     return [cn containsString:@"TextView"] || [cn containsString:@"TextField"] || [cn containsString:@"Button"];
@@ -8831,6 +8867,11 @@ static NSUInteger ReuseChatBarBgClear(UIView *x, CGFloat refW) {
 // r23：套进卡片的聊天页顶部那条模糊（MagicEmojiLayoutObserverView 的直接子视图）；右滑时上一页的玻璃底 + 只有内容的截图
 @property (nonatomic, weak) UIView *chatEmo;                // 找到的 MagicEmojiLayoutObserverView
 @property (nonatomic, assign) BOOL chatBandLast;            // 上次是否找到那条模糊（变了才记日志）
+@property (nonatomic, copy) NSString *chatBandCls, *chatBandLogKey;   // r25：藏掉的那条的类名；上次记日志时的 band/parent
+@property (nonatomic, assign) NSUInteger chatBandLogN, chatResLogN, chatResLastN;   // r25
+@property (nonatomic, copy) NSString *subBgLogKey;          // r25：子页底和主面板一致（变了才记）
+@property (nonatomic, assign) NSUInteger subBgLogN, subBgExtra;
+@property (nonatomic, assign) BOOL rightEmptyLogged, noteDataLogged;   // r25
 @property (nonatomic, weak) ReuseSearchCardHost *prevHost;  // 上一页是卡片页：右滑时把它真正的视图（真玻璃、真内容）临时放到下面
 @property (nonatomic, assign) BOOL prevLive;                 // 这次右滑用的是上一页的真视图
 @property (nonatomic, assign) CGRect prevLiveFrame;
@@ -8848,6 +8889,8 @@ static NSUInteger ReuseChatBarBgClear(UIView *x, CGFloat refW) {
 - (void)chatCellClear:(UITableViewCell *)cl;
 - (void)chatTopClear;
 - (NSUInteger)chatBandHide:(BOOL *)found parent:(NSString **)parentCls;
+- (NSUInteger)chatTopResidue:(NSString **)clsOut;   // r25
+- (void)subBgMatch;   // r25
 - (NSArray *)movingViews;
 - (void)showPrev;
 - (void)hidePrev;
@@ -8958,18 +9001,22 @@ static void ReuseSearchCardHostCapturePrev(ReuseSearchCardHost *host, UIWindow *
     } @catch (__unused NSException *e) {}
 }
 // r23：MagicEmojiLayoutObserverView 每次 layoutSubviews 后（只在当前卡片是套进来的聊天页、且这个视图在卡片里时）再藏一遍顶部那条模糊
-static BOOL gReuseEmoLayoutHooked = NO;
+static NSMutableSet *gReuseEmoLayoutHooked = nil;   // r25：按类记（object_getClass 拿到的真实类），不再是一个全局 BOOL
+static BOOL ReuseIsEmoView(UIView *v) { return v && [NSStringFromClass(object_getClass(v)) containsString:@"MagicEmojiLayoutObserverView"]; }
 static void ReuseEmoLayoutAfter(UIView *v) {
     UIViewController *cur = gReuseSearchNavSub;
     if (![cur isKindOfClass:[ReuseSearchCardHost class]]) return;
     ReuseSearchCardHost *h = (ReuseSearchCardHost *)cur;
     if (h.swiping || !v.window || !h.content || ![h isEmbedChat]) return;   // r24：点搜索结果进来的聊天页不是 plain，也要藏
     if (![v isDescendantOfView:h.content]) return;
-    @try { [h chatBandHide:NULL parent:NULL]; } @catch (__unused NSException *e) {}
+    @try { [h chatBandHide:NULL parent:NULL]; [h chatTopResidue:NULL]; } @catch (__unused NSException *e) {}   // r25：剩下的灰底也一起
 }
 static void ReuseEmoLayoutInstall(Class cls) {
-    if (gReuseEmoLayoutHooked || !cls) return;
-    gReuseEmoLayoutHooked = YES;
+    if (!cls) return;
+    NSString *ck = NSStringFromClass(cls);
+    if (!gReuseEmoLayoutHooked) gReuseEmoLayoutHooked = [NSMutableSet set];
+    if ([gReuseEmoLayoutHooked containsObject:ck]) return;
+    [gReuseEmoLayoutHooked addObject:ck];
     SEL sel = @selector(layoutSubviews);
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) return;
@@ -9136,9 +9183,50 @@ static UIView *ReuseSearchGlassCapsule(void) {
 static BOOL gReuseSearchUserClosed = NO;   // r16：是我们的 ✕ / ‹ / 下拉关的（不是「定位到聊天位置」）
 static NSString *gReuseSearchLastCategory = nil;   // r16：最近打开的第一层功能子页标题（回到查找时重新打开）
 // r22：clean = 右滑 / 滑出返回：上一页已经满不透明度露出来了，盖一张当前截图、无动画 pop、两帧后直接拿掉（不交叉淡入）
-static void ReuseSearchFadeEndQuick(UIView *ov) {
+// r25：设备上收尾闪一下（r24 日志 `search pop backing live=0 effect=UIGlassEffect snap=1 glass=4`、`live=0 effect=none snap=1 full=1`）：
+// 0.05 秒后就拿掉垫的那组，真上一页这时还没画出来（一帧空档 / 合成不对）。改为：pop 之后马上把上一页真视图（导航顶上那页；回主面板时还有
+// 面板根视图、它的容器、大玻璃）取消隐藏、layoutIfNeeded；下一轮（pop 的 CATransaction 已经提交）确认它在窗口里、看得见、有尺寸
+// （不行就每帧再看，最多 8 帧），再在一个 CATransaction 里 0.12 秒淡出拿掉垫的那组。诊断 `search pop end swap gap= bgMatch= wait=`。
+static UIView *ReuseSearchPopPrevView(UINavigationController *nav) {
+    UIViewController *top = nav.topViewController;
+    return top.isViewLoaded ? top.view : nil;
+}
+static void ReuseSearchPopEndPrepare(UINavigationController *nav) {
+    if (!nav) return;
+    NSMutableArray *views = [NSMutableArray array];
+    UIViewController *top = nav.topViewController;
+    if (top.isViewLoaded) [views addObject:top.view];
+    if (![top isKindOfClass:[ReuseSearchCardHost class]]) {
+        UIViewController *sv = gReuseSearchSheetVC;
+        if (sv.isViewLoaded) { [views addObject:sv.view]; if (sv.view.superview) [views addObject:sv.view.superview]; }
+        if (gReuseSearchSheetBg) [views addObject:gReuseSearchSheetBg];
+    }
+    [nav.view setNeedsLayout];
+    [nav.view layoutIfNeeded];
+    for (UIView *v in views) { if (v.hidden) v.hidden = NO; [v layoutIfNeeded]; }
+}
+static void ReuseSearchPopEndSwapTry(UIView *ov, UINavigationController *nav, NSString *bgMatch, int tries) {
+    UIView *pv = ReuseSearchPopPrevView(nav);
+    BOOL ready = pv && pv.window && !pv.hidden && pv.alpha > 0.01 && pv.bounds.size.width > 1 && pv.bounds.size.height > 1;
+    if (!ready && tries < 8 && nav && (!ov || ov.superview)) {
+        __weak UINavigationController *wnav = nav;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC / 60)), dispatch_get_main_queue(), ^{
+            ReuseSearchPopEndSwapTry(ov, wnav, bgMatch, tries + 1);
+        });
+        return;
+    }
+    static int nlog = 0;
+    if (nlog < 30) { nlog++; ReuseDiagLog([NSString stringWithFormat:@"search pop end swap gap=%d bgMatch=%@ wait=%d cover=%d prev=%@", ready ? 0 : 1, bgMatch ?: @"?", tries, ov != nil, pv ? NSStringFromClass([nav.topViewController class]) : @"none"]); }
     if (!ov) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ov removeFromSuperview]; });
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{ [ov removeFromSuperview]; }];
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{ ov.alpha = 0; } completion:nil];
+    [CATransaction commit];
+}
+static void ReuseSearchPopEndSwap(UIView *ov, UINavigationController *nav, NSString *bgMatch) {
+    ReuseSearchPopEndPrepare(nav);
+    __weak UINavigationController *wnav = nav;
+    dispatch_async(dispatch_get_main_queue(), ^{ ReuseSearchPopEndSwapTry(ov, wnav, bgMatch, 0); });
 }
 static void ReuseSearchCardHostPopEx(ReuseSearchCardHost *h, BOOL all, BOOL clean, void (^then)(void));
 static void ReuseSearchCardHostPop(ReuseSearchCardHost *h, BOOL all, void (^then)(void)) { ReuseSearchCardHostPopEx(h, all, NO, then); }
@@ -9151,6 +9239,15 @@ static void ReuseSearchCardHostPopEx(ReuseSearchCardHost *h, BOOL all, BOOL clea
     if (!nav) { if (then) then(); return; }
     // r23：右滑 / 滑出返回（clean）：下面已经是上一页的真视图（或同样的真玻璃重建）时不盖截图（截图的模糊比实时的弱，会跳一下）
     BOOL skipCover = NO;
+    // r25：垫的和真上一页的玻璃是不是同一种（live = 用的就是真视图；main 面板比 effect 类；整窗截图 = snap）
+    NSString *bgMatch = @"na";
+    if (clean) {
+        if (h.prevLive) bgMatch = @"live";
+        else if (h.prevBack && h.prevBack.superview == h.view) {
+            NSString *cur = [gReuseSearchSheetBg isKindOfClass:[UIVisualEffectView class]] ? ReuseEffectDesc(((UIVisualEffectView *)gReuseSearchSheetBg).effect) : @"none";
+            bgMatch = [cur isEqualToString:h.prevEffectCls ?: @""] ? @"1" : [NSString stringWithFormat:@"0(%@/%@)", h.prevEffectCls ?: @"?", cur];
+        } else if (h.prevView.superview == h.view) bgMatch = @"snap";
+    }
     UIView *ov = clean ? [h popCover:&skipCover] : nil;
     if (!skipCover) ov = ReuseSearchFadeBegin(h.view.window);
     ReuseDiagLog([NSString stringWithFormat:@"search sub page back: card pop all=%d depth=%lu", all, (unsigned long)nav.viewControllers.count]);
@@ -9168,14 +9265,14 @@ static void ReuseSearchCardHostPopEx(ReuseSearchCardHost *h, BOOL all, BOOL clea
     if ([nav.topViewController isKindOfClass:[ReuseSearchCardHost class]]) {
         // 回到上一层卡片子页
         gReuseSearchNavSub = nav.topViewController;
-        if (clean) ReuseSearchFadeEndQuick(ov); else ReuseSearchFadeEnd(ov);
+        if (clean) ReuseSearchPopEndSwap(ov, nav, bgMatch); else ReuseSearchFadeEnd(ov);   // r25
         if (then) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), then);
         return;
     }
     gReuseSearchNavSub = nil;
     UIViewController *sv = gReuseSearchSheetVC;
     if (sv) { ReuseSearchSheetKeep(1000000); [[ReuseSearchSheetTicker shared] start]; }
-    if (clean) ReuseSearchFadeEndQuick(ov); else ReuseSearchFadeEnd(ov);
+    if (clean) ReuseSearchPopEndSwap(ov, nav, bgMatch); else ReuseSearchFadeEnd(ov);   // r25
     if (then) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), then);
 }
 // r19：笔记详情页 WeNoteFlutterViewController（0:UIView 1:UIView(98 高) 1:FlutterView）整页白：Flutter 自己画白底，CSS 管不到。
@@ -9352,14 +9449,35 @@ static CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
     NSNumber *oc = objc_getAssociatedObject(fv, &kReuseNoteFlutterCutKey);
     if (cut <= 0 && oc) cut = oc.doubleValue;
     if (cut > 0 && (!oc || fabs(oc.doubleValue - cut) > 0.5)) objc_setAssociatedObject(fv, &kReuseNoteFlutterCutKey, @(cut), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // r25：白卡片右边被切（不对称）：FlutterView / 根视图比卡片宽（按屏幕宽排），左右各缩 10 是按它自己的宽算的。
+    // 改为按卡片内容层（9456）里看得见的那段算：左右边 = 它和内容层的交集，各留 10 点（两边一样）。
+    UIView *cardC = nil;
+    for (UIView *u = fv.superview; u; u = u.superview) if (u.tag == 9456) { cardC = u; break; }
     CGRect mr;
     if (fv == root) {
-        mr = CGRectMake(10, cut, fv.bounds.size.width - 20, fv.bounds.size.height - cut - 10);
+        CGFloat L = 0, R = fv.bounds.size.width;
+        if (cardC) {
+            CGRect cr = [cardC convertRect:cardC.bounds toView:fv];
+            L = MAX(L, cr.origin.x); R = MIN(R, CGRectGetMaxX(cr));
+        }
+        mr = CGRectMake(L + 10, cut, R - L - 20, fv.bounds.size.height - cut - 10);
     } else {
         CGRect of = ReuseOrigFrame(fv);
         if (of.size.width > 40) {
-            CGRect wf = CGRectMake(of.origin.x + 10, of.origin.y, of.size.width - 20, of.size.height);
-            if (!ReuseRectNear(fv.frame, wf)) ReuseSetFrameKeep(fv, wf);
+            CGFloat L = of.origin.x, R = CGRectGetMaxX(of);
+            if (cardC) {
+                CGRect cr = [cardC convertRect:cardC.bounds toView:sup];
+                L = MAX(L, cr.origin.x); R = MIN(R, CGRectGetMaxX(cr));
+            }
+            CGRect wf = CGRectMake(L + 10, of.origin.y, R - L - 20, of.size.height);
+            if (wf.size.width > 40 && !ReuseRectNear(fv.frame, wf)) {
+                ReuseSetFrameKeep(fv, wf);
+                static int nsym = 0;
+                if (nsym < 4) {
+                    nsym++;
+                    ReuseDiagLog([NSString stringWithFormat:@"search note flutter frame sym of=%@ card=%@ fv=%@", NSStringFromCGRect(of), cardC ? NSStringFromCGRect([cardC convertRect:cardC.bounds toView:sup]) : @"none", NSStringFromCGRect(fv.frame)]);
+                }
+            }
         }
         CGFloat ct = MAX(0, cut - fv.frame.origin.y);
         mr = CGRectMake(0, ct, fv.bounds.size.width, fv.bounds.size.height - ct - 10);
@@ -9392,6 +9510,109 @@ static CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
         if ([sup.subviews indexOfObject:shv] > [sup.subviews indexOfObject:fv]) [sup insertSubview:shv belowSubview:fv];
     }
     return cut;
+}
+// ================= r25：笔记页（WeNoteFlutterViewController）数据摸底（只记日志，还不原生渲染） =================
+// 第 1 条：控制器各层类（到 UIViewController 为止）的实例变量 名:类型(当前值的类)；之后最多 5 条：名字含 note/fav/item/data/content/message
+// 的对象实例变量 / 属性：值的类，数组 / 字典 / 集合再进一层（个数 + 第一个元素的类 + 它的键）。每条最多 900 字，共最多 6 条。
+static BOOL ReuseNoteNameHit(NSString *n) {
+    NSString *l = n.lowercaseString;
+    for (NSString *k in @[@"note", @"fav", @"item", @"data", @"content", @"message"]) if ([l containsString:k]) return YES;
+    return NO;
+}
+static NSString *ReuseNoteKeysOf(id o) {
+    if (!o) return @"-";
+    NSMutableArray *ks = [NSMutableArray array];
+    if ([o isKindOfClass:[NSDictionary class]]) {
+        for (id k in [(NSDictionary *)o allKeys]) { [ks addObject:[[k description] substringToIndex:MIN((NSUInteger)40, [[k description] length])]]; if (ks.count >= 20) break; }
+        return [ks componentsJoinedByString:@","];
+    }
+    for (Class c = object_getClass(o); c && c != [NSObject class] && ks.count < 24; c = class_getSuperclass(c)) {
+        unsigned int n = 0;
+        Ivar *ivs = class_copyIvarList(c, &n);
+        for (unsigned int i = 0; i < n && ks.count < 24; i++) { const char *nm = ivar_getName(ivs[i]); if (nm) [ks addObject:@(nm)]; }
+        if (ivs) free(ivs);
+        if (!n) {
+            unsigned int pn = 0;
+            objc_property_t *ps = class_copyPropertyList(c, &pn);
+            for (unsigned int i = 0; i < pn && ks.count < 24; i++) { const char *nm = property_getName(ps[i]); if (nm) [ks addObject:[@"." stringByAppendingString:@(nm)]]; }
+            if (ps) free(ps);
+        }
+    }
+    return ks.count ? [ks componentsJoinedByString:@","] : @"-";
+}
+static NSString *ReuseNoteValDesc(id v, NSString **keysOut) {
+    if (keysOut) *keysOut = @"-";
+    if (!v) return @"nil";
+    NSString *cn = NSStringFromClass(object_getClass(v));
+    if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSOrderedSet class]]) {
+        NSArray *arr = [v isKindOfClass:[NSArray class]] ? (NSArray *)v : [(NSOrderedSet *)v array];
+        NSUInteger n = arr.count;
+        id first = n ? arr[0] : nil;
+        if (keysOut) *keysOut = ReuseNoteKeysOf(first);
+        return [NSString stringWithFormat:@"%@ n=%lu el=%@", cn, (unsigned long)n, first ? NSStringFromClass(object_getClass(first)) : @"-"];
+    }
+    if ([v isKindOfClass:[NSSet class]]) {
+        id first = [(NSSet *)v anyObject];
+        if (keysOut) *keysOut = ReuseNoteKeysOf(first);
+        return [NSString stringWithFormat:@"%@ n=%lu el=%@", cn, (unsigned long)[(NSSet *)v count], first ? NSStringFromClass(object_getClass(first)) : @"-"];
+    }
+    if ([v isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *d = v;
+        id first = d.count ? d[d.allKeys.firstObject] : nil;
+        if (keysOut) *keysOut = [NSString stringWithFormat:@"%@ | el=%@ %@", ReuseNoteKeysOf(d), first ? NSStringFromClass(object_getClass(first)) : @"-", ReuseNoteKeysOf(first)];
+        return [NSString stringWithFormat:@"%@ n=%lu", cn, (unsigned long)d.count];
+    }
+    if ([v isKindOfClass:[NSString class]]) return [NSString stringWithFormat:@"%@ len=%lu", cn, (unsigned long)[(NSString *)v length]];
+    if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[UIView class]] || [v isKindOfClass:[UIViewController class]]) return cn;
+    if (keysOut) *keysOut = ReuseNoteKeysOf(v);
+    return cn;
+}
+static NSString *ReuseNoteCap(NSString *s0) { return s0.length > 890 ? [s0 substringToIndex:890] : s0; }
+static void ReuseNoteDataDiag(UIViewController *vc) {
+    if (!vc) return;
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"search note data cls=%@ ivars=", NSStringFromClass([vc class])];
+    NSMutableArray *hits = [NSMutableArray array];   // @[名字, 值]
+    NSMutableSet *seen = [NSMutableSet set];
+    for (Class c = object_getClass(vc); c && c != [UIViewController class]; c = class_getSuperclass(c)) {
+        unsigned int n = 0;
+        Ivar *ivs = class_copyIvarList(c, &n);
+        for (unsigned int i = 0; i < n; i++) {
+            const char *nm = ivar_getName(ivs[i]), *ty = ivar_getTypeEncoding(ivs[i]);
+            NSString *name = nm ? @(nm) : @"?";
+            NSString *type = ty ? @(ty) : @"?";
+            id val = nil;
+            BOOL obj = ty && ty[0] == '@';
+            if (obj) { @try { val = object_getIvar(vc, ivs[i]); } @catch (__unused NSException *e) { val = nil; } }
+            if (ms.length < 890) [ms appendFormat:@"%@:%@%@,", name, type, obj ? [NSString stringWithFormat:@"(%@)", val ? NSStringFromClass(object_getClass(val)) : @"nil"] : @""];
+            NSString *bare = [name hasPrefix:@"_"] ? [name substringFromIndex:1] : name;
+            [seen addObject:bare];
+            if (obj && val && ReuseNoteNameHit(name)) [hits addObject:@[[NSString stringWithFormat:@"%@.%@", NSStringFromClass(c), name], val]];
+        }
+        if (ivs) free(ivs);
+        unsigned int pn = 0;
+        objc_property_t *ps = class_copyPropertyList(c, &pn);
+        for (unsigned int i = 0; i < pn; i++) {
+            const char *pnm = property_getName(ps[i]), *attr = property_getAttributes(ps[i]);
+            if (!pnm || !attr || strncmp(attr, "T@", 2) != 0) continue;
+            NSString *name = @(pnm);
+            if ([seen containsObject:name] || !ReuseNoteNameHit(name)) continue;
+            [seen addObject:name];
+            id val = nil;
+            @try { val = [vc valueForKey:name]; } @catch (__unused NSException *e) { val = nil; }
+            if (val) [hits addObject:@[[NSString stringWithFormat:@"%@.%@(prop)", NSStringFromClass(c), name], val]];
+        }
+        if (ps) free(ps);
+    }
+    ReuseDiagLog(ReuseNoteCap(ms));
+    NSUInteger lines = 0;
+    for (NSArray *h in hits) {
+        if (lines >= 5) break;
+        NSString *keys = nil;
+        NSString *desc = ReuseNoteValDesc(h[1], &keys);
+        ReuseDiagLog(ReuseNoteCap([NSString stringWithFormat:@"search note data item cls=%@ name=%@ keys=%@", desc, h[0], keys ?: @"-"]));
+        lines++;
+    }
+    if (!hits.count) ReuseDiagLog(@"search note data item cls=none name=- keys=-");
 }
 // r19：笔记列表页 MsgBrowserTabController：和其他卡片页一样做原生近白清底（白色单元格 / 整宽白块）
 static BOOL ReuseSearchIsNoteList(UIViewController *inr) {
@@ -10366,6 +10587,8 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
 - (void)refresh {
     UIViewController *inr = self.inner;
     if (!inr) return;
+    // r25：套进来的聊天页顶部那条还没藏掉时，先单独做一次（不受后面别的步骤抛异常影响）
+    if (!self.chatBandLast && !self.swiping) { @try { if ([self isEmbedChat]) [self chatTopClear]; } @catch (__unused NSException *e) {} }
     @try {
         UINavigationController *nav = self.navigationController;
         if (nav.topViewController == self && !nav.navigationBarHidden) [nav setNavigationBarHidden:YES animated:NO];
@@ -10378,16 +10601,27 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
         UIButton *fr = (self.fakeNav && !ri) ? self.fakeRight : nil;
         NSString *rt = ri ? ReuseSearchItemTitle(ri) : [fr titleForState:UIControlStateNormal];
         BOOL hasR = (ri != nil && !ri.customView.hidden) || fr != nil;
+        // r25：笔记页中间那个玻璃圆是空的：微信给的图是透明的 / 标题只有空白 → 当作没有图、没有字，用 ⋯；它连动作都没有就不显示
+        UIImage *im = hasR ? ReuseSearchItemImage(ri, fr) : nil;
+        if (im && ReuseBarImageEmpty(im)) im = nil;
+        NSString *rtt = [rt stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (hasR && !im && !rtt.length) {
+            BOOL act = ReuseSearchItemHasAction(ri, fr);
+            if (!act) hasR = NO;
+            if (!self.rightEmptyLogged) {
+                self.rightEmptyLogged = YES;
+                ReuseDiagLog([NSString stringWithFormat:@"search sub page right btn empty -> %@ action=%d cls=%@", act ? @"ellipsis" : @"hidden", act, NSStringFromClass([inr class])]);
+            }
+        }
         if (hasR) {
             // r17：有图就用图（玻璃圆），只有文字才是胶囊，都没有用 ⋯
-            UIImage *im = ReuseSearchItemImage(ri, fr);
             if (im) {
                 if (im != self.rightImgSrc) {
                     self.rightImgSrc = im;
                     [self.rightBtn setTitle:nil forState:UIControlStateNormal];
                     [self.rightBtn setImage:[im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
                 }
-            } else if (rt.length) {
+            } else if (rtt.length) {
                 if (![[self.rightBtn titleForState:UIControlStateNormal] isEqualToString:rt]) { [self.rightBtn setTitle:rt forState:UIControlStateNormal]; [self.rightBtn setImage:nil forState:UIControlStateNormal]; self.rightImgSrc = nil; }
             } else if (![self.rightBtn imageForState:UIControlStateNormal] || self.rightImgSrc) {
                 self.rightImgSrc = nil;
@@ -10421,6 +10655,18 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
             else ReuseSearchClearWebIn(inr.view);             // r18：别的卡片页里有 WKWebView 也清
             CGFloat nc = ReuseSearchNoteFlutterClear(inr);    // r19：笔记详情（Flutter）透明；r22：白底采样 + 模式 B 卡片（返回上收量）
             if (fabs(nc - self.noteCut) > 0.5) { self.noteCut = nc; [self fitInner]; }
+            [self subBgMatch];   // r25：卡片玻璃和主面板一致、多出来的白底 / 底部空模糊去掉
+            if (!self.noteDataLogged) {   // r25：笔记页数据摸底（只记日志）：出现 1.2 秒后记一次
+                UIViewController *ntop = [inr isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)inr topViewController] : inr;
+                if ([NSStringFromClass([ntop class]) containsString:@"WeNoteFlutter"]) {
+                    self.noteDataLogged = YES;
+                    __weak UIViewController *wn = ntop;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        UIViewController *n2 = wn;
+                        if (n2) { @try { ReuseNoteDataDiag(n2); } @catch (__unused NSException *e) {} }
+                    });
+                }
+            }
         }
         if (!self.logged && inr.view.window) {
             self.logged = YES;
@@ -10516,6 +10762,10 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
 // 改为先直接找 MagicEmojiLayoutObserverView（iv 自己就是，或往下按层找），只看它的直接子视图：
 // UIVisualEffectView、frame.origin.y ≤ 1、宽 ≥ 父视图 90%、高 60–130 → hidden + alpha 0（只在值不对时写）。
 - (NSUInteger)chatBandHide:(BOOL *)found parent:(NSString **)parentCls {
+    // r25：r24 设备日志 band=none parent=none（树里 1:_TtC6WeChat…28MagicEmojiLayoutObserverView(424x824) > 2:UIVisualEffectView(424x90)）。
+    // 类名是 Swift 改编名：一律 containsString:@"MagicEmojiLayoutObserverView"；先看 iv 自己，再从卡片内容层 9456（含 iv）按层找（≤8 层、≤1500 个），
+    // 运行时 layoutSubviews 补丁装在 object_getClass(找到的视图) 上。条件放宽：直接子视图及再下一层里的 UIVisualEffectView，
+    // 在它坐标里顶 ≤ 4、宽 ≥ 80%、高 30–160 → hidden + alpha 0。band 记类名。
     if (found) *found = NO;
     if (parentCls) *parentCls = @"none";
     if (![self isEmbedChat]) return 0;
@@ -10523,36 +10773,94 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
     if (!inr.isViewLoaded) return 0;
     UIView *iv = inr.view;
     UIView *emo = self.chatEmo;
-    if (emo && emo != iv && ![emo isDescendantOfView:iv]) emo = nil;
+    UIView *scope = self.content ?: iv;
+    if (emo && emo != iv && ![emo isDescendantOfView:scope]) emo = nil;
     if (!emo) {
-        if ([NSStringFromClass([iv class]) containsString:@"MagicEmojiLayoutObserverView"]) emo = iv;
+        if (ReuseIsEmoView(iv)) emo = iv;
         else {
-            NSMutableArray *q = [NSMutableArray arrayWithObject:@[iv, @0]];
+            NSMutableArray *q = [NSMutableArray arrayWithObject:@[scope, @0]];
             NSUInteger qi = 0;
-            while (qi < q.count && qi < 600 && !emo) {
+            while (qi < q.count && qi < 1500 && !emo) {
                 NSArray *e = q[qi++];
                 UIView *x = e[0]; int d = [e[1] intValue];
-                if (x != iv && [NSStringFromClass([x class]) containsString:@"MagicEmojiLayoutObserverView"]) { emo = x; break; }
-                if (d >= 6 || [x isKindOfClass:[UITableView class]] || [x isKindOfClass:[UICollectionView class]]) continue;
+                if (x != scope && ReuseIsEmoView(x)) { emo = x; break; }
+                if (d >= 8 || [x isKindOfClass:[UITableView class]] || [x isKindOfClass:[UICollectionView class]]) continue;
                 for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
             }
         }
         self.chatEmo = emo;
-        if (emo) ReuseEmoLayoutInstall([emo class]);
+        if (emo) ReuseEmoLayoutInstall(object_getClass(emo));
     }
     if (!emo) return 0;
     if (parentCls) *parentCls = NSStringFromClass([emo class]);
     CGFloat PW = emo.bounds.size.width;
     NSUInteger n = 0;
+    NSString *bandCls = nil;
+    NSMutableArray *cands = [NSMutableArray array];
     for (UIView *x in emo.subviews) {
-        if (![x isKindOfClass:[UIVisualEffectView class]]) continue;
-        CGRect f = x.frame;
-        if (f.origin.y > 1 || f.size.width < PW * 0.9 || f.size.height < 60 || f.size.height > 130) continue;
+        [cands addObject:x];
+        if (![x isKindOfClass:[UIVisualEffectView class]] && !(x.tag >= 9431 && x.tag <= 9474)) for (UIView *y in x.subviews) [cands addObject:y];
+    }
+    for (UIView *x in cands) {
+        if (![x isKindOfClass:[UIVisualEffectView class]] || (x.tag >= 9431 && x.tag <= 9474)) continue;
+        CGRect f = [x.superview convertRect:x.frame toView:emo];
+        if (f.origin.y > 4 || f.size.width < PW * 0.8 || f.size.height < 30 || f.size.height > 160) continue;
         if (!x.hidden) x.hidden = YES;
         if (x.alpha > 0.001) x.alpha = 0;
+        if (!bandCls) bandCls = NSStringFromClass([x class]);
         n++;
     }
+    self.chatBandCls = bandCls;
     if (found) *found = n > 0;
+    return n;
+}
+// r25：顶栏（标题、玻璃按钮）后面剩下的灰底 / 模糊：MagicEmojiLayoutObserverView 自己、聊天根视图、卡片内容层的直接子视图（再下一层）里，
+// 顶 ≤ 4、宽 ≥ 80%、高 ≤ 160 的：空的 UIVisualEffectView 藏掉；没有子视图的有图 UIImageView 藏掉；普通视图（里面没有按钮 / 文字）底色清掉。
+// 5 个玻璃 UIButton、标题、我们自己的（9431–9474）不碰。全尺寸的 emo / 根视图自己只清底色。
+- (NSUInteger)chatTopResidue:(NSString **)clsOut {
+    if (clsOut) *clsOut = nil;
+    if (![self isEmbedChat]) return 0;
+    UIView *iv = self.inner.isViewLoaded ? self.inner.view : nil;
+    if (!iv || !self.content) return 0;
+    NSUInteger n = 0;
+    NSMutableString *cls = [NSMutableString string];
+    NSMutableArray *roots = [NSMutableArray array];
+    if (self.chatEmo) [roots addObject:self.chatEmo];
+    [roots addObject:iv];
+    for (UIView *r in roots) {
+        if (r.backgroundColor && CGColorGetAlpha(r.backgroundColor.CGColor) > 0.01) { r.backgroundColor = [UIColor clearColor]; n++; if (cls.length < 200) [cls appendFormat:@"%@bg,", NSStringFromClass([r class])]; }
+    }
+    CGFloat W = self.content.bounds.size.width;
+    NSMutableArray *cands = [NSMutableArray array];
+    for (UIView *r in roots) for (UIView *x in r.subviews) {
+        [cands addObject:x];
+        if (![x isKindOfClass:[UIVisualEffectView class]] && ![x isKindOfClass:[UIControl class]] && !(x.tag >= 9431 && x.tag <= 9474)) for (UIView *y in x.subviews) [cands addObject:y];
+    }
+    for (UIView *x in cands) {
+        if (x.hidden || (x.tag >= 9431 && x.tag <= 9474) || x == self.chatEmo) continue;
+        if ([x isKindOfClass:[UIControl class]] || [x isKindOfClass:[UILabel class]] || [x isKindOfClass:[UIScrollView class]]) continue;
+        CGRect r = [x.superview convertRect:x.frame toView:self.content];
+        if (r.origin.y > 4 || r.size.width < W * 0.8 || r.size.height > 160 || r.size.height < 1) continue;
+        BOOL hasCtl = NO;
+        NSMutableArray *st = [NSMutableArray arrayWithObject:x];
+        int gd = 0;
+        while (st.count && gd++ < 60 && !hasCtl) {
+            UIView *y = st.lastObject; [st removeLastObject];
+            if (y != x && ([y isKindOfClass:[UIControl class]] || [y isKindOfClass:[UILabel class]])) { hasCtl = YES; break; }
+            [st addObjectsFromArray:y.subviews];
+        }
+        BOOL did = NO;
+        if ([x isKindOfClass:[UIVisualEffectView class]]) {
+            if (!hasCtl) { x.hidden = YES; x.alpha = 0; did = YES; }
+        } else if ([x isKindOfClass:[UIImageView class]]) {
+            if (((UIImageView *)x).image && !x.subviews.count) { x.hidden = YES; did = YES; }
+        } else if (!hasCtl) {
+            if (x.backgroundColor && CGColorGetAlpha(x.backgroundColor.CGColor) > 0.01) { x.backgroundColor = [UIColor clearColor]; did = YES; }
+            if (x.layer.backgroundColor && CGColorGetAlpha(x.layer.backgroundColor) > 0.01) { x.layer.backgroundColor = NULL; did = YES; }
+        }
+        if (did) { n++; if (cls.length < 200) [cls appendFormat:@"%@(%.0fx%.0f),", NSStringFromClass([x class]), r.size.width, r.size.height]; }
+    }
+    if (clsOut) *clsOut = cls.length ? [cls copy] : nil;
     return n;
 }
 - (void)chatTopClear {
@@ -10624,13 +10932,109 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
         }
     } @catch (__unused NSException *e) {}
     @try { [self chatBgClear:best]; } @catch (__unused NSException *e) {}   // r24：行底色、表格底、输入栏后面的灰底
-    if ((n != self.chatTopLastN || fabs(inset - self.chatTopLastInset) > 0.5 || band != self.chatBandLast) && self.chatTopLogN < 8) {
-        self.chatTopLogN++;
-        ReuseDiagLog([NSString stringWithFormat:@"search chat top cleared n=%lu inset=%.0f table=%@ band=%@ parent=%@", (unsigned long)n, inset, best ? NSStringFromCGRect(best.frame) : @"none", band ? @"found" : @"none", bandParent ?: @"none"]);
+    // r25：顶栏后面剩下的灰底 / 模糊
+    NSUInteger rn = 0;
+    NSString *rcls = nil;
+    @try { rn = [self chatTopResidue:&rcls]; } @catch (__unused NSException *e) {}
+    if (rn > 0 && rn != self.chatResLastN && self.chatResLogN < 6) {
+        self.chatResLogN++;
+        ReuseDiagLog([NSString stringWithFormat:@"search chat top residue cleared n=%lu cls=%@", (unsigned long)rn, rcls ?: @"?"]);
     }
+    self.chatResLastN = rn;
+    // r25：band 记类名（不是 found/none）；band / parent 变了单独记（不受 n / inset 来回变的 8 条上限影响）
+    NSString *bandDesc = (band && self.chatBandCls) ? self.chatBandCls : @"none";
+    NSString *bk = [NSString stringWithFormat:@"%@|%@", bandDesc, bandParent ?: @"none"];
+    BOOL bandChanged = ![bk isEqualToString:self.chatBandLogKey ?: @""];
+    if (((n != self.chatTopLastN || fabs(inset - self.chatTopLastInset) > 0.5) && self.chatTopLogN < 8) || (bandChanged && self.chatBandLogN < 8)) {
+        if (bandChanged) self.chatBandLogN++; else self.chatTopLogN++;
+        ReuseDiagLog([NSString stringWithFormat:@"search chat top cleared n=%lu band=%@ parent=%@ inset=%.0f table=%@", (unsigned long)n, bandDesc, bandParent ?: @"none", inset, best ? NSStringFromCGRect(best.frame) : @"none"]);
+    }
+    self.chatBandLogKey = bk;
     self.chatTopLastN = n;
     self.chatTopLastInset = inset;
     self.chatBandLast = band;
+}
+// r25：子页（MsgBrowserTabController 文件/链接/笔记/音乐 等）比主面板白：
+// 1) 卡片玻璃 self.bg 用和主面板大玻璃 gReuseSearchSheetBg 同一个 effect 对象，底色 / contentView 底色 / alpha 也一样；
+// 2) 卡片自带的不透明底 9469 上有图时它自己的白底色去掉；内容层、子页里整宽（≥90%）且高 ≥30% 的容器上的白 / 半透明白底去掉（单元格、表格里面不碰）；
+// 3) 微信在子页底部加的 UIView(424x84) > UIVisualEffectView(424x84)：只在它是空的（里面没有控件、按钮、文字、有图的图片）时藏掉，外面那层只清底色。
+- (void)subBgMatch {
+    if (self.plain || [self isEmbedChat] || !self.content) return;
+    UIViewController *inr = self.inner;
+    if (!inr.isViewLoaded) return;
+    NSUInteger extra = 0, bottom = 0;
+    NSString *effDesc = @"none", *tint = @"none";
+    UIVisualEffectView *mb = [gReuseSearchSheetBg isKindOfClass:[UIVisualEffectView class]] ? (UIVisualEffectView *)gReuseSearchSheetBg : nil;
+    UIVisualEffectView *cb = [self.bg isKindOfClass:[UIVisualEffectView class]] ? (UIVisualEffectView *)self.bg : nil;
+    if (cb) {
+        if (mb && mb.effect && cb.effect != mb.effect) { cb.effect = mb.effect; extra++; }
+        if (mb) {
+            UIColor *mc = mb.backgroundColor, *mcc = mb.contentView.backgroundColor;
+            if (![ReuseColorKey(cb.backgroundColor) ?: @"" isEqualToString:ReuseColorKey(mc) ?: @""]) { cb.backgroundColor = mc; extra++; }
+            if (![ReuseColorKey(cb.contentView.backgroundColor) ?: @"" isEqualToString:ReuseColorKey(mcc) ?: @""]) { cb.contentView.backgroundColor = mcc; extra++; }
+            if (fabs(cb.alpha - mb.alpha) > 0.001 && mb.alpha > 0.5) { cb.alpha = mb.alpha; extra++; }
+        }
+        effDesc = ReuseEffectDesc(cb.effect);
+        tint = ReuseColorKey(cb.contentView.backgroundColor) ?: (ReuseColorKey(cb.backgroundColor) ?: @"none");
+        if (mb && cb.effect == mb.effect) effDesc = [effDesc stringByAppendingString:@"(=main)"];
+    }
+    UIView *back = self.cardBack;
+    if (back && ReuseColorVisible(back.backgroundColor)) {
+        BOOL hasImg = NO;
+        for (UIView *x in back.subviews) if ([x isKindOfClass:[UIImageView class]] && ((UIImageView *)x).image) hasImg = YES;
+        if (hasImg) { back.backgroundColor = [UIColor clearColor]; extra++; }
+    }
+    if (ReuseColorVisible(self.content.backgroundColor)) { self.content.backgroundColor = [UIColor clearColor]; extra++; }
+    UIView *iv = inr.view;
+    CGFloat W = self.content.bounds.size.width, H = self.content.bounds.size.height;
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[iv, @0]];
+    int gd = 0;
+    while (st.count && gd++ < 400) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x.tag >= 9431 && x.tag <= 9474) continue;
+        if ([x isKindOfClass:[UITableViewCell class]] || [x isKindOfClass:[UICollectionViewCell class]] || [x isKindOfClass:[UIControl class]] ||
+            [x isKindOfClass:[UILabel class]] || [x isKindOfClass:[UIImageView class]]) continue;
+        UIView *ps = x.superview ?: iv;
+        CGRect r = [ps convertRect:x.frame toView:self.content];
+        if ([x isKindOfClass:[UIVisualEffectView class]]) {
+            BOOL atBottom = CGRectGetMaxY(r) >= H - 4 && r.size.width >= W * 0.9 && r.size.height >= 30 && r.size.height <= 140;
+            if (atBottom && !x.hidden) {
+                BOOL empty = YES;
+                NSMutableArray *s2 = [NSMutableArray arrayWithArray:((UIVisualEffectView *)x).contentView.subviews];
+                int g2 = 0;
+                while (s2.count && g2++ < 80 && empty) {
+                    UIView *y = s2.lastObject; [s2 removeLastObject];
+                    if (y.hidden) continue;
+                    if ([y isKindOfClass:[UIControl class]] || [y isKindOfClass:[UILabel class]] || [y isKindOfClass:[UITextView class]] ||
+                        ([y isKindOfClass:[UIImageView class]] && ((UIImageView *)y).image) || [NSStringFromClass([y class]) containsString:@"Button"]) { empty = NO; break; }
+                    [s2 addObjectsFromArray:y.subviews];
+                }
+                if (empty) {
+                    x.hidden = YES; x.alpha = 0; bottom++;
+                    UIView *p = x.superview;
+                    if (p && p != iv && p.subviews.count == 1 && ReuseColorVisible(p.backgroundColor)) p.backgroundColor = [UIColor clearColor];
+                }
+            }
+            continue;
+        }
+        if ([x isKindOfClass:[UITableView class]] || [x isKindOfClass:[UICollectionView class]]) {
+            if (ReuseColorVisible(x.backgroundColor) && ReuseIsWhiteishAny(x.backgroundColor)) { x.backgroundColor = [UIColor clearColor]; extra++; }
+            continue;   // 里面的单元格不碰
+        }
+        if (r.size.width >= W * 0.9 && r.size.height >= H * 0.3) {
+            if (ReuseColorVisible(x.backgroundColor) && ReuseIsWhiteishAny(x.backgroundColor)) { x.backgroundColor = [UIColor clearColor]; extra++; }
+            if (x.layer.backgroundColor && CGColorGetAlpha(x.layer.backgroundColor) > 0.01 && ReuseIsWhiteishAny([UIColor colorWithCGColor:x.layer.backgroundColor])) { x.layer.backgroundColor = NULL; extra++; }
+        }
+        if (d < 5) for (UIView *c in x.subviews) [st addObject:@[c, @(d + 1)]];
+    }
+    self.subBgExtra += extra;
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%lu", effDesc, tint, (unsigned long)bottom];
+    if ((![key isEqualToString:self.subBgLogKey ?: @""] || extra > 0) && self.subBgLogN < 8) {
+        self.subBgLogN++;
+        ReuseDiagLog([NSString stringWithFormat:@"search sub page bg match effect=%@ tint=%@ extraRemoved=%lu bottomHidden=%lu cls=%@", effDesc, tint, (unsigned long)self.subBgExtra, (unsigned long)bottom, NSStringFromClass([inr class])]);
+    }
+    self.subBgLogKey = key;
 }
 // r24：套进卡片的聊天页：行玻璃拿掉，单元格 / contentView / 表格 / 表格 backgroundView / 表格到根视图的容器底色清掉，输入栏后面的灰底清掉。
 // 微信定位后那一条消息的短暂高亮保留：出现后 1.6 秒内，只有一行和别的行颜色不同（独一份）的不动；正在做动画的单元格不动；过了 1.6 秒还留着的灰底清掉。
@@ -10685,6 +11089,7 @@ static BOOL ReuseMemInstallHeightHook(UITableView *tbl) {
     NSUInteger bar = 0;
     if (tool) {
         CGFloat TW = tool.bounds.size.width;
+        @try { ReuseChatInputGlassApply(tool); } @catch (__unused NSException *e) {}   // r25：按钮圆玻璃 + 输入框胶囊玻璃
         if (ReuseColorVisible(tool.backgroundColor)) { tool.backgroundColor = [UIColor clearColor]; bar++; }
         if (tool.layer.backgroundColor && CGColorGetAlpha(tool.layer.backgroundColor) > 0.01) { tool.layer.backgroundColor = NULL; bar++; }
         for (UIView *c in tool.subviews) {
@@ -10890,6 +11295,152 @@ static ReuseSearchCardHost *ReuseSearchEmbedChatHostFor(UIView *v) {
     ReuseSearchCardHost *h = (ReuseSearchCardHost *)cur;
     if (!h.content || ![h isEmbedChat] || ![v isDescendantOfView:h.content]) return nil;
     return h;
+}
+// ================= r25：卡片里的聊天页输入栏：液态玻璃 =================
+// 只在套进卡片的聊天页（往上有内容层 9456、它的卡片页 isEmbedChat）：语音 / 表情 / + 三个按钮后面各垫一个圆形玻璃（tag 9473，
+// iOS 26 UIGlassEffect，更早用 UIBlurEffect），按钮本身、它的手势和动作（按住说话、表情 / + 面板、+ 长按）都不动；
+// 输入框（MMGrowTextView）后面垫胶囊玻璃（tag 9474，frame 跟着它，长成多行时圆角 = min(高/2, 20)），白底（_backgroundView、fakeTextBackgroundView、
+// 内阴影）alpha 0、里面 UITextView 底色透明。改过的原值记在输入栏上，不在卡片里了（正常聊天页）就全部换回、玻璃拿掉。
+static char kReuseInGlassKey, kReuseInGlassOnKey;
+static int gReuseInGlassLogN = 0;
+static BOOL ReuseToolInPanelChat(UIView *tool) {
+    for (UIView *x = tool.superview; x; x = x.superview) if (x.tag == 9456) return ReuseSearchContentIsEmbedChat(x);
+    return NO;
+}
+static UIVisualEffectView *ReuseInputGlassBehind(UIView *v, NSInteger tag, CGRect fr, CGFloat radius) {
+    UIView *sup = v.superview;
+    if (!sup) return nil;
+    UIVisualEffectView *gv = objc_getAssociatedObject(v, &kReuseInGlassKey);
+    if (!gv) {
+        UIVisualEffect *g = ReuseLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+        gv = [[UIVisualEffectView alloc] initWithEffect:g];
+        gv.tag = tag; gv.userInteractionEnabled = NO; gv.clipsToBounds = YES;
+        gv.layer.cornerCurve = kCACornerCurveContinuous;
+        gv.layer.borderWidth = 0.5;
+        gv.layer.borderColor = ReuseSearchTileBorder().CGColor;
+        objc_setAssociatedObject(v, &kReuseInGlassKey, gv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (gv.superview != sup) { [gv removeFromSuperview]; [sup insertSubview:gv belowSubview:v]; }
+    else if ([sup.subviews indexOfObject:gv] > [sup.subviews indexOfObject:v]) [sup insertSubview:gv belowSubview:v];
+    ReuseSetFrameIfNeeded(gv, fr);
+    if (fabs(gv.layer.cornerRadius - radius) > 0.1) gv.layer.cornerRadius = radius;
+    BOOL hid = v.hidden || v.alpha < 0.01;
+    if (gv.hidden != hid) gv.hidden = hid;
+    return gv;
+}
+static UIView *ReuseInputGrowView(UIView *tool) {
+    id g = nil;
+    @try {
+        if ([tool respondsToSelector:@selector(getGrowTextView)]) g = [(MMInputToolView *)tool getGrowTextView];
+        if (![g isKindOfClass:[UIView class]] && [tool respondsToSelector:@selector(textView)]) g = [(MMInputToolView *)tool textView];
+        if (![g isKindOfClass:[UIView class]]) g = [tool valueForKey:@"_textView"];
+    } @catch (__unused NSException *e) { g = nil; }
+    if (![g isKindOfClass:[UIView class]]) return nil;
+    UIView *v = g;
+    if ([v isKindOfClass:[UITextView class]]) {
+        UIView *u = v.superview;
+        for (int i = 0; i < 3 && u && u != tool; i++, u = u.superview) if ([NSStringFromClass([u class]) containsString:@"GrowTextView"]) { v = u; break; }
+    }
+    return [v isDescendantOfView:tool] ? v : nil;
+}
+// 改之前的值（alpha / 底色）记在输入栏上：view -> @{a, c}
+static NSMapTable *ReuseInGlassSaved(UIView *tool) {
+    NSMapTable *m = objc_getAssociatedObject(tool, &kReuseInGlassOnKey);
+    if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(tool, &kReuseInGlassOnKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    return m;
+}
+static void ReuseInGlassFade(UIView *x, NSMapTable *m) {
+    if (!x) return;
+    if (![m objectForKey:x]) [m setObject:@{@"a": @(x.alpha), @"c": x.backgroundColor ?: [NSNull null]} forKey:x];
+    if (x.alpha > 0.001) x.alpha = 0;
+}
+static void ReuseInGlassClearBg(UIView *x, NSMapTable *m) {
+    if (!x || !ReuseColorVisible(x.backgroundColor)) return;
+    if (![m objectForKey:x]) [m setObject:@{@"a": @(x.alpha), @"c": x.backgroundColor ?: [NSNull null]} forKey:x];
+    x.backgroundColor = [UIColor clearColor];
+}
+static void ReuseChatInputGlassOff(UIView *tool) {
+    NSMapTable *m = objc_getAssociatedObject(tool, &kReuseInGlassOnKey);
+    if (!m) return;
+    for (UIView *x in [[m keyEnumerator] allObjects]) {
+        NSDictionary *d = [m objectForKey:x];
+        x.alpha = [d[@"a"] doubleValue];
+        id c = d[@"c"];
+        x.backgroundColor = [c isKindOfClass:[UIColor class]] ? c : nil;
+    }
+    objc_setAssociatedObject(tool, &kReuseInGlassOnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[tool, @0]];
+    int gd = 0;
+    while (st.count && gd++ < 200) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        for (UIView *c in [x.subviews copy]) {
+            if (c.tag == 9473 || c.tag == 9474) { [c removeFromSuperview]; continue; }
+            objc_setAssociatedObject(c, &kReuseInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (d < 4) [st addObject:@[c, @(d + 1)]];
+        }
+    }
+    ReuseDiagLog(@"search chat input glass off (left panel chat)");
+}
+static void ReuseChatInputGlassApply(UIView *tool) {
+    if (!tool || !tool.window) return;
+    if (!ReuseToolInPanelChat(tool)) { if (objc_getAssociatedObject(tool, &kReuseInGlassOnKey)) ReuseChatInputGlassOff(tool); return; }
+    NSMapTable *m = ReuseInGlassSaved(tool);
+    UIView *grow = ReuseInputGrowView(tool);
+    // 按钮：输入栏下 1–2 层、24–56 点、接近正方形、看得见的 UIButton（我们的 9431–9474 不算）
+    NSUInteger nb = 0;
+    NSMutableArray *btns = [NSMutableArray array];
+    for (UIView *c in tool.subviews) {
+        [btns addObject:c];
+        if (![c isKindOfClass:[UIControl class]] && c != grow && c.tag != 9473 && c.tag != 9474) for (UIView *c2 in c.subviews) [btns addObject:c2];
+    }
+    for (UIView *b in btns) {
+        if (![b isKindOfClass:[UIButton class]] || (b.tag >= 9431 && b.tag <= 9474) || (grow && [b isDescendantOfView:grow])) continue;
+        CGSize z = b.bounds.size;
+        if (z.width < 24 || z.height < 24 || z.width > 56 || z.height > 56 || fabs(z.width - z.height) > 10) continue;
+        CGFloat side = MAX(36, MAX(z.width, z.height));
+        CGRect fr = CGRectMake(b.center.x - side / 2.0, b.center.y - side / 2.0, side, side);
+        if (!CGAffineTransformIsIdentity(b.transform)) fr = CGRectMake(CGRectGetMidX(b.frame) - side / 2.0, CGRectGetMidY(b.frame) - side / 2.0, side, side);
+        if (ReuseInputGlassBehind(b, 9473, fr, side / 2.0) && !b.hidden && b.alpha >= 0.01) nb++;
+    }
+    // 输入框：胶囊玻璃跟着 MMGrowTextView 的 frame（多行时变高）
+    BOOL field = NO;
+    if (grow && grow.superview) {
+        CGRect fr = grow.frame;
+        CGFloat r = MIN(fr.size.height / 2.0, 20);
+        if (fr.size.width > 40 && fr.size.height > 20) field = ReuseInputGlassBehind(grow, 9474, fr, r) != nil && !grow.hidden && grow.alpha >= 0.01;
+        ReuseInGlassClearBg(grow, m);
+        UIView *bgv = nil;
+        @try { bgv = [grow valueForKey:@"_backgroundView"]; } @catch (__unused NSException *e) { bgv = nil; }
+        if ([bgv isKindOfClass:[UIView class]]) ReuseInGlassFade(bgv, m);
+        NSMutableArray *st = [NSMutableArray arrayWithObject:@[grow, @0]];
+        int gd = 0;
+        while (st.count && gd++ < 80) {
+            NSArray *e = st.lastObject; [st removeLastObject];
+            UIView *x = e[0]; int d = [e[1] intValue];
+            if (x != grow) {
+                if ([x isKindOfClass:[UITextView class]]) ReuseInGlassClearBg(x, m);
+                else if ([NSStringFromClass([x class]) containsString:@"InnerShadow"]) ReuseInGlassFade(x, m);
+                else if ([x isKindOfClass:[UIImageView class]] && !x.subviews.count && x.bounds.size.width >= grow.bounds.size.width * 0.8 && x.bounds.size.height >= grow.bounds.size.height * 0.6) ReuseInGlassFade(x, m);   // 输入框的白底图
+            }
+            if (d < 2 && ![x isKindOfClass:[UITextView class]]) for (UIView *c in x.subviews) [st addObject:@[c, @(d + 1)]];
+        }
+    }
+    UIView *fake = nil;
+    @try { if ([tool respondsToSelector:@selector(fakeTextBackgroundView)]) fake = [(MMInputToolView *)tool fakeTextBackgroundView]; } @catch (__unused NSException *e) { fake = nil; }
+    if ([fake isKindOfClass:[UIView class]] && fake != grow) ReuseInGlassFade(fake, m);
+    for (UIView *c in tool.subviews) if ([NSStringFromClass([c class]) containsString:@"InnerShadow"]) ReuseInGlassFade(c, m);
+    NSString *key = [NSString stringWithFormat:@"%lu|%d", (unsigned long)nb, field];
+    static NSString *lastKey = nil;
+    if (![key isEqualToString:lastKey ?: @""] && gReuseInGlassLogN < 6) {
+        gReuseInGlassLogN++;
+        ReuseDiagLog([NSString stringWithFormat:@"search chat input glass btn=%lu field=%d grow=%@ h=%.0f", (unsigned long)nb, field, grow ? NSStringFromClass([grow class]) : @"none", grow.bounds.size.height]);
+    }
+    lastKey = key;
+}
+static void ReuseChatInputGlassHook(UIView *tool) {
+    if (!gReuseSearchNavSub && !objc_getAssociatedObject(tool, &kReuseInGlassOnKey)) return;   // 面板没开过：正常聊天页什么都不做
+    @try { ReuseChatInputGlassApply(tool); } @catch (__unused NSException *e) {}
 }
 // ================= r16：更深的子页、定位到聊天位置 =================
 static BOOL ReuseSearchLocateEmbed(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:@"WeChatReuseSearchLocateEmbed"]; }
