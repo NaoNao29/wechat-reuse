@@ -1,5 +1,8 @@
 name: Build WeChatReuse dylib
 
+# 目标：微信 iOS 8.0.79
+# 触发：推到 main/master，或在 Actions 页手动 Run workflow
+
 on:
   push:
     branches: [main, master]
@@ -14,9 +17,15 @@ jobs:
       - name: Install Theos deps
         run: brew install ldid dpkg
 
-      - name: Install Theos
+      # 0.0-8：Theos 钉在固定提交（以前每次都拉最新的 HEAD，上游一改就可能编不过）
+      - name: Install Theos (pinned)
+        env:
+          THEOS_COMMIT: bdd2cd1d2fb7b749d43e4bd97df2e36fa2343bdd
         run: |
-          sudo git clone --recursive https://github.com/theos/theos.git /opt/theos
+          sudo git clone https://github.com/theos/theos.git /opt/theos
+          sudo git -C /opt/theos checkout --detach "$THEOS_COMMIT"
+          sudo git -C /opt/theos submodule update --init --recursive
+          git -C /opt/theos log -1 --format='theos %H %cd'
           echo "THEOS=/opt/theos" >> $GITHUB_ENV
 
       - name: Build

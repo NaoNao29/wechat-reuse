@@ -1,0 +1,1108 @@
+// WeChatReuse · InputBar
+// 输入栏：「+」长按 / 左滑、输入框左右滑、输入栏自愈审计、平滑光标、输入框圆角 / 听写图标（MMInputToolView / MMGrowTextView / BaseMsgContentViewController / UITextView / UITextField）
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+
+#import "Reuse.h"
+
+// 本文件内部的前置声明（原来在 Tweak.xm 开头）
+static void ReuseSetupSmoothCursorFromToolView(id toolView);
+static void ReuseSmoothCursorSetupForInputView(UIView *view);
+
+// 平滑光标管理器（v35，SmoothCursor 风格）：
+// 系统光标是瞬间跳过去的，这里藏起系统光标，自己画一个细竖条当光标，
+// 光标位置变了就用 UIView 动画平滑滑过去，再让它像系统光标一样闪烁。
+// 挂在输入框（UITextView）上，输入框销毁时管理器跟着销毁，自动取消监听。
+// v44：泛化到所有打字窗口——inputView 可以是 UITextView 也可以是 UITextField，
+// 两个都是 UIView 且都遵守 UITextInput（有 selectedTextRange / caretRectForPosition:），
+// 所以光标逻辑不用改，只要类型放宽、通知两种都监听。
+@interface ReuseSmoothCursorManager : NSObject
+@property (nonatomic, weak) UIView<UITextInput> *inputView;
+@property (nonatomic, strong) UIView *caretView;
+@property (nonatomic, strong) UIColor *origTintColor;
+@property (nonatomic, strong) NSTimer *pollTimer;
+@property (nonatomic, strong) NSTimer *blinkResumeTimer;
+- (instancetype)initWithInputView:(UIView<UITextInput> *)input;
+- (void)start;
+- (void)stop;
+@end
+static char kReuseSmoothCursorManagerKey;
+
+// v52：输入框内阴影（MMInputTextViewInnerShadowView，在 drawRect 里按自己的
+// 圆角画内阴影）可能嵌在里面的 MMTextView 里，不递归扫子树找不到；
+// setter 也未必触发重画，找到后补 setNeedsDisplay 强制按新圆角重画。
+// 定义在 tools 区，MMGrowTextView 的 hook 在文件末尾才用到，不用前置声明。
+static void ReuseSyncInputInnerShadow(UIView *view, CGFloat r) {
+    if (!view) return;
+    Class shadowCls = %c(MMInputTextViewInnerShadowView);
+    if (shadowCls && [view isKindOfClass:shadowCls]) {
+        if ([view respondsToSelector:@selector(setInnerShadowCornerRadius:)]) {
+            [(MMInputTextViewInnerShadowView *)view setInnerShadowCornerRadius:(double)r];
+            [view setNeedsDisplay];
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) ReuseSyncInputInnerShadow(sub, r);
+}
+
+// v57：麦克风（听写图标）后面的白色遮罩盖住了输入框右边圆角——
+// 麦克风是 MMGrowTextView 里的听写图标（MMGrowDictationIconView，
+// _dictationIcon），它后面有一块白色“文字遮罩”（_textMaskView +
+// _maskImageView），本意是挡住图标下面的输入文字，实际上盖到了
+// 输入框右边圆角上，圆角被遮成直角。听写图标只在输入框为空时才显示
+// （有字就自动藏），所以遮罩那层本来就是多余的——没字可挡。
+// 清法：图标自身底色清掉；_textMaskView 底色清掉；_maskImageView 的图
+// 清掉（它不是麦克风图标本身，图标在父类 MMDictationIconView 里，
+// 清它不影响麦克风显示）。定义在 tools 区，跟上面那个 helper 一样，
+// MMGrowTextView 的 hook 在文件末尾才用到，不用前置声明。
+static void ReuseClearDictationIconBackground(UIView *icon) {
+    if (!icon) return;
+    @try {
+        icon.backgroundColor = [UIColor clearColor];
+        UIView *textMaskView = nil;
+        @try { textMaskView = [icon valueForKey:@"_textMaskView"]; } @catch (__unused NSException *e) {}
+        if (textMaskView) textMaskView.backgroundColor = [UIColor clearColor];
+        UIImageView *maskImageView = nil;
+        @try { maskImageView = [icon valueForKey:@"_maskImageView"]; } @catch (__unused NSException *e) {}
+        if (maskImageView) {
+            maskImageView.image = nil;
+            maskImageView.backgroundColor = [UIColor clearColor];
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+@implementation ReuseSmoothCursorManager
+
+- (instancetype)initWithInputView:(UIView<UITextInput> *)input {
+    self = [super init];
+    if (self) {
+        _inputView = input;
+        _origTintColor = input.tintColor ?: [UIColor systemBlueColor];
+        _caretView = [[UIView alloc] initWithFrame:CGRectZero];
+        _caretView.backgroundColor = _origTintColor;
+        _caretView.layer.cornerRadius = 1.0;
+        _caretView.userInteractionEnabled = NO;
+        [input addSubview:_caretView];
+    }
+    return self;
+}
+
+- (void)start {
+    UIView<UITextInput> *input = self.inputView;
+    if (!input) return;
+    // 藏起系统光标（tintColor 透明），只留自己画的这条。
+    input.tintColor = [UIColor clearColor];
+    self.caretView.hidden = !input.isFirstResponder;
+    [self moveCaretAnimated:NO];
+    [self startBlinking];
+    // v37：选区变化改走轮询——KVO 不触发，hook setSelectedTextRange: 也不触发
+    // （微信的输入框可能不走这个公开方法）。轮询直接读当前光标位置，
+    // 不依赖任何通知、KVO 或 hook，只要光标动了就一定能抓到。
+    // 只在正在编辑时轮询，省电；开始/结束编辑时启停。
+    [self startPolling];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextViewTextDidBeginEditingNotification object:input];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextViewTextDidEndEditingNotification object:input];
+    // v38：打字时光标不闪烁——文本一变（打字/粘贴/删除）就停掉闪烁、保持常亮，
+    // 停下 0.8 秒没再打字，才恢复闪烁。
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothTextDidChange:) name:UITextViewTextDidChangeNotification object:input];
+    // v44：UITextField 用另一套通知名（Begin/End/DidChange 各一套），都注册上，
+    // 只跟 object 是这个输入框的才会触发，跟它是 UITextView 还是 UITextField 无关。
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothBeginEditing:) name:UITextFieldTextDidBeginEditingNotification object:input];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothEndEditing:) name:UITextFieldTextDidEndEditingNotification object:input];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onSmoothTextDidChange:) name:UITextFieldTextDidChangeNotification object:input];
+}
+
+- (void)stop {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self stopPolling];
+    [self.blinkResumeTimer invalidate];
+    self.blinkResumeTimer = nil;
+    [self stopBlinking];
+    UIView<UITextInput> *input = self.inputView;
+    if (input) input.tintColor = self.origTintColor;
+    [self.caretView removeFromSuperview];
+}
+
+- (void)dealloc {
+    [self stop];
+}
+
+- (void)onSmoothBeginEditing:(NSNotification *)note {
+    self.caretView.hidden = NO;
+    [self moveCaretAnimated:NO];
+    [self startBlinking];
+    [self startPolling];
+}
+
+- (void)onSmoothEndEditing:(NSNotification *)note {
+    self.caretView.hidden = YES;
+    [self stopBlinking];
+    [self stopPolling];
+}
+
+// 打字时光标不闪烁：文本一变就停掉闪烁、保持常亮；
+// 每次按键都把恢复计时器重置，停下 0.8 秒没再打字，才恢复闪烁。
+- (void)onSmoothTextDidChange:(NSNotification *)note {
+    [self stopBlinking];
+    [self.blinkResumeTimer invalidate];
+    self.blinkResumeTimer = nil;
+    __weak typeof(self) weakSelf = self;
+    self.blinkResumeTimer = [NSTimer scheduledTimerWithTimeInterval:0.8 repeats:NO block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf && strongSelf.inputView.isFirstResponder) [strongSelf startBlinking];
+    }];
+}
+
+// 轮询：每 0.05 秒读一次当前光标位置，变了就平滑滑过去。
+// 只在正在编辑时跑，退出编辑就停，不耗电。
+// v47：60fps 轮询撤回——v45 把轮询提到 60fps 后，打字时动画被反复打断、
+// 一下一下顿；v44 的 0.05 秒才是舒服的那个版本，动画 0.15 秒 ease-out
+// 不变，轮询也改回 0.05 秒，整套回到 v44。
+- (void)startPolling {
+    [self stopPolling];
+    if (!self.inputView.isFirstResponder) return;
+    __weak typeof(self) weakSelf = self;
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:ReuseCursorPollInterval() repeats:YES block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf) [strongSelf checkCaretPosition];
+    }];
+}
+
+- (void)stopPolling {
+    [self.pollTimer invalidate];
+    self.pollTimer = nil;
+}
+
+- (void)checkCaretPosition {
+    UIView<UITextInput> *input = self.inputView;
+    if (!input || !input.isFirstResponder || !input.selectedTextRange) return;
+    CGRect r = CGRectZero;
+    @try { r = [input caretRectForPosition:input.selectedTextRange.start]; } @catch (__unused NSException *e) {}
+    if (CGRectIsEmpty(r) || r.size.height <= 0) return;
+    // 0.0-7 r2：caretRect 是 textInputView 坐标；UITextField（带放大镜的搜索框）里它不是输入框本身，要换算
+    @try { UIView *tiv = input.textInputView; if (tiv && tiv != input) r = [tiv convertRect:r toView:input]; } @catch (__unused NSException *e) {}
+    CGRect target = CGRectMake(r.origin.x, r.origin.y, ReuseCursorWidth(), r.size.height);
+    // 位置没变就不动，免得反复起动画。
+    if (CGRectEqualToRect(target, self.caretView.frame)) return;
+    [input bringSubviewToFront:self.caretView];
+    // v47：整套回到 v44——0.05 秒轮询 + 0.15 秒 ease-out，打字最舒服。
+    // v48：轮询间隔、滑动时长、光标宽度都进设置页了，用户自己拖滑杆调。
+    [UIView animateWithDuration:ReuseCursorAnimDuration() delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.caretView.frame = target;
+    } completion:nil];
+}
+
+// 把自定义光标移到当前光标位置；animated=YES 时平滑滑动过去。
+- (void)moveCaretAnimated:(BOOL)animated {
+    UIView<UITextInput> *input = self.inputView;
+    if (!input || !input.selectedTextRange) return;
+    CGRect r = CGRectZero;
+    @try { r = [input caretRectForPosition:input.selectedTextRange.start]; } @catch (__unused NSException *e) {}
+    if (CGRectIsEmpty(r) || r.size.height <= 0) return;
+    // 0.0-7 r2：caretRect 是 textInputView 坐标；UITextField（带放大镜的搜索框）里它不是输入框本身，要换算
+    @try { UIView *tiv = input.textInputView; if (tiv && tiv != input) r = [tiv convertRect:r toView:input]; } @catch (__unused NSException *e) {}
+    // 光标条：2pt 宽，高度跟行高走；位置就是系统光标的位置。
+    // 提到最前面，免得被输入框里的其他子视图盖住。
+    [input bringSubviewToFront:self.caretView];
+    // 光标条：宽度跟设置页的滑杆走，高度跟行高走；位置就是系统光标的位置。
+    CGRect target = CGRectMake(r.origin.x, r.origin.y, ReuseCursorWidth(), r.size.height);
+    if (animated) {
+        // v47：跟上面一样，回到 v44 的 0.22 秒 ease-out。
+        // v48：时长也跟设置页走。
+        [UIView animateWithDuration:ReuseCursorAnimDuration() delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self.caretView.frame = target;
+        } completion:nil];
+    } else {
+        self.caretView.frame = target;
+    }
+}
+
+// 闪烁：跟系统光标一样一明一暗（用 layer 动画，不跟位置动画打架）。
+- (void)startBlinking {
+    [self.caretView.layer removeAnimationForKey:@"reuseBlink"];
+    CABasicAnimation *blink = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    blink.fromValue = @(1.0);
+    blink.toValue = @(0.0);
+    blink.duration = ReuseCursorBlinkInterval();
+    blink.autoreverses = YES;
+    blink.repeatCount = HUGE_VALF;
+    [self.caretView.layer addAnimation:blink forKey:@"reuseBlink"];
+}
+
+- (void)stopBlinking {
+    [self.caretView.layer removeAnimationForKey:@"reuseBlink"];
+    self.caretView.alpha = 1.0;
+}
+
+@end
+
+// 推二级设置页（带去重：一次点按可能同时走 sel 和 didSelectRow 两条路）。
+BOOL gReuseRestoreKeyboard = NO;  // v43：长按+推设置页前键盘是不是开着，返回时要不要弹回来。
+
+// ---------- 聊天页右下角「+」：长按进设置、左滑清空输入框 ----------
+// 「+」是输入栏最右边的附件按钮（MMInputToolView.attachmentButton），
+// 正常点按是打开功能面板；长按 0.5 秒就直接推插件的二级设置页；
+// 左滑一下清空输入框里的内容（只清文本，不弹键盘）。
+// 头文件里的发现（8.0.80，MMInputToolView.h）：
+//   ① 输入栏有 didMoveToWindow（进窗口时才调，装手势最稳的点；
+//      layoutSubviews 可能在进窗口前就跑，那时响应链还没接好）；
+//   ② 输入栏有 baseMsgContentViewController（直接拿聊天 VC，不用走响应链）；
+//   ③ 「+」的点按处理就是输入栏自己的 onAttachmentModeChangeButtonClicked:；
+//   ④ BaseMsgContentViewController.h 里根本没有 onLongPress:——
+//      v19 拿它当手势动作是错的，方法不存在，手势装不上/调不到，才一直没反应。
+// v20 的做法（只用微信已有的方法，不往类上加新方法）：
+//   在 didMoveToWindow 里给「+」装 UILongPressGestureRecognizer，
+//   目标就是输入栏自己，动作复用它自己的 onAttachmentModeChangeButtonClicked:，
+//   hook 里认出参数是打了我方标记的长按手势就推设置页、
+//   参数是按钮本身（正常点按）就原样放行开面板。
+// v21：长按进设置加独立开关（WeChatReusePlusLongPressEnabled，默认开），
+//   关了长按就什么都不做；再装一个左滑手势（UISwipeGestureRecognizer，方向左），
+//   动作同样复用 onAttachmentModeChangeButtonClicked:，hook 里认出是我方标记的
+//   左滑手势就清输入框（开关 WeChatReusePlusSwipeClearEnabled，默认开）。
+// r27：弱引用盒子（输入栏上记「+」/ 输入框是哪个）
+@interface ReuseWeakBox : NSObject
+@property (nonatomic, weak) UIView *view;
+@property (nonatomic, copy) NSString *via;
+@end
+@implementation ReuseWeakBox
+@end
+static void ReusePlusRefSet(id owner, const void *key, UIView *v) {
+    if (!owner) return;
+    ReuseWeakBox *b = objc_getAssociatedObject(owner, key);
+    if (!b) { b = [ReuseWeakBox new]; objc_setAssociatedObject(owner, key, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (b.view != v) b.view = v;
+}
+UIView *ReusePlusRefGet(id owner, const void *key) {
+    ReuseWeakBox *b = owner ? objc_getAssociatedObject(owner, key) : nil;
+    return b.view;
+}
+// r27：诊断计数（按输入栏实例；总数另有上限，防日志被灌满）
+static int gReuseBarLogTotal = 0;
+static BOOL ReuseBarLogTake(id owner, const void *key, int cap) {
+    if (!owner || gReuseBarLogTotal >= 400) return NO;
+    int n = [objc_getAssociatedObject(owner, key) intValue];
+    if (n >= cap) return NO;
+    objc_setAssociatedObject(owner, key, @(n + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gReuseBarLogTotal++;
+    return YES;
+}
+NSString *ReuseShortCls(id o) {
+    NSString *n = o ? NSStringFromClass(object_getClass(o)) : @"nil";
+    n = [n stringByReplacingOccurrencesOfString:@"GestureRecognizer" withString:@"GR"];
+    return n.length > 40 ? [n substringToIndex:40] : n;
+}
+// 0.0-6 r5：输入框左右滑。右滑＝粘贴剪贴板，左滑＝清空输入框文字。
+// 手势挂在输入框（MMGrowTextView）上，和输入框自带的滚动/选字手势同时识别，互不抢。
+static char kReuseInputSwipeToolKey;
+static char kReuseInputSwipeInstalledKey;
+@interface ReuseInputSwipeHandler : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onSwipe:(UISwipeGestureRecognizer *)g;
+@end
+@implementation ReuseInputSwipeHandler
++ (instancetype)shared {
+    static ReuseInputSwipeHandler *h = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ h = [ReuseInputSwipeHandler new]; });
+    return h;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+// r27：诊断：我们的输入框滑动手势到底有没有收到触摸（每个进程前 10 次）
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    static int n = 0;
+    if (n < 10 && [g isKindOfClass:[UISwipeGestureRecognizer class]] && ((UISwipeGestureRecognizer *)g).direction == UISwipeGestureRecognizerDirectionLeft) {
+        n++;
+        ReuseDiagLog([NSString stringWithFormat:@"input swipe gr touch view=%@ on=%@ en=%d", ReuseShortCls(touch.view), ReuseShortCls(g.view), ReuseInputSwipeEnabled() ? 1 : 0]);
+    }
+    return YES;
+}
+- (void)onSwipe:(UISwipeGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded || !ReuseInputSwipeEnabled()) return;
+    @try {
+        id tool = objc_getAssociatedObject(g, &kReuseInputSwipeToolKey);
+        UIView *grow = g.view;
+        if (g.direction == UISwipeGestureRecognizerDirectionLeft) {
+            ReuseHapticTick();
+            if (tool) ReuseClearInputBoxFromToolView(tool);
+            ReuseDiagLog(@"input swipe left: clear");
+            return;
+        }
+        UIPasteboard *pb = [UIPasteboard generalPasteboard];
+        if (!pb.hasStrings && !pb.hasImages && !pb.hasURLs) { ReuseShowToast(@"剪贴板是空的"); return; }
+        UITextView *tv = nil;
+        @try { id inner = [grow valueForKey:@"_textView"]; if ([inner isKindOfClass:[UITextView class]]) tv = inner; } @catch (__unused NSException *e) {}
+        if (!tv) tv = ReuseFindTextViewInView(grow);
+        if (!tv) { ReuseDiagLog(@"input swipe right: no textView"); return; }
+        ReuseHapticTick();
+        if (!tv.isFirstResponder) [tv becomeFirstResponder];
+        // 走输入框自己的 paste:，图片也由微信自己处理（会弹它的发图确认）
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try { [tv paste:nil]; } @catch (__unused NSException *e) {}
+            ReuseDiagLog([NSString stringWithFormat:@"input swipe right: paste str=%d img=%d", pb.hasStrings, pb.hasImages]);
+        });
+    } @catch (__unused NSException *e) {}
+}
+@end
+// r27：自愈。不再只看输入框上的「装过」记号：每次都核对这个输入框上真的挂着我们的左 / 右两个滑动手势、
+// 而且它们记的输入栏就是现在这个；缺了 / 换了输入栏 / 被关掉就把我们的旧手势拿掉重装。返回 YES = 这次装了。
+static char kReuseInputSwipeGRKey;      // 手势上：我们的输入框滑动手势
+static char kReuseInputSwipeGrowKey;    // 输入栏上：装着滑动手势的输入框（弱引用盒子，审计用）
+static id ReuseInputSwipeGrowOf(id toolView) {
+    id grow = nil;
+    @try { if ([toolView respondsToSelector:@selector(textView)]) grow = [toolView textView]; } @catch (__unused NSException *e) { grow = nil; }
+    if (![grow isKindOfClass:[UIView class]]) { grow = nil; @try { if ([toolView respondsToSelector:@selector(getGrowTextView)]) grow = [toolView getGrowTextView]; } @catch (__unused NSException *e) { grow = nil; } }
+    if (![grow isKindOfClass:[UIView class]]) { grow = nil; @try { grow = [toolView valueForKey:@"_textView"]; } @catch (__unused NSException *e) { grow = nil; } }
+    return [grow isKindOfClass:[UIView class]] ? grow : nil;
+}
+static BOOL ReuseInputSwipeHealthy(UIView *gv, id toolView) {
+    BOOL l = NO, r = NO;
+    for (UIGestureRecognizer *g in gv.gestureRecognizers) {
+        if (!objc_getAssociatedObject(g, &kReuseInputSwipeGRKey) || ![g isKindOfClass:[UISwipeGestureRecognizer class]]) continue;
+        if (objc_getAssociatedObject(g, &kReuseInputSwipeToolKey) != toolView) return NO;
+        if (!g.enabled) g.enabled = YES;
+        UISwipeGestureRecognizerDirection d = ((UISwipeGestureRecognizer *)g).direction;
+        if (d == UISwipeGestureRecognizerDirectionLeft) l = YES;
+        else if (d == UISwipeGestureRecognizerDirectionRight) r = YES;
+    }
+    return l && r;
+}
+static BOOL ReuseInstallInputSwipe(id toolView) {
+    if (!toolView) return NO;
+    id grow = ReuseInputSwipeGrowOf(toolView);
+    if (!grow) return NO;
+    UIView *gv = (UIView *)grow;
+    if (objc_getAssociatedObject(gv, &kReuseInputSwipeInstalledKey) && ReuseInputSwipeHealthy(gv, toolView)) {
+        ReusePlusRefSet(toolView, &kReuseInputSwipeGrowKey, gv);
+        return NO;
+    }
+    for (UIGestureRecognizer *g in [gv.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kReuseInputSwipeGRKey)) [gv removeGestureRecognizer:g];
+    ReuseInputSwipeHandler *h = [ReuseInputSwipeHandler shared];
+    for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionLeft), @(UISwipeGestureRecognizerDirectionRight)]) {
+        UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:h action:@selector(onSwipe:)];
+        sw.direction = (UISwipeGestureRecognizerDirection)dir.unsignedIntegerValue;
+        sw.delegate = h;
+        sw.cancelsTouchesInView = NO;
+        objc_setAssociatedObject(sw, &kReuseInputSwipeToolKey, toolView, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(sw, &kReuseInputSwipeGRKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [gv addGestureRecognizer:sw];
+    }
+    objc_setAssociatedObject(gv, &kReuseInputSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ReusePlusRefSet(toolView, &kReuseInputSwipeGrowKey, gv);
+    return YES;
+}
+// ---------- r21：「+」重新找（微信热更新后「+」可能换了类 / 换了实例 / 不是 UIButton） ----------
+// 旧做法只在 didMoveToWindow 里认 attachmentButton 且必须是 UIButton，手势目标是输入栏自己；
+// 按钮被重建或换类以后长按、左滑都没了。r21：
+//  按顺序找：(a) attachmentButton / _attachmentButton（KVC、实例变量，任何 UIView 类）
+//           (b) 输入栏里 target-action 含 onAttachmentModeChangeButtonClicked: 的 UIControl
+//           (c) accessibilityLabel 「更多功能」/ More
+//           (d) 输入栏里最右边可点的控件
+//  didMoveToWindow + layoutSubviews（节流）都装；找到的视图换了就装到新的上；同一个视图只装一次（关联对象标记）。
+//  手势目标是我们自己的 ReusePlusHandler：长按直接开设置面板，左滑直接清输入框；短按不碰（还是微信的）。
+char kReusePlusR21MarkKey;   // 视图 / 手势上：我们装的
+char kReusePlusR21RefKey;    // 输入栏上：当前「+」（弱引用盒子）
+static char kReusePlusR21TimeKey;   // 输入栏上：上次查找时间
+// r27：日志上限按输入栏实例（不再是整个进程 12 条）；树每个输入栏记一次
+static char kReusePlusLogFindKey, kReusePlusLogInstKey, kReusePlusTreeKey;
+static UIView *ReusePlusToolOf(UIView *v) {
+    Class tc = NSClassFromString(@"MMInputToolView");
+    if (!tc) return nil;
+    for (UIView *x = v; x; x = x.superview) {
+        if ([x isKindOfClass:tc]) return x;
+    }
+    return nil;
+}
+@interface ReusePlusHandler : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onLongPress:(UILongPressGestureRecognizer *)g;
+- (void)onSwipe:(UISwipeGestureRecognizer *)g;
+@end
+@implementation ReusePlusHandler
++ (instancetype)shared {
+    static ReusePlusHandler *h = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ h = [ReusePlusHandler new]; });
+    return h;
+}
+// r27：诊断：「+」上我们的手势收到触摸没有（每个进程前 10 次；收到了却没有 fire = 被别的手势抢走 / 提前失败）
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    static int n = 0;
+    if (n < 10 && [g isKindOfClass:[UILongPressGestureRecognizer class]]) {
+        n++;
+        ReuseDiagLog([NSString stringWithFormat:@"plus gr touch view=%@ on=%@(%p) en=%d", ReuseShortCls(touch.view), ReuseShortCls(g.view), (__bridge void *)g.view, ReusePlusLongPressEnabled() ? 1 : 0]);
+    }
+    return YES;
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if ([g isKindOfClass:[UILongPressGestureRecognizer class]]) {
+        BOOL en = ReusePlusLongPressEnabled();
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp fire enabled=%d", en ? 1 : 0]);
+        return en;   // 关着：不开始，短按/长按都还是微信自己的
+    }
+    if ([g isKindOfClass:[UISwipeGestureRecognizer class]]) return ReusePlusSwipeClearEnabled();
+    return YES;
+}
+- (void)onLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    @try {
+        if (!ReusePlusLongPressEnabled()) return;
+        UIView *pv = g.view;
+        // 同一个视图上微信自己的点按手势取消掉（不然松手时还会打开「+」面板）
+        for (UIGestureRecognizer *o in pv.gestureRecognizers) {
+            if (o == g || objc_getAssociatedObject(o, &kReusePlusR21MarkKey)) continue;
+            if (o.enabled) { o.enabled = NO; o.enabled = YES; }
+        }
+        if ([pv isKindOfClass:[UIControl class]]) [(UIControl *)pv cancelTrackingWithEvent:nil];
+        ReuseHapticTick();
+        UIView *tool = ReusePlusToolOf(pv);
+        UIViewController *chatVC = nil;
+        if (tool && [tool respondsToSelector:@selector(baseMsgContentViewController)]) {
+            id vc = [(MMInputToolView *)tool baseMsgContentViewController];
+            if ([vc isKindOfClass:[UIViewController class]]) chatVC = (UIViewController *)vc;
+        }
+        if (!chatVC) {
+            UIResponder *r = pv;
+            while (r && ![r isKindOfClass:[UIViewController class]]) r = [r nextResponder];
+            if ([r isKindOfClass:[UIViewController class]]) chatVC = (UIViewController *)r;
+        }
+        if (!chatVC) { ReuseDiagLog(@"plus lp push top=none"); return; }
+        UIViewController *top = chatVC.navigationController ?: chatVC;
+        while (top.presentedViewController) top = top.presentedViewController;
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp push top=%@", NSStringFromClass([top class])]);
+        // v43：键盘开着先收起，返回时再弹回来
+        UITextView *inputTV = ReuseFindInputTextView(chatVC);
+        gReuseRestoreKeyboard = (inputTV && [inputTV isFirstResponder]);
+        if (gReuseRestoreKeyboard) [inputTV resignFirstResponder];
+        ReusePushSettingsPage(chatVC);
+    } @catch (NSException *e) {
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp exception %@", e.name]);
+    }
+}
+- (void)onSwipe:(UISwipeGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    @try {
+        if (!ReusePlusSwipeClearEnabled()) return;
+        UIView *tool = ReusePlusToolOf(g.view);
+        if (!tool) { ReuseDiagLog(@"plus swipe clear: no input bar"); return; }
+        ReuseHapticTick();
+        ReuseClearInputBoxFromToolView(tool);
+        ReuseDiagLog(@"plus swipe clear");
+    } @catch (NSException *e) {
+        ReuseDiagLog([NSString stringWithFormat:@"plus swipe exception %@", e.name]);
+    }
+}
+@end
+static BOOL ReusePlusUsable(UIView *v, UIView *tool) {
+    if (!v || !tool || v == tool || ![v isKindOfClass:[UIView class]]) return NO;
+    if (![v isDescendantOfView:tool]) return NO;
+    if (v.hidden || v.alpha < 0.01) return NO;
+    return v.bounds.size.width >= 10 && v.bounds.size.height >= 10;
+}
+static BOOL ReusePlusHasAttachAction(UIControl *c) {
+    BOOL hit = NO;
+    @try {
+        for (id t in [c allTargets]) {
+            NSArray *acts = [c actionsForTarget:t forControlEvent:UIControlEventAllEvents];
+            for (NSString *a in acts) {
+                if ([a isKindOfClass:[NSString class]] && [a containsString:@"AttachmentModeChange"]) { hit = YES; break; }
+            }
+            if (hit) break;
+        }
+    } @catch (__unused NSException *e) { hit = NO; }
+    return hit;
+}
+static BOOL ReusePlusLabelMatch(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || !s.length) return NO;
+    if ([s containsString:@"更多功能"]) return YES;
+    return [s isEqualToString:@"More"] || [s hasPrefix:@"More "];
+}
+static BOOL ReusePlusSkipSubtree(UIView *x) {
+    if ([x isKindOfClass:[UITextView class]] || [x isKindOfClass:[UITextField class]]) return YES;
+    return [NSStringFromClass([x class]) containsString:@"GrowTextView"];
+}
+static BOOL ReusePlusTappable(UIView *x) {
+    if ([x isKindOfClass:[UIControl class]]) return ((UIControl *)x).enabled;
+    for (UIGestureRecognizer *g in x.gestureRecognizers) {
+        if ([g isKindOfClass:[UITapGestureRecognizer class]] && !objc_getAssociatedObject(g, &kReusePlusR21MarkKey)) return YES;
+    }
+    return NO;
+}
+// 找到的视图不接触摸（装饰图）：往上找一个接触摸、不太大的祖先
+static UIView *ReusePlusTouchHost(UIView *v, UIView *tool) {
+    UIView *x = v;
+    while (x && x != tool && !x.userInteractionEnabled) x = x.superview;
+    if (!x || x == tool || x.bounds.size.width > 90 || x.bounds.size.height > 90) return nil;
+    return x;
+}
+UIView *ReusePlusFind(UIView *tool, NSString **via) {
+    if (!tool) return nil;
+    UIView *v = nil;
+    // (a) attachmentButton / _attachmentButton
+    @try {
+        if ([tool respondsToSelector:@selector(attachmentButton)]) {
+            id b = [(MMInputToolView *)tool attachmentButton];
+            if ([b isKindOfClass:[UIView class]]) v = (UIView *)b;
+        }
+    } @catch (__unused NSException *e) { v = nil; }
+    if (!ReusePlusUsable(v, tool)) {
+        v = nil;
+        @try { id b = [tool valueForKey:@"_attachmentButton"]; if ([b isKindOfClass:[UIView class]]) v = (UIView *)b; } @catch (__unused NSException *e) { v = nil; }
+    }
+    if (!ReusePlusUsable(v, tool)) {
+        v = nil;
+        @try {
+            Ivar iv = class_getInstanceVariable([tool class], "_attachmentButton");
+            if (!iv) iv = class_getInstanceVariable([tool class], "attachmentButton");
+            const char *ty = iv ? ivar_getTypeEncoding(iv) : NULL;
+            if (ty && ty[0] == '@') {
+                id b = object_getIvar(tool, iv);
+                if ([b isKindOfClass:[UIView class]]) v = (UIView *)b;
+            }
+        } @catch (__unused NSException *e) { v = nil; }
+    }
+    if (ReusePlusUsable(v, tool)) {
+        UIView *h = v.userInteractionEnabled ? v : ReusePlusTouchHost(v, tool);
+        if (h) { if (via) *via = @"a"; return h; }
+    }
+    // (b)(c)(d) 一次遍历
+    UIView *byAction = nil, *byLabel = nil, *rightmost = nil;
+    CGFloat bestX = -1;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[tool, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 400) {
+        NSArray *e = q[i++];
+        UIView *x = e[0];
+        int d = [e[1] intValue];
+        if (x != tool) {
+            if (x.hidden || x.alpha < 0.01) continue;
+            if (ReusePlusSkipSubtree(x)) continue;
+            if (!byAction && [x isKindOfClass:[UIControl class]] && ReusePlusUsable(x, tool) && ReusePlusHasAttachAction((UIControl *)x)) byAction = x;
+            if (!byLabel && ReusePlusUsable(x, tool) && ReusePlusLabelMatch(x.accessibilityLabel)) byLabel = x;
+            if (ReusePlusUsable(x, tool) && x.userInteractionEnabled && ReusePlusTappable(x) && x.bounds.size.width <= 80 && x.bounds.size.height <= 80) {
+                CGRect r = [x convertRect:x.bounds toView:tool];
+                if (CGRectGetMaxX(r) > bestX + 0.5) { bestX = CGRectGetMaxX(r); rightmost = x; }
+            }
+        }
+        if (d < 6) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+    }
+    if (byAction) { if (via) *via = @"b"; return byAction; }
+    if (byLabel) {
+        UIView *h = byLabel.userInteractionEnabled ? byLabel : ReusePlusTouchHost(byLabel, tool);
+        if (h) { if (via) *via = @"c"; return h; }
+    }
+    if (rightmost) { if (via) *via = @"d"; return rightmost; }
+    return nil;
+}
+static void ReusePlusLogTree(UIView *tool) {
+    if (!ReuseDiagVerbose()) return;   // 0.0-8：详细诊断
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"plus tree %@ %@:", NSStringFromClass([tool class]), NSStringFromCGRect(tool.frame)];
+    NSMutableArray *st = [NSMutableArray array];
+    for (UIView *sv in [tool.subviews reverseObjectEnumerator]) [st addObject:@[sv, @1]];
+    int n = 0;
+    while (st.count && n < 80 && ms.length < 3000) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0];
+        int d = [e[1] intValue];
+        n++;
+        [ms appendFormat:@" | L%d %@%@%@ %@", d, NSStringFromClass([x class]), x.hidden ? @"(h)" : @"", x.accessibilityLabel.length ? [NSString stringWithFormat:@"[%@]", x.accessibilityLabel] : @"", NSStringFromCGRect(x.frame)];
+        if (d < 3) for (UIView *sv in [x.subviews reverseObjectEnumerator]) [st addObject:@[sv, @(d + 1)]];
+    }
+    ReuseDiagLog(ms);
+}
+// r27：我们的两个手势（长按 + 左滑，kReusePlusR21MarkKey）是不是真的还挂在这个视图上、开着。
+// r21–r26 只看视图上的记号：手势被拿掉 / 视图被重用后记号还在，就再也不装了。
+static void ReusePlusOurGRs(UIView *v, BOOL *lp, BOOL *sw) {
+    BOOL a = NO, b = NO;
+    for (UIGestureRecognizer *g in v.gestureRecognizers) {
+        if (!objc_getAssociatedObject(g, &kReusePlusR21MarkKey)) continue;
+        if (!g.enabled) g.enabled = YES;
+        if (g.delegate != [ReusePlusHandler shared]) g.delegate = [ReusePlusHandler shared];
+        if ([g isKindOfClass:[UILongPressGestureRecognizer class]]) a = YES;
+        else if ([g isKindOfClass:[UISwipeGestureRecognizer class]]) b = YES;
+    }
+    if (lp) *lp = a;
+    if (sw) *sw = b;
+}
+static BOOL ReusePlusHealthy(UIView *v) {
+    if (!v || !objc_getAssociatedObject(v, &kReusePlusR21MarkKey)) return NO;
+    BOOL a = NO, b = NO;
+    ReusePlusOurGRs(v, &a, &b);
+    return a && b;
+}
+static void ReusePlusRemoveOurs(UIView *v) {
+    if (!v) return;
+    for (UIGestureRecognizer *g in [v.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kReusePlusR21MarkKey)) [v removeGestureRecognizer:g];
+    objc_setAssociatedObject(v, &kReusePlusR21MarkKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// 返回 YES = 这次真的装了（没装过 / 缺了一个 / 记号在但手势没了）
+static BOOL ReusePlusInstallOn(UIView *v) {
+    if (!v || ReusePlusHealthy(v)) return NO;
+    ReusePlusRemoveOurs(v);   // 只剩半套的先拿掉，避免重复
+    ReusePlusHandler *h = [ReusePlusHandler shared];
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:h action:@selector(onLongPress:)];
+    lp.minimumPressDuration = 0.5;
+    lp.delegate = h;
+    objc_setAssociatedObject(lp, &kReusePlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [v addGestureRecognizer:lp];
+    UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:h action:@selector(onSwipe:)];
+    sw.direction = UISwipeGestureRecognizerDirectionLeft;
+    sw.delegate = h;
+    objc_setAssociatedObject(sw, &kReusePlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [v addGestureRecognizer:sw];
+    objc_setAssociatedObject(v, &kReusePlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+// 现在记着的「+」还能用吗：在这个输入栏里、在窗口里、看得见、整条往上都接触摸、手势都在
+static BOOL ReusePlusCurOK(UIView *tool, UIView *cur) {
+    if (!cur || !cur.window || cur.window != tool.window || ![cur isDescendantOfView:tool]) return NO;
+    for (UIView *x = cur; x && x != tool; x = x.superview) if (x.hidden || x.alpha < 0.01 || !x.userInteractionEnabled) return NO;
+    return ReusePlusHealthy(cur);
+}
+static void ReusePlusEnsure(UIView *tool, NSString *from) {
+    if (!tool || !tool.window) return;
+    UIView *cur = ReusePlusRefGet(tool, &kReusePlusR21RefKey);
+    NSString *via = nil;
+    UIView *found = ReusePlusFind(tool, &via);
+    if (!found) {
+        if (!objc_getAssociatedObject(tool, &kReusePlusTreeKey)) { objc_setAssociatedObject(tool, &kReusePlusTreeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); ReusePlusLogTree(tool); }
+        return;
+    }
+    BOOL marked = objc_getAssociatedObject(found, &kReusePlusR21MarkKey) != nil;
+    BOOL healthy = ReusePlusHealthy(found);
+    if (found == cur && healthy) return;
+    if (cur && cur != found) ReusePlusRemoveOurs(cur);   // r27：换了视图：旧视图上的手势和记号拿掉（它可能被重用到别处）
+    if (found != cur && ReuseBarLogTake(tool, &kReusePlusLogFindKey, 12)) {
+        ReuseDiagLog([NSString stringWithFormat:@"plus find via=%@ cls=%@ frame=%@ tool=%p", via ?: @"?", NSStringFromClass([found class]), NSStringFromCGRect([found convertRect:found.bounds toView:tool]), (__bridge void *)tool]);
+    }
+    BOOL inst = ReusePlusInstallOn(found);
+    ReusePlusRefSet(tool, &kReusePlusR21RefKey, found);
+    ReuseWeakBox *box = objc_getAssociatedObject(tool, &kReusePlusR21RefKey);
+    box.via = via;
+    if (inst && ReuseBarLogTake(tool, &kReusePlusLogInstKey, 12)) {
+        ReuseDiagLog([NSString stringWithFormat:@"plus lp install from=%@ via=%@ cls=%@ replaced=%d healed=%d tool=%p", from ?: @"?", via ?: @"?", NSStringFromClass([found class]), (cur != nil && cur != found) ? 1 : 0, marked ? 1 : 0, (__bridge void *)tool]);
+    }
+}
+// layoutSubviews 里：「+」好好的 → 1 秒一次；不好（没记着 / 不可见 / 手势没了）→ 0.1 秒一次，节流不再挡住该装的
+static void ReusePlusEnsureThrottled(UIView *tool) {
+    if (!tool || !tool.window) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *last = objc_getAssociatedObject(tool, &kReusePlusR21TimeKey);
+    BOOL have = ReusePlusCurOK(tool, ReusePlusRefGet(tool, &kReusePlusR21RefKey));
+    if (last && now - [last doubleValue] < (have ? 1.0 : 0.1)) return;
+    objc_setAssociatedObject(tool, &kReusePlusR21TimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ReusePlusEnsure(tool, @"layout");
+    ReuseInstallInputSwipe(tool);   // r27：输入框滑动也一起核对（换了输入框 / 手势没了就重装）
+}
+
+// r27：自愈：「+」手势、输入框滑动手势都核对一遍（不节流）。didMoveToWindow、聊天页 viewDidAppear 调。
+static void ReuseInputBarHeal(UIView *tool, NSString *from) {
+    if (!tool || !tool.window) return;
+    @try { ReuseChatInputGlassStripIfStale(tool); } @catch (__unused NSException *e) {}
+    @try { ReusePlusEnsure(tool, from); } @catch (__unused NSException *e) {}
+    @try { ReuseInstallInputSwipe(tool); } @catch (__unused NSException *e) {}
+    objc_setAssociatedObject(tool, &kReusePlusR21TimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// r27：聊天页里看得见的输入栏（先问聊天页自己，再按层找；要在窗口里）
+static UIView *ReuseChatToolOf(UIViewController *vc) {
+    Class tc = NSClassFromString(@"MMInputToolView");
+    if (!tc || !vc.isViewLoaded) return nil;
+    for (NSString *k in @[@"inputToolView", @"m_inputToolView", @"toolView", @"m_toolView"]) {
+        BOOL has = [vc respondsToSelector:NSSelectorFromString(k)] || class_getInstanceVariable([vc class], k.UTF8String) != NULL ||
+                   class_getInstanceVariable([vc class], [@"_" stringByAppendingString:k].UTF8String) != NULL;
+        if (!has) continue;
+        id o = nil;
+        @try { o = [vc valueForKey:k]; } @catch (__unused NSException *e) { o = nil; }
+        if ([o isKindOfClass:tc] && [(UIView *)o window] && [(UIView *)o isDescendantOfView:vc.view]) return o;
+    }
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[vc.view, @0]];
+    NSUInteger qi = 0;
+    while (qi < q.count && qi < 1500) {
+        NSArray *e = q[qi++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if ([x isKindOfClass:tc]) { if (x.window && !x.hidden) return x; continue; }
+        if (d >= 8 || [x isKindOfClass:[UITableView class]] || [x isKindOfClass:[UICollectionView class]]) continue;
+        for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+    }
+    return nil;
+}
+static NSString *ReuseGRStateName(UIGestureRecognizerState st) {
+    switch (st) {
+        case UIGestureRecognizerStatePossible: return @"P";
+        case UIGestureRecognizerStateBegan: return @"B";
+        case UIGestureRecognizerStateChanged: return @"C";
+        case UIGestureRecognizerStateEnded: return @"E";
+        case UIGestureRecognizerStateCancelled: return @"X";
+        case UIGestureRecognizerStateFailed: return @"F";
+        default: return @"?";
+    }
+}
+// r27：审计（每次聊天页出现、每个输入栏一条，不设上限）
+static void ReuseInputBarAudit(UIView *tool, NSString *from) {
+    if (!tool) return;
+    UIView *plus = ReusePlusRefGet(tool, &kReusePlusR21RefKey);
+    ReuseWeakBox *box = objc_getAssociatedObject(tool, &kReusePlusR21RefKey);
+    NSMutableString *grs = [NSMutableString string];
+    for (UIGestureRecognizer *g in plus.gestureRecognizers) {
+        if (grs.length > 220) { [grs appendString:@",…"]; break; }
+        [grs appendFormat:@"%@%@%@:%d:%@", grs.length ? @"," : @"", objc_getAssociatedObject(g, &kReusePlusR21MarkKey) ? @"*" : @"", ReuseShortCls(g), g.enabled ? 1 : 0, ReuseGRStateName(g.state)];
+    }
+    NSString *chain = plus ? @"ok" : @"none";
+    for (UIView *x = plus; x; x = x.superview) {
+        if (x.hidden || x.alpha < 0.01 || !x.userInteractionEnabled) {
+            chain = [NSString stringWithFormat:@"%@(a=%.2f h=%d ui=%d)", ReuseShortCls(x), x.alpha, x.hidden ? 1 : 0, x.userInteractionEnabled ? 1 : 0];
+            break;
+        }
+        if (x == tool) break;
+    }
+    // 输入栏里我们自己的视图（tag 9431–9480）
+    NSCountedSet *tags = [NSCountedSet set];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[tool, @0]];
+    int gd = 0;
+    while (st.count && gd++ < 400) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != tool && x.tag >= kReuseTagSkipLo && x.tag <= kReuseTagSkipHiR26) [tags addObject:@(x.tag)];
+        if (d < 6) for (UIView *c in x.subviews) [st addObject:@[c, @(d + 1)]];
+    }
+    NSMutableString *ours = [NSMutableString string];
+    for (NSNumber *t in [[tags allObjects] sortedArrayUsingSelector:@selector(compare:)]) [ours appendFormat:@"%@%@x%lu", ours.length ? @"," : @"", t, (unsigned long)[tags countForObject:t]];
+    // 点在「+」/ 输入框中心时窗口实际命中的视图
+    NSString *hit = @"-", *hitT = @"-";
+    UIWindow *w = tool.window;
+    UIView *grow = ReusePlusRefGet(tool, &kReuseInputSwipeGrowKey);
+    @try {
+        if (w && plus.window == w) {
+            UIView *hv = [w hitTest:[plus convertPoint:CGPointMake(CGRectGetMidX(plus.bounds), CGRectGetMidY(plus.bounds)) toView:w] withEvent:nil];
+            hit = [NSString stringWithFormat:@"%@%@", ReuseShortCls(hv), (hv == plus || [hv isDescendantOfView:plus]) ? @"(=plus)" : @"(OTHER)"];
+        }
+        if (w && grow.window == w) {
+            UIView *hv = [w hitTest:[grow convertPoint:CGPointMake(CGRectGetMidX(grow.bounds), CGRectGetMidY(grow.bounds)) toView:w] withEvent:nil];
+            hitT = [NSString stringWithFormat:@"%@%@", ReuseShortCls(hv), (hv == grow || [hv isDescendantOfView:grow]) ? @"(=field)" : @"(OTHER)"];
+        }
+    } @catch (__unused NSException *e) {}
+    NSUInteger swN = 0;
+    for (UIGestureRecognizer *g in grow.gestureRecognizers) if (objc_getAssociatedObject(g, &kReuseInputSwipeGRKey)) swN++;
+    ReuseDiagLog([NSString stringWithFormat:@"input audit from=%@ tool=%p win=%d plus=%@(%p) via=%@ marked=%d grs=%@ chain=%@ hit=%@ ours=%@ glassOn=%d swipe=%@ swN=%lu hitT=%@",
+        from ?: @"?", (__bridge void *)tool, tool.window ? 1 : 0, plus ? ReuseShortCls(plus) : @"none", (__bridge void *)plus, box.via ?: @"-",
+        objc_getAssociatedObject(plus, &kReusePlusR21MarkKey) ? 1 : 0, grs.length ? grs : @"-", chain, hit, ours.length ? ours : @"-",
+        ReuseChatInputGlassIsOn(tool) ? 1 : 0, (grow && swN) ? ReuseShortCls(grow) : @"none", (unsigned long)swN, hitT]);
+}
+// r27：聊天页出现：自愈 + 审计（每次出现每个输入栏一条）
+static void ReuseChatAppearHealAudit(UIViewController *vc) {
+    UIView *tool = ReuseChatToolOf(vc);
+    if (!tool) { static int nNo = 0; if (nNo < 5) { nNo++; ReuseDiagLog([NSString stringWithFormat:@"input audit tool=none vc=%@", NSStringFromClass([vc class])]); } return; }
+    ReuseInputBarHeal(tool, @"appear");
+    // 0.0-8：详细诊断关着时每个聊天页只记第一条 input audit
+    static NSHashTable *sAudited = nil;
+    if (!sAudited) sAudited = [NSHashTable weakObjectsHashTable];
+    if ([sAudited containsObject:vc] && !ReuseDiagVerbose()) return;
+    [sAudited addObject:vc];
+    ReuseInputBarAudit(tool, @"appear");
+}
+
+%hook MMInputToolView
+- (void)didMoveToWindow {
+    %orig;
+    @try {
+        if (!self.window) return;
+        // v35：给输入框装平滑光标（SmoothCursor 风格，光标平滑滑动），
+        // 跟「+」按钮无关，放前面，免得按钮没找到就直接 return 跳过了。
+        // v36：输入框可能还没建好，0.5 秒后再试一次（Setup 自带去重，重复调没事）。
+        ReuseSetupSmoothCursorFromToolView(self);
+        __weak typeof(self) weakToolView = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakToolView) strongToolView = weakToolView;
+            if (strongToolView) ReuseSetupSmoothCursorFromToolView(strongToolView);
+            if (strongToolView) { @try { ReuseInstallInputSwipe(strongToolView); } @catch (__unused NSException *e) {} }
+        });
+        @try { ReuseInstallInputSwipe(self); } @catch (__unused NSException *e) {}
+        // r21：「+」按顺序重新找（a 属性/实例变量 → b target-action → c 无障碍标签 → d 最右边可点的），手势目标是 ReusePlusHandler。
+        // 旧的「必须是 UIButton、目标是输入栏自己」装法去掉（onAttachmentModeChangeButtonClicked: 里旧标记的分流保留，无害）。
+        // r27：自愈（「+」手势 + 输入框滑动 + 不在面板卡片里就把我们的玻璃拿掉），不节流
+        ReuseInputBarHeal(self, @"window");
+        __weak UIView *weakTool2 = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIView *t2 = weakTool2;
+            if (t2) ReuseInputBarHeal(t2, @"window+0.6");
+        });
+    } @catch (__unused NSException *e) {}
+}
+- (void)layoutSubviews {
+    %orig;
+    if (ReuseNoSeparatorEnabled()) { @try { ReuseHideHairlinesIn(self, 2); } @catch (__unused NSException *e) {} }   // 0.0-7：输入栏上边的线
+    @try { ReuseChatInputGlassHook(self); } @catch (__unused NSException *e) {}   // 0.0-8 A8；r25：只在套进卡片的聊天页（里面自己判断）；r27：先于「+」自愈，玻璃不会再挡住它
+    @try { ReusePlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）；r27：手势缺了不受 1 秒节流
+    @try {
+        // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
+        // 不知道它在哪个状态下可见，藏它可能破坏那个状态；只同步圆角。
+        CGFloat r = ReuseInputBoxCornerRadius();
+        UIView *fake = nil;
+        if ([self respondsToSelector:@selector(fakeTextBackgroundView)]) fake = [self fakeTextBackgroundView];
+        if (fake) {
+            fake.layer.cornerRadius = r;
+            fake.layer.masksToBounds = YES;
+            // v54：假背景那层如果有边框也清掉（防它也是框的来源之一），
+            // 但不要藏它（不知道它服务哪个状态）。
+            fake.layer.borderWidth = 0;
+        }
+        // v53：内阴影视图如果不是挂在 MMGrowTextView 里面，而是直接挂在
+        // 工具栏上（头文件全树只有它自己的头文件提到它，挂在哪一层没有证据），
+        // 只从 MMGrowTextView 递归找就永远找不到；从工具栏根上再扫一遍。
+        ReuseSyncInputInnerShadow(self, r);
+        // v53：工具栏这边也把输入框背景图的 layer 圆角对齐（与 MMGrowTextView
+        // 那个 hook 做同一件事，两边都跑就不怕某一边没排版到）。
+        @try {
+            id grow = nil;
+            if ([self respondsToSelector:@selector(textView)]) grow = [self textView];
+            if (!grow && [self respondsToSelector:@selector(getGrowTextView)]) grow = [self getGrowTextView];
+            if (!grow) { @try { grow = [self valueForKey:@"_textView"]; } @catch (__unused NSException *e) {} }
+            if ([grow isKindOfClass:[UIView class]]) {
+                UIView *bg2 = nil;
+                @try { bg2 = [(UIView *)grow valueForKey:@"_backgroundView"]; } @catch (__unused NSException *e) {}
+                if (bg2) {
+                    bg2.layer.cornerRadius = r;
+                    bg2.layer.masksToBounds = YES;
+                }
+            }
+        } @catch (__unused NSException *e) {}
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+// v43：从设置页返回聊天页时，把推设置页前收起的键盘弹回来。
+// 只在长按+进过设置页的情况下才动（gReuseRestoreKeyboard 标记），
+// 其他时候进聊天页一律原样放行；放主队列下一轮再弹，等 pop 动画彻底完了。
+%hook BaseMsgContentViewController
+// 0.0-6 r6：搜索按钮在页面将要出现时就装好，和导航栏一起出来（viewDidAppear 里的补装保留）
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    @try { ReuseInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
+    __weak typeof(self) weakChat = self;
+    // r27：输入栏自愈 + 审计（「+」长按 / 左滑、输入框滑动的手势是否在看得见的视图上）
+    @try { UIView *t0 = ReuseChatToolOf(self); if (t0) ReuseInputBarHeal(t0, @"appear0"); } @catch (__unused NSException *e) {}
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakChat) sc = weakChat;
+        if (sc && sc.view.window) { @try { ReuseChatAppearHealAudit(sc); } @catch (__unused NSException *e) {} }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{   // r26：新消息胶囊候选（开关开着才记）
+        __strong typeof(weakChat) sc = weakChat;
+        if (sc) { @try { ReusePillCandLog(sc); } @catch (__unused NSException *e) {} }
+    });
+    for (NSNumber *d in @[@0.1, @0.4, @1.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakChat) strongChat = weakChat;
+            if (!strongChat) return;
+            @try { ReuseInstallChatSearchButton(strongChat); } @catch (__unused NSException *e) {}
+            @try { ReuseHideNavSubtitle(strongChat); } @catch (__unused NSException *e) {}
+        });
+    }
+    if (!gReuseRestoreKeyboard) return;
+    gReuseRestoreKeyboard = NO;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        @try {
+            UITextView *tv = ReuseFindInputTextView(strongSelf);
+            if (tv) [tv becomeFirstResponder];
+        } @catch (__unused NSException *e) {}
+    });
+}
+%end
+
+// v44：光标适配所有打字窗口——不止聊天输入框。
+// 任何 UITextView / UITextField 进窗口、或点进去开始打字时，
+// 只要是能编辑的、开关开着，就装上平滑光标（去重靠 associated object，
+// 同一个输入框反复进出窗口也不会重复装）。
+// 聊天输入框那条老路（MMInputToolView 的 didMoveToWindow）留着，
+// 两条路装的是同一个管理器，不会冲突。
+%hook UITextView
+- (void)didMoveToWindow {
+    %orig;
+    @try {
+        if (self.window) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+}
+- (BOOL)becomeFirstResponder {
+    BOOL r = %orig;
+    @try {
+        if (r) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+
+%hook UITextField
+- (void)didMoveToWindow {
+    %orig;
+    @try {
+        if (self.window) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+}
+- (BOOL)becomeFirstResponder {
+    BOOL block = NO;   // 0.0-8 A8
+    @try { block = ReuseSearchFocusHeld(self) || ReuseSearchOwnBlocksNative(self); } @catch (__unused NSException *e) {}   // r18：动画完了在 openDone 里再聚焦；r21
+    if (block) return NO;
+    BOOL r = %orig;
+    @try {
+        if (r) ReuseSmoothCursorSetupForInputView(self);
+    } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+
+// ---------- 平滑光标（SmoothCursor 风格） ----------
+// 给聊天输入框装平滑光标：管理器挂在输入框上（associated object），
+// 输入框销毁时管理器跟着销毁，自动取消监听、恢复系统光标。
+// （kReuseSmoothCursorManagerKey 的前置声明在文件顶部，%hook 里要用。）
+// v44：泛化到所有打字窗口——不止聊天输入框，朋友圈、评论、搜索、
+// 备注这些能打字的地方都是 UITextView / UITextField，都走同一个通用入口。
+// 注册表（弱引用）记下所有装过光标的输入框，开关关闭时一次性全拆掉。
+static NSHashTable *gReuseSmoothCursorInputs = nil;
+
+// v44：通用装光标——任何能打字的 UITextView / UITextField 都能装；
+// 注册表用来在开关关闭时一次性拆掉所有窗口的光标。
+static void ReuseSmoothCursorSetupForInputView(UIView *view) {
+    if (!view || !ReuseSmoothCursorEnabled()) return;
+    // 只给真正能打字的装：UITextView 要 editable，UITextField 要 enabled；
+    // 只读展示用的文本框不装，免得白白挂管理器。
+    if ([view isKindOfClass:[UITextView class]]) {
+        if (!((UITextView *)view).editable) return;
+    } else if ([view isKindOfClass:[UITextField class]]) {
+        if (!((UITextField *)view).enabled) return;
+    } else {
+        return;
+    }
+    if (objc_getAssociatedObject(view, &kReuseSmoothCursorManagerKey)) return;
+    ReuseSmoothCursorManager *mgr = [[ReuseSmoothCursorManager alloc] initWithInputView:(UIView<UITextInput> *)view];
+    objc_setAssociatedObject(view, &kReuseSmoothCursorManagerKey, mgr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!gReuseSmoothCursorInputs) gReuseSmoothCursorInputs = [NSHashTable weakObjectsHashTable];
+    [gReuseSmoothCursorInputs addObject:view];
+    [mgr start];
+}
+
+void ReuseSmoothCursorSetup(UITextView *tv) {
+    ReuseSmoothCursorSetupForInputView(tv);
+}
+
+// 开关关闭时一次性拆掉所有窗口的光标（聊天、朋友圈、搜索、评论……都在内）。
+void ReuseSmoothCursorTeardownAll(void) {
+    if (!gReuseSmoothCursorInputs) return;
+    NSArray *all = [gReuseSmoothCursorInputs allObjects];
+    for (UIView *view in all) {
+        ReuseSmoothCursorManager *mgr = objc_getAssociatedObject(view, &kReuseSmoothCursorManagerKey);
+        if (!mgr) continue;
+        [mgr stop];
+        objc_setAssociatedObject(view, &kReuseSmoothCursorManagerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [gReuseSmoothCursorInputs removeAllObjects];
+}
+
+// 从输入栏（MMInputToolView）挖出里面真正的 UITextView（MMTextView），
+// 给它装平滑光标。输入栏的 textView 是 MMGrowTextView（不是 UITextView），
+// 真正可编辑的是它里面 KVC _textView 那个 MMTextView。
+static void ReuseSetupSmoothCursorFromToolView(id toolView) {
+    if (!toolView || !ReuseSmoothCursorEnabled()) return;
+    UIView *growView = nil;
+    @try { if ([toolView respondsToSelector:@selector(textView)]) growView = [toolView textView]; } @catch (__unused NSException *e) {}
+    if (!growView) { @try { if ([toolView respondsToSelector:@selector(getGrowTextView)]) growView = [toolView getGrowTextView]; } @catch (__unused NSException *e) {} }
+    if (!growView) { @try { growView = [toolView valueForKey:@"_textView"]; } @catch (__unused NSException *e) {} }
+    if (!growView) return;
+    UITextView *tv = nil;
+    if ([growView isKindOfClass:[UITextView class]]) tv = (UITextView *)growView;
+    else tv = ReuseFindTextViewInView(growView);
+    if (!tv) return;
+    ReuseSmoothCursorSetup(tv);
+}
+
+// 在窗口树里找当前聊天页的输入框（开关切换时立即生效用）。
+UITextView *ReuseFindChatInputTextView(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            UIViewController *chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) continue;
+            UITextView *tv = ReuseFindInputTextView(chatVC);
+            if (tv) return tv;
+        }
+    }
+    return nil;
+}
+
+// v62：判断一个输入框是不是聊天页底部的那个——顺着 superview 链往上找，
+//      找到 MMInputToolView 就是聊天输入框；搜索框里的输入框不在工具栏里，
+//      那圈黑框就出在它身上，聊天输入框才画边框，搜索框里不画。
+static BOOL ReuseIsInsideInputToolView(UIView *view) {
+    Class toolClass = NSClassFromString(@"MMInputToolView");
+    if (!toolClass) return YES;
+    UIView *v = view;
+    while (v) {
+        if ([v isKindOfClass:toolClass]) return YES;
+        v = v.superview;
+    }
+    return NO;
+}
+
+// v51：底部输入框圆角——输入框的圆角是 MMGrowTextView 的背景图，
+// 微信自己有 setBackgroundImageCornerRadius: 这个接口，
+// 直接调它，圆角能调大也能调小；每次排版都重调一次，
+// 多行变高也不会丢。里面的内阴影视图（如果有）也同步调。
+%hook MMGrowTextView
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        CGFloat r = ReuseInputBoxCornerRadius();
+        [self setBackgroundImageCornerRadius:(double)r];
+        // v54：外框是输入框自身图层（MMGrowTextView 自己那层）的边框——
+        // 前三版同步的都是别的层（背景图层、假背景、内阴影），所以框从来没动过。
+        // 像素证据：外框直边跟白盒子基本重合（只差 1px 描边宽度），
+        // 圆角是原始值（约 10pt），白盒子是滑杆值。直接把这层边框清掉，
+        // 再在背景图层上按新圆角重画一圈（颜色粗细沿用微信原来那圈，
+        // 浅色深色都对）；不要只改 self.layer.cornerRadius——
+        // 框的位置在 grow view 的边界上，比白盒子大 1px，改圆角不改位置，
+        // 框还是会以“光晕”形式留在白盒子外面。
+        CGFloat oldBorderWidth = self.layer.borderWidth;
+        CGColorRef oldBorderColor = self.layer.borderColor;
+        self.layer.borderWidth = 0;
+        UIView *bgView = nil;
+        @try { bgView = [self valueForKey:@"_backgroundView"]; } @catch (__unused NSException *e) {}
+        if (bgView) {
+            bgView.layer.cornerRadius = r;
+            bgView.layer.masksToBounds = YES;
+            bgView.backgroundColor = [UIColor clearColor];
+            // v62：背景图层上按新圆角重画一圈边框，只画在聊天输入框上。
+            // 搜索框里的输入框也是 MMGrowTextView，之前不分青红皂白都画，
+            // 那圈就成了搜索框里那圈黑框，还跟着圆角滑杆变；搜索框里不该有框。
+            if (ReuseIsInsideInputToolView(self)) {
+                CGFloat w = oldBorderWidth > 0 ? oldBorderWidth : (1.0 / [UIScreen mainScreen].scale);
+                bgView.layer.borderWidth = w;
+                bgView.layer.borderColor = oldBorderColor ? oldBorderColor : [UIColor separatorColor].CGColor;
+            } else {
+                bgView.layer.borderWidth = 0;
+            }
+            bgView.layer.cornerRadius = r;
+        }
+        // v52 的递归同步保留（内阴影若在子树里，它就是对的）。
+        ReuseSyncInputInnerShadow(self, r);
+        // v57：麦克风（听写图标）后面的白色遮罩盖住了输入框右边圆角，
+        // 在这里也清一次（图标自己的排版里也会清，双保险）。
+        UIView *dictationIcon = nil;
+        @try { dictationIcon = [self valueForKey:@"_dictationIcon"]; } @catch (__unused NSException *e) {}
+        ReuseClearDictationIconBackground(dictationIcon);
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+// v57：听写图标自己的排版——updateMask 会在排版时重设遮罩，
+// 在它后面清才盖得住，圆角就不会再被白底遮成直角。
+%hook MMGrowDictationIconView
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        ReuseClearDictationIconBackground(self);
+    } @catch (__unused NSException *e) {}
+}
+%end

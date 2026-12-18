@@ -4,7 +4,7 @@ TARGET := iphone:clang:latest:14.0
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = WeChatReuse
-WeChatReuse_FILES = Tweak.xm
+WeChatReuse_FILES = Tweak.xm $(wildcard src/*.xm)
 WeChatReuse_CFLAGS = -fobjc-arc
 WeChatReuse_FRAMEWORKS = UIKit Foundation
 
