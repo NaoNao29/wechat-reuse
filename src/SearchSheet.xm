@@ -1251,6 +1251,7 @@ void ReuseSearchSheetForget(void) {
 // 这一步在 dismiss 的完成回调里做（之前紧跟在无动画 dismiss 后面同步 pop，搜索页还没关完，pop 没生效 → 停在「聊天信息」页）。
 void ReuseSearchCloseToChatNav(UINavigationController *pn, NSString *why) {
     UIViewController *info = gReuseSearchInfoVC;
+    UIViewController *chat = gReuseSearchChatVC;
     UINavigationController *nav = pn ?: info.navigationController;
     gReuseSearchShown = NO;
     gReuseSearchInfoVC = nil;
