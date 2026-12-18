@@ -4673,6 +4673,7 @@ static void ReusePlusEnsureThrottled(UIView *tool) {
 }
 static void ReuseChatInputGlassHook(UIView *tool);   // r25：卡片里的聊天页输入栏玻璃（定义在后面）
 static void ReuseChatInputGlassApply(UIView *tool);  // r25
+static void ReuseChatInputGlassApplyEx(UIView *tool, NSString *forcedGate);
 %hook MMInputToolView
 - (void)didMoveToWindow {
     %orig;
