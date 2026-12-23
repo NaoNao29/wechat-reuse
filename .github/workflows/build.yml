@@ -36,7 +36,7 @@ jobs:
       - name: Collect dylib
         run: |
           mkdir -p dist
-          cp $(find .theos -name "WCGlow.dylib" | head -n 1) dist/WCGlow.dylib
+          cp $(find .theos -name "WCGlow.dylib" -not -path "*.dSYM*" | head -n 1) dist/WCGlow.dylib
           cp *.deb dist/ 2>/dev/null || true
           lipo -info dist/WCGlow.dylib
           ls -lh dist/
