@@ -1,6 +1,6 @@
 Package: com.naonao29.wcglow
 Name: WCGlow
-Version: 0.11.0
+Version: 0.12.0
 Architecture: iphoneos-arm64
 Description: WCGlow：微信聊天增强（复用 / 复读 / 防撤回 / 引用定位 / 气泡与界面美化等）
 Maintainer: Carolina
