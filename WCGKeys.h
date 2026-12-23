@@ -65,3 +65,17 @@
 #define kWCGKeyLeaveWhitelist                 @"WCGlowLeaveWhitelist"   // 0.0-9：白名单群 ID 数组
 #define kWCGKeyMediaCornerRadius            @"WCGlowMediaCornerRadius"   // 0.0-9：图片视频圆角，0 = 不动
 #define kWCGKeyEmojiLongPressSearch         @"WCGlowEmojiLongPressSearch"   // 0.0-9：tag 58，默认关
+#define kWCGKeyHideAIEmoji                  @"WCGlowHideAIEmoji"            // 0.1-0：tag 60，隐藏表情搜索页底部「AI找表情」，默认关
+#define kWCGKeyEmojiSearchVCClass           @"WCGlowEmojiSearchVCClass"     // 0.1-0：认到的表情搜索页类名（开关开着时启动就装钩子）
+#define kWCGKeyNoScreenshotAI               @"WCGlowNoScreenshotAI"         // 0.1-0：tag 61，移除截图浮窗里的「AI处理」，默认关
+#define kWCGKeyScreenshotAIClass            @"WCGlowScreenshotAIClass"      // 0.1-0：认到的「AI处理」浮窗类名（开关开着时装 didMoveToWindow 钩子）
+#define kWCGKeyLeaveTemplate                @"WCGlowLeaveTemplate"          // 0.1-0：退群提示模板（{name} / {time}），空 = 默认
+#define kWCGKeyLeaveTimeFormat              @"WCGlowLeaveTimeFormat"        // 0.1-0：0 HH:mm / 1 MM-dd HH:mm / 2 yyyy-MM-dd HH:mm:ss / 3 自定义
+#define kWCGKeyLeaveTimeCustom              @"WCGlowLeaveTimeCustom"        // 0.1-0：自定义时间格式（NSDateFormatter）
+#define kWCGKeyLeaveNameColor               @"WCGlowLeaveNameColor"         // 0.1-0：退群提示颜色（#RRGGBB，没有 = 微信原样），名字 / 时间 / 其他文字 × 浅 / 深
+#define kWCGKeyLeaveNameColorDark           @"WCGlowLeaveNameColorDark"
+#define kWCGKeyLeaveTimeColor               @"WCGlowLeaveTimeColor"
+#define kWCGKeyLeaveTimeColorDark           @"WCGlowLeaveTimeColorDark"
+#define kWCGKeyLeaveTextColor               @"WCGlowLeaveTextColor"
+#define kWCGKeyLeaveTextColorDark           @"WCGlowLeaveTextColorDark"
+#define kWCGKeyChatGlass                    @"WCGlowChatGlass"              // 0.1-0：tag 62，聊天页液态玻璃，默认关

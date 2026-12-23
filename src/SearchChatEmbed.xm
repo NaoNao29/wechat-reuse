@@ -165,7 +165,7 @@ BOOL WCGChatInputLiveEmbed(UIView *tool) {
 }
 // r27：输入栏不在面板卡片聊天页里：改过的值换回、9473 / 9474 拿掉（没记过也扫一遍我们的玻璃，自愈 / 聊天页出现时调）
 void WCGChatInputGlassStripIfStale(UIView *tool) {
-    if (!tool || WCGChatInputLiveEmbed(tool)) return;
+    if (!tool || WCGChatInputLiveEmbed(tool) || WCGChatGlassWantsTool(tool)) return;   // 0.1-0：聊天页液态玻璃开着的普通聊天页也留着
     if (WCGChatInputGlassIsOn(tool)) { WCGChatInputGlassOff(tool); return; }
     NSUInteger n = 0;
     NSMutableArray *st = [NSMutableArray arrayWithObject:@[tool, @0]];
@@ -186,6 +186,7 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     if (!tool) return;
     NSString *gate = nil;
     if (WCGChatInputLiveEmbed(tool)) gate = forcedGate ?: (WCGChatInputGate(tool) ?: @"content");   // r27：forced 也要先过核对
+    else if (WCGChatGlassWantsTool(tool)) gate = @"chatglass";   // 0.1-0：聊天页液态玻璃（开关 tag 62）：普通聊天页同一套按钮圆玻璃 + 输入框胶囊
     if (!gate) { if (WCGChatInputGlassIsOn(tool)) WCGChatInputGlassOff(tool); return; }
     objc_setAssociatedObject(tool, &kWCGInGlassTouchedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSMapTable *m = WCGInGlassSaved(tool);
@@ -310,7 +311,7 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     lastKey = key;
 }
 void WCGChatInputGlassHook(UIView *tool) {
-    if (!gWCGSearchNavSub && !WCGChatInputGlassIsOn(tool)) return;   // 面板没开过：正常聊天页什么都不做（r27：装过的照样换回）
+    if (!gWCGSearchNavSub && !WCGChatInputGlassIsOn(tool) && !WCGChatGlassEnabled()) return;   // 面板没开过：正常聊天页什么都不做（r27：装过的照样换回；0.1-0：聊天页液态玻璃开着时照做）
     @try { WCGChatInputGlassApply(tool); } @catch (__unused NSException *e) {}
 }
 // ================= r16：更深的子页、定位到聊天位置 =================

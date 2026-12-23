@@ -305,6 +305,16 @@ void WCGStyleSlider(UISlider *slider, UIColor *color) {
     slider.tintColor = color;
 }
 
+// 0.1-0：退群提示颜色预设（存 #RRGGBB；「默认」= 删键 = 微信原样）
+static NSArray<NSArray<NSString *> *> *WCGLeaveColorPresets(void) {
+    return @[@[@"微信绿", @"#07C160"], @[@"蓝色", @"#1485EE"], @[@"红色", @"#FA5151"], @[@"橙色", @"#FA9D3B"], @[@"紫色", @"#6467F0"], @[@"灰色", @"#8E8E93"], @[@"黑色", @"#000000"], @[@"白色", @"#FFFFFF"]];
+}
+static NSString *WCGLeaveColorDetail(NSInteger part, BOOL dark) {
+    NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:WCGLeaveColorKey(part, dark)];
+    if (!hex.length) return @"默认";
+    for (NSArray *p in WCGLeaveColorPresets()) if ([p[1] caseInsensitiveCompare:hex] == NSOrderedSame) return p[0];
+    return hex;
+}
 static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     static NSArray *secs = nil;
     if (secs) return secs;
@@ -335,6 +345,7 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
             @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47, @"key": kWCGKeyInputSwipe, @"on": ^BOOL { return WCGInputSwipeEnabled(); }},
             @{@"k": @"sw", @"t": @"长按表情按钮搜表情", @"i": @"face.smiling.inverse", @"c": teal, @"tag": @58, @"key": kWCGKeyEmojiLongPressSearch, @"on": ^BOOL { return WCGEmojiLongPressSearchEnabled(); }},   // 0.0-9，默认关
+            @{@"k": @"sw", @"t": @"隐藏AI找表情", @"i": @"sparkles", @"c": teal, @"tag": @60, @"key": kWCGKeyHideAIEmoji, @"on": ^BOOL { return WCGHideAIEmojiEnabled(); }},   // 0.1-0，默认关：表情搜索页底部「AI找表情」那条
             @{@"k": @"sl", @"t": @"输入框圆角", @"i": @"rectangle.roundedbottom", @"c": green, @"key": kWCGKeyInputBoxCornerRadius, @"min": @0, @"max": @30,
               @"get": ^CGFloat { return WCGInputBoxCornerRadius(); }, @"fmt": num},
             @{@"k": @"sw", @"t": @"光标平滑滑动", @"i": @"text.cursor", @"c": blue, @"tag": @5, @"key": kWCGKeySmoothCursorEnabled, @"on": ^BOOL { return WCGSmoothCursorEnabled(); }},
@@ -368,6 +379,23 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"detail": ^NSString * { return WCGLeaveScope() == 1 ? @"仅白名单" : @"全部群"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"nav", @"t": @"白名单", @"i": @"list.bullet", @"c": red, @"sel": @"wcgShowLeaveWhitelist",
               @"detail": ^NSString * { NSUInteger n = WCGLeaveWhitelist().count; return n ? [NSString stringWithFormat:@"%lu 个群", (unsigned long)n] : @"未添加"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            // 0.1-0：退群提示自定义：模板 / 时间格式 / 颜色（名字、时间、其他文字 × 浅色、深色；默认 = 微信原样）
+            @{@"k": @"nav", @"t": @"提示模板", @"i": @"text.bubble", @"c": red, @"sel": @"wcgEditLeaveTemplate",
+              @"detail": ^NSString * { NSString *t = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTemplate]; return t.length ? t : @"默认"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"时间格式", @"i": @"clock", @"c": red, @"sel": @"wcgShowLeaveTimeFormatPicker",
+              @"detail": ^NSString * { return WCGLeaveTimePattern(); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"名字颜色 · 浅色", @"i": @"sun.max", @"c": red, @"sel": @"wcgShowLeaveNameLightColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(0, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"名字颜色 · 深色", @"i": @"moon", @"c": red, @"sel": @"wcgShowLeaveNameDarkColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(0, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"时间颜色 · 浅色", @"i": @"sun.max", @"c": red, @"sel": @"wcgShowLeaveTimeLightColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(1, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"时间颜色 · 深色", @"i": @"moon", @"c": red, @"sel": @"wcgShowLeaveTimeDarkColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(1, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"其他文字颜色 · 浅色", @"i": @"sun.max", @"c": red, @"sel": @"wcgShowLeaveTextLightColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(2, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"其他文字颜色 · 深色", @"i": @"moon", @"c": red, @"sel": @"wcgShowLeaveTextDarkColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(2, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"sw", @"t": @"小丑改消息", @"i": @"theatermasks", @"c": orange, @"tag": @3, @"key": kWCGKeyClownEnabled, @"on": ^BOOL { return WCGClownEnabled(); }},
             @{@"k": @"sl", @"t": @"弹窗透明度", @"i": @"circle.lefthalf.filled", @"c": orange, @"key": kWCGKeyClownPopupOpacity, @"min": @0.2, @"max": @1.0,
               @"get": ^CGFloat { return WCGClownPopupOpacity(); }, @"fmt": pct, @"dep": clownOn},
@@ -414,8 +442,10 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             // r26：笔记页在面板里用原生视图显示（默认关）；聊天页「N条新消息」等胶囊换液态玻璃（默认关）
             @{@"k": @"sw", @"t": @"笔记原生显示", @"i": @"note.text", @"c": teal, @"tag": @54, @"key": kWCGKeySearchNoteNative, @"on": ^BOOL { return WCGNoteNativeEnabled(); },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled() && [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchPanel]; }},
+            @{@"k": @"sw", @"t": @"聊天页液态玻璃", @"i": @"drop", @"c": teal, @"tag": @62, @"key": kWCGKeyChatGlass, @"on": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-0，默认关
             @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
             @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"eye.slash", @"c": teal, @"tag": @41, @"key": kWCGKeyHideScreenshotForward, @"on": ^BOOL { return WCGHideScreenshotForwardEnabled(); }},
+            @{@"k": @"sw", @"t": @"移除截图AI处理", @"i": @"wand.and.stars", @"c": teal, @"tag": @61, @"key": kWCGKeyNoScreenshotAI, @"on": ^BOOL { return WCGNoScreenshotAIEnabled(); }},   // 0.1-0，默认关
             @{@"k": @"sw", @"t": @"隐藏备注下原群名", @"i": @"person.2", @"c": teal, @"tag": @42, @"key": kWCGKeyHideGroupOrigName, @"on": ^BOOL { return WCGHideGroupOrigNameEnabled(); }},
             @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": kWCGKeyFoldTopCount, @"min": @1, @"max": @20, @"int": @YES,
               @"get": ^CGFloat { return (CGFloat)WCGFoldTopCount(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d 个", (int)lround(v)]; },
@@ -614,7 +644,7 @@ static void WCGAttachDiagLongPress(UIView *v) {
     nameLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [header addSubview:nameLabel];
     UILabel *verLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 104, header.bounds.size.width, 14)];
-    verLabel.text = [NSString stringWithFormat:@"微信聊天增强 · %@", kWCGPluginVersion];
+    verLabel.text = [NSString stringWithFormat:@"WCGlow · %@", kWCGPluginVersion];   // 0.1-0：显示名「微信聊天增强」→ WCGlow
     verLabel.font = [UIFont systemFontOfSize:12];
     verLabel.textColor = [UIColor secondaryLabelColor];
     verLabel.textAlignment = NSTextAlignmentCenter;
@@ -916,6 +946,87 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+// 0.1-0：退群提示模板（{name} / {time}；清空 = 默认）
+- (void)wcgEditLeaveTemplate {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"提示模板" message:[NSString stringWithFormat:@"{name} = 退群的人（多人用「、」连），{time} = 时间。清空恢复默认：%@", kWCGLeaveDefaultTemplate] preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTemplate] ?: kWCGLeaveDefaultTemplate;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *wa = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        NSString *t = [wa.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        WCGSetPref(kWCGKeyLeaveTemplate, (t.length && ![t isEqualToString:kWCGLeaveDefaultTemplate]) ? t : nil);
+        [weakSelf.tableView reloadData];
+        WCGLeaveTipRefreshVisible();
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// 0.1-0：退群提示时间格式
+- (void)wcgShowLeaveTimeFormatPicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间格式" message:@"只影响之后插入的提示。" preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray *names = @[@"HH:mm", @"MM-dd HH:mm", @"yyyy-MM-dd HH:mm:ss"];
+    for (NSInteger i = 0; i < 3; i++) {
+        [alert addAction:[UIAlertAction actionWithTitle:names[(NSUInteger)i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(kWCGKeyLeaveTimeFormat, i ? @(i) : nil);
+            [weakSelf.tableView reloadData];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"自定义…" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        UIAlertController *ia = [UIAlertController alertControllerWithTitle:@"自定义时间格式" message:@"NSDateFormatter 格式，例如 M月d日 HH:mm" preferredStyle:UIAlertControllerStyleAlert];
+        [ia addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTimeCustom] ?: @"HH:mm"; }];
+        __weak UIAlertController *wi = ia;
+        [ia addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [ia addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a2) {
+            NSString *t = [wi.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            WCGSetPref(kWCGKeyLeaveTimeCustom, t.length ? t : nil);
+            WCGSetPref(kWCGKeyLeaveTimeFormat, t.length ? @3 : nil);
+            [weakSelf.tableView reloadData];
+        }]];
+        [weakSelf presentViewController:ia animated:YES completion:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)wcgShowLeaveNameLightColor { [self wcgShowLeaveColorPart:0 dark:NO]; }
+- (void)wcgShowLeaveNameDarkColor { [self wcgShowLeaveColorPart:0 dark:YES]; }
+- (void)wcgShowLeaveTimeLightColor { [self wcgShowLeaveColorPart:1 dark:NO]; }
+- (void)wcgShowLeaveTimeDarkColor { [self wcgShowLeaveColorPart:1 dark:YES]; }
+- (void)wcgShowLeaveTextLightColor { [self wcgShowLeaveColorPart:2 dark:NO]; }
+- (void)wcgShowLeaveTextDarkColor { [self wcgShowLeaveColorPart:2 dark:YES]; }
+// 0.1-0：和气泡颜色同一种选择方式（预设 + 自定义… 系统取色器；自定义存 #RRGGBB，保存走 wcgSaveBubbleColorFromPicker:）
+- (void)wcgShowLeaveColorPart:(NSInteger)part dark:(BOOL)dark {
+    NSString *key = WCGLeaveColorKey(part, dark);
+    NSString *title = [NSString stringWithFormat:@"%@颜色 · %@", @[@"名字", @"时间", @"其他文字"][(NSUInteger)part], dark ? @"深色模式" : @"浅色模式"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"默认（微信原样）" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        WCGSetPref(key, nil);
+        [weakSelf.tableView reloadData];
+        WCGLeaveTipRefreshVisible();
+    }]];
+    for (NSArray *p in WCGLeaveColorPresets()) {
+        NSString *hex = p[1];
+        [alert addAction:[UIAlertAction actionWithTitle:p[0] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(key, hex);
+            [weakSelf.tableView reloadData];
+            WCGLeaveTipRefreshVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"自定义…" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        UIColorPickerViewController *p = [[UIColorPickerViewController alloc] init];
+        p.supportsAlpha = NO;
+        p.title = title;
+        p.delegate = weakSelf;
+        objc_setAssociatedObject(p, &kWCGBubblePickerSideKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [weakSelf presentViewController:p animated:YES completion:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)wcgShowSwipeRightPicker { [self wcgShowSwipePickerLeft:NO]; }
 - (void)wcgShowSwipeLeftPicker { [self wcgShowSwipePickerLeft:YES]; }
 - (void)wcgShowSelfLightBubbleColorPicker { [self wcgShowBubbleColorPickerForSelf:YES dark:NO]; }
@@ -955,7 +1066,8 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     NSString *hex = [NSString stringWithFormat:@"#%02X%02X%02X", (int)lround(MIN(MAX(r, 0), 1) * 255), (int)lround(MIN(MAX(g, 0), 1) * 255), (int)lround(MIN(MAX(b, 0), 1) * 255)];
     WCGSetPref(key, hex);
     [self.tableView reloadData];
-    WCGBubbleRefreshVisible();
+    if ([key hasPrefix:@"WCGlowLeave"]) WCGLeaveTipRefreshVisible();   // 0.1-0：退群提示颜色也用这个取色器
+    else WCGBubbleRefreshVisible();
 }
 - (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)p { [self wcgSaveBubbleColorFromPicker:p]; }
 - (void)colorPickerViewController:(UIColorPickerViewController *)p didSelectColor:(UIColor *)color continuously:(BOOL)continuously {
@@ -1335,7 +1447,7 @@ static void WCGPanelLayoutFooter(UITableView *tv, UILabel *l) {
     self.tableView = tv;
     NSString *nick = WCGSelfNickName();
     self.wcgHeaderBar = WCGPanelHeaderBar(self, nick.length ? nick : @"WCGlow",
-        [NSString stringWithFormat:@"微信聊天增强 · %@", kWCGPluginVersion], NO);
+        [NSString stringWithFormat:@"WCGlow · %@", kWCGPluginVersion], NO);   // 0.1-0：显示名改 WCGlow
     @try {
         NSString *usr = nil;
         WCGSelfHeadInfo(&usr, NULL);
@@ -1803,7 +1915,7 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
         [header addSubview:sf];
         UILabel *ver = [[UILabel alloc] initWithFrame:CGRectMake(0, 50, header.bounds.size.width, 16)];
         ver.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        ver.text = [NSString stringWithFormat:@"微信聊天增强 · %@ · 即改即生效", kWCGPluginVersion];
+        ver.text = [NSString stringWithFormat:@"WCGlow · %@ · 即改即生效", kWCGPluginVersion];   // 0.1-0：显示名改 WCGlow
         ver.font = [UIFont systemFontOfSize:12];
         ver.textColor = [UIColor secondaryLabelColor];
         ver.textAlignment = NSTextAlignmentCenter;

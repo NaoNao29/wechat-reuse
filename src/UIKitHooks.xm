@@ -248,6 +248,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
         return;
     }
     %orig;
+    if (vc && WCGHideAIEmojiEnabled()) { @try { WCGEmojiSearchVCSeen(vc); } @catch (__unused NSException *e) {} }   // 0.1-0：表情搜索页弹出（开关关着什么都不做）
 }
 // r6：搜索页关掉时，把聊天页截图垫在搜索页下面，收起动画露出来的是聊天页而不是群详情页
 - (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {
@@ -333,6 +334,7 @@ char kWCGResTblKey, kWCGResPendKey, kWCGResDoneKey;
     %orig;
     if (gWCGSearchNavSub) gWCGCardLayoutAt = CACurrentMediaTime();   // 0.0-8 B2
     @try { if (WCGNoSeparatorEnabled() && self.separatorStyle != UITableViewCellSeparatorStyleNone) self.separatorStyle = UITableViewCellSeparatorStyleNone; } @catch (__unused NSException *e) {}
+    if (gWCGChatGlassTouchedN || WCGChatGlassEnabled()) { @try { WCGChatGlassTableTick(self); } @catch (__unused NSException *e) {} }   // 0.1-0：聊天页液态玻璃：消息表格上下伸（只管记过号的表格）
     // r24：主面板结果列表：每次布局（新行就是这时加进来的）马上做
     if (gWCGSearchSheetVC && WCGSearchResultTable(self)) {
         @try {
@@ -384,6 +386,7 @@ char kWCGResTblKey, kWCGResPendKey, kWCGResDoneKey;
     if (gWCGSearchNavSub) gWCGCardLayoutAt = CACurrentMediaTime();   // 0.0-8 B2
     if (WCGNoSeparatorEnabled()) { @try { WCGHideHairlinesIn(self, 3); } @catch (__unused NSException *e) {} }
     if (gWCGSearchSheetVC || gWCGSearchNavSub) { @try { WCGSearchResultCellHook(self, @"willDisplay"); } @catch (__unused NSException *e) {} }   // r24
+    if (WCGLeaveMonitorEnabled()) { @try { WCGLeaveTipCellApply(self); } @catch (__unused NSException *e) {} }   // 0.1-0：退群提示上色 + 点名字（开关关着不进）
 }
 - (void)didMoveToWindow {
     %orig;

@@ -525,3 +525,27 @@ BOOL WCGLeaveMonitorEnabled(void);
 NSArray<NSString *> *WCGLeaveWhitelist(void);
 NSInteger WCGLeaveScope(void);
 void WCGLeaveHooksInstall(void);
+
+// 0.1-0：隐藏「AI找表情」（src/EmojiSearch.xm；开关 tag 60）
+BOOL WCGHideAIEmojiEnabled(void);
+void WCGEmojiSearchVCSeen(UIViewController *vc);
+void WCGEmojiAIHooksInstallLearned(void);
+
+// 0.1-0：移除截图「AI处理」（src/ScreenshotAI.xm；开关 tag 61）
+BOOL WCGNoScreenshotAIEnabled(void);
+void WCGShotAIInstall(void);
+
+// 0.1-0：退群提示自定义（src/LeaveMonitor.xm）
+extern NSString * const kWCGLeaveDefaultTemplate;
+NSString *WCGLeaveTimePattern(void);
+NSString *WCGLeaveColorKey(NSInteger part, BOOL dark);
+void WCGLeaveTipCellApply(UITableViewCell *cell);
+void WCGLeaveTipRefreshVisible(void);
+
+// 0.1-0：聊天页液态玻璃（src/ChatGlass.xm；开关 tag 62）
+extern NSUInteger gWCGChatGlassTouchedN;
+BOOL WCGChatGlassEnabled(void);
+BOOL WCGChatGlassWantsTool(UIView *tool);
+void WCGChatGlassBarHook(UIView *tool);
+void WCGChatGlassTableTick(UITableView *tv);
+void WCGChatGlassInstall(void);

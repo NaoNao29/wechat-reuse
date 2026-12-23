@@ -827,7 +827,8 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 - (void)layoutSubviews {
     %orig;
     if (WCGNoSeparatorEnabled()) { @try { WCGHideHairlinesIn(self, 2); } @catch (__unused NSException *e) {} }   // 0.0-7：输入栏上边的线
-    @try { WCGChatInputGlassHook(self); } @catch (__unused NSException *e) {}   // 0.0-8 A8；r25：只在套进卡片的聊天页（里面自己判断）；r27：先于「+」自愈，玻璃不会再挡住它
+    @try { WCGChatInputGlassHook(self); } @catch (__unused NSException *e) {}   // 0.0-8 A8；r25：只在套进卡片的聊天页（里面自己判断）；r27：先于「+」自愈，玻璃不会再挡住它；0.1-0：聊天页液态玻璃开着的普通聊天页也做
+    if (gWCGChatGlassTouchedN || WCGChatGlassEnabled()) { @try { WCGChatGlassBarHook(self); } @catch (__unused NSException *e) {} }   // 0.1-0：聊天页液态玻璃：输入栏灰底（关掉时换回）
     @try { WCGEmojiSearchEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.0-9：表情按钮长按（开关关着时只拿掉我们的手势）
     @try { WCGPlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）；r27：手势缺了不受 1 秒节流
     @try {
