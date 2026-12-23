@@ -1,13 +1,13 @@
-// WeChatReuse · SearchSwipeBack
+// WCGlow · SearchSwipeBack
 // 面板右滑返回、系统 pop 过渡去暗层
-// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
-#import "Reuse.h"
+#import "WCG.h"
 
 // ================= r17：面板右滑返回（开关「面板右滑返回」，默认关）=================
 // 跟手：卡片随手指右移，过 1/3 宽或速度够快就返回，否则弹回。主面板（第一层）右滑 = 和 ✕ 一样关面板。
 // 手指按在横向滚动条（没到最左）、输入框、滑杆上不触发。
-@interface ReuseSearchSwipeBack : NSObject <UIGestureRecognizerDelegate>
+@interface WCGSearchSwipeBack : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *touchView;
 @property (nonatomic, weak) UIViewController *target;
 @property (nonatomic, assign) NSInteger level;   // 1 主面板 2 卡片子页 3 present 子页 4 搜索页里 push 的子页
@@ -16,29 +16,29 @@
 + (instancetype)shared;
 - (void)onPan:(UIPanGestureRecognizer *)g;
 @end
-@implementation ReuseSearchSwipeBack
-+ (instancetype)shared { static ReuseSearchSwipeBack *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [ReuseSearchSwipeBack new]; }); return s; }
+@implementation WCGSearchSwipeBack
++ (instancetype)shared { static WCGSearchSwipeBack *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGSearchSwipeBack new]; }); return s; }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
-    if (!ReuseSearchPanelSwipeBackEnabled() || !ReuseSearchPanelEnabled()) return NO;
+    if (!WCGSearchPanelSwipeBackEnabled() || !WCGSearchPanelEnabled()) return NO;
     self.touchView = t.view;
     return YES;
 }
 - (UIViewController *)levelFor:(UIView *)gv level:(NSInteger *)lv {
     *lv = 0;
     UIResponder *r = gv.nextResponder;
-    if ([r isKindOfClass:[ReuseSearchCardHost class]]) { *lv = 2; return (UIViewController *)r; }
-    UIViewController *sub = gReuseSearchSubVC;
+    if ([r isKindOfClass:[WCGSearchCardHost class]]) { *lv = 2; return (UIViewController *)r; }
+    UIViewController *sub = gWCGSearchSubVC;
     if (sub && gv == sub.view) { *lv = 3; return sub; }
-    UIViewController *vc = gReuseSearchSheetVC;
+    UIViewController *vc = gWCGSearchSheetVC;
     if (vc && gv == vc.view) {
-        UIViewController *ps = ReuseSearchPushedSub(vc);
+        UIViewController *ps = WCGSearchPushedSub(vc);
         if (ps) { *lv = 4; return ps; }
         *lv = 1; return vc;
     }
     return nil;
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (![g isKindOfClass:[UIPanGestureRecognizer class]] || !ReuseSearchPanelSwipeBackEnabled() || gReuseSearchSheetAnimating) return NO;
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]] || !WCGSearchPanelSwipeBackEnabled() || gWCGSearchSheetAnimating) return NO;
     UIPanGestureRecognizer *p = (UIPanGestureRecognizer *)g;
     CGPoint vel = [p velocityInView:p.view];
     if (vel.x <= 0 || vel.x < fabs(vel.y) * 1.2) return NO;
@@ -53,8 +53,8 @@
     NSInteger lv = 0;
     UIViewController *t = [self levelFor:p.view level:&lv];
     if (!t || lv == 0) return NO;
-    if (lv == 2 && ((ReuseSearchCardHost *)t).plain) return NO;
-    if (lv == 1 && ([ReuseSearchPanelSettings shared].pop || gReuseSearchNavSub || !CGAffineTransformIsIdentity(t.view.transform))) return NO;
+    if (lv == 2 && ((WCGSearchCardHost *)t).plain) return NO;
+    if (lv == 1 && ([WCGSearchPanelSettings shared].pop || gWCGSearchNavSub || !CGAffineTransformIsIdentity(t.view.transform))) return NO;
     self.level = lv;
     self.target = t;
     return YES;
@@ -62,20 +62,20 @@
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
 // 面板里的列表/滚动条要等右滑先判定失败（竖着拖时右滑马上失败，列表照常滚）
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o {
-    if (!ReuseSearchPanelSwipeBackEnabled()) return NO;
+    if (!WCGSearchPanelSwipeBackEnabled()) return NO;
     if (![o.view isKindOfClass:[UIScrollView class]] || o != ((UIScrollView *)o.view).panGestureRecognizer) return NO;
     return [o.view isDescendantOfView:g.view];
 }
 - (void)apply:(CGFloat)tx width:(CGFloat)W {
     if (self.level == 1) {
         UIViewController *vc = self.target;
-        ReuseSearchSheetSetFx(vc, 1, tx, 0);
-        gReuseSearchSheetDim.alpha = 1 - 0.5 * MIN(1, tx / MAX(1, W));
+        WCGSearchSheetSetFx(vc, 1, tx, 0);
+        gWCGSearchSheetDim.alpha = 1 - 0.5 * MIN(1, tx / MAX(1, W));
         return;
     }
     CGAffineTransform t = CGAffineTransformMakeTranslation(tx, 0);
     for (UIView *x in self.moving) x.transform = t;
-    if (self.level == 2 && [self.target isKindOfClass:[ReuseSearchCardHost class]]) [(ReuseSearchCardHost *)self.target prevLiveSetP:tx / MAX(1, W) width:W];   // r26：视差
+    if (self.level == 2 && [self.target isKindOfClass:[WCGSearchCardHost class]]) [(WCGSearchCardHost *)self.target prevLiveSetP:tx / MAX(1, W) width:W];   // r26：视差
 }
 - (void)onPan:(UIPanGestureRecognizer *)g {
     UIView *ref = g.view.window ?: g.view;
@@ -89,7 +89,7 @@
         [hg prepare];
         self.haptic = hg;
         if (lv == 2) {
-            ReuseSearchCardHost *h = (ReuseSearchCardHost *)self.target;
+            WCGSearchCardHost *h = (WCGSearchCardHost *)self.target;
             h.swiping = YES;
             [mv addObjectsFromArray:[h movingViews]];   // r22：含卡片自带的不透明底（r20：头像和输入框都在胶囊里）
             // r26：真的上一页一开始就在下面（卡片页的视图 / 主面板各层），视差 −30% → 0；放不进来才走 r25 的 showPrev
@@ -98,41 +98,41 @@
             UIViewController *sub = self.target;
             UIView *c = sub.view.superview;
             if (sub.view) [mv addObject:sub.view];
-            if (gReuseSearchSubBg.superview == c && c) [mv addObject:gReuseSearchSubBg];
-            for (UIView *b in @[gReuseSearchBack ?: [NSNull null], gReuseSearchClose ?: [NSNull null], gReuseSearchRightProxy ?: [NSNull null]])
+            if (gWCGSearchSubBg.superview == c && c) [mv addObject:gWCGSearchSubBg];
+            for (UIView *b in @[gWCGSearchBack ?: [NSNull null], gWCGSearchClose ?: [NSNull null], gWCGSearchRightProxy ?: [NSNull null]])
                 if ((id)b != [NSNull null] && b.superview == c && c) [mv addObject:b];
         } else if (lv == 4) {
             UIViewController *ps = self.target;
             if (ps.view) [mv addObject:ps.view];
         }
         self.moving = mv;
-        ReuseDiagLog([NSString stringWithFormat:@"search swipe back begin level=%ld views=%lu", (long)lv, (unsigned long)mv.count]);
+        WCGDiagLog([NSString stringWithFormat:@"search swipe back begin level=%ld views=%lu", (long)lv, (unsigned long)mv.count]);
         [self apply:tx width:W];
         return;
     }
     if (st == UIGestureRecognizerStateChanged) { [self apply:tx width:W]; return; }
     if (st != UIGestureRecognizerStateEnded && st != UIGestureRecognizerStateCancelled && st != UIGestureRecognizerStateFailed) return;
     BOOL commit = st == UIGestureRecognizerStateEnded && (tx > W / 3.0 || vx > 800) && vx > -200;
-    ReuseDiagLog([NSString stringWithFormat:@"search swipe back %@ level=%ld p=%.2f v=%.0f", commit ? @"commit" : @"cancel", (long)lv, tx / W, vx]);
+    WCGDiagLog([NSString stringWithFormat:@"search swipe back %@ level=%ld p=%.2f v=%.0f", commit ? @"commit" : @"cancel", (long)lv, tx / W, vx]);
     if (commit) {
         UIImpactFeedbackGenerator *hg = self.haptic ?: [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         [hg impactOccurred];
-        ReuseDiagLog([NSString stringWithFormat:@"search pop haptic via=swipe level=%ld", (long)lv]);
+        WCGDiagLog([NSString stringWithFormat:@"search pop haptic via=swipe level=%ld", (long)lv]);
     }
     self.haptic = nil;
     if (lv == 1) {
         UIViewController *vc = self.target;
-        if (commit && vc) { ReuseSearchSheetCloseAll(); return; }   // 和 ✕ 一样（收起动画从当前位置接着走）
+        if (commit && vc) { WCGSearchSheetCloseAll(); return; }   // 和 ✕ 一样（收起动画从当前位置接着走）
         [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
-            ReuseSearchSheetSetFx(vc, 1, 0, 0);
-            gReuseSearchSheetDim.alpha = 1;
+            WCGSearchSheetSetFx(vc, 1, 0, 0);
+            gWCGSearchSheetDim.alpha = 1;
         } completion:nil];
         return;
     }
     NSArray *mv = self.moving;
     self.moving = nil;
     UIViewController *t = self.target;
-    ReuseSearchCardHost *host = lv == 2 ? (ReuseSearchCardHost *)t : nil;
+    WCGSearchCardHost *host = lv == 2 ? (WCGSearchCardHost *)t : nil;
     void (^reset)(void) = ^{
         for (UIView *x in mv) x.transform = CGAffineTransformIdentity;
         host.swiping = NO;
@@ -141,7 +141,7 @@
         // r26：真上一页：弹簧收尾（阻尼 0.9、0.35 秒），提交 = 卡片滑出、上一页视差回 0，再无动画 pop（不盖截图、不淡入）；取消 = 弹回
         CGFloat rem = commit ? MAX(1, W - tx) : MAX(1, tx);
         CGFloat iv = MIN(30, (commit ? MAX(0, vx) : MAX(0, -vx)) / rem);   // 只接同方向的手指速度
-        ReuseDiagLog([NSString stringWithFormat:@"search pop live %@ snap=0 anim=spring p=%.2f", commit ? @"commit" : @"cancel", tx / MAX(1, W)]);
+        WCGDiagLog([NSString stringWithFormat:@"search pop live %@ snap=0 anim=spring p=%.2f", commit ? @"commit" : @"cancel", tx / MAX(1, W)]);
         [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:iv options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
             for (UIView *x in mv) x.transform = commit ? CGAffineTransformMakeTranslation(W, 0) : CGAffineTransformIdentity;
             [host prevLiveSetP:commit ? 1 : 0 width:W];
@@ -163,9 +163,9 @@
         for (UIView *x in mv) x.transform = CGAffineTransformMakeTranslation(W, 0);
     } completion:^(__unused BOOL f) {
         @try {
-            if (lv == 2) { ReuseSearchCardHostPopClean(host); reset(); [host hidePrev]; }   // r22：无交叉淡入
+            if (lv == 2) { WCGSearchCardHostPopClean(host); reset(); [host hidePrev]; }   // r22：无交叉淡入
             else if (lv == 3) {
-                UINavigationController *sn = ReuseSearchFindNav(t);
+                UINavigationController *sn = WCGSearchFindNav(t);
                 if (sn && sn.viewControllers.count > 1) { reset(); [sn popViewControllerAnimated:NO]; }
                 else [t dismissViewControllerAnimated:NO completion:reset];
             } else {
@@ -178,9 +178,9 @@
 }
 @end
 // ================= r22：面板里的系统 pop 过渡：去掉 UIKit 暗层 / 阴影，跟手完成时轻震 =================
-static char kReusePopWatchKey;
-static UIImpactFeedbackGenerator *gReusePopHaptic = nil;
-static NSUInteger ReuseSearchPopDimClean(UIView *root, NSUInteger *shadowOut) {
+static char kWCGPopWatchKey;
+static UIImpactFeedbackGenerator *gWCGPopHaptic = nil;
+static NSUInteger WCGSearchPopDimClean(UIView *root, NSUInteger *shadowOut) {
     NSUInteger dim = 0, sh = 0;
     if (root) {
         NSMutableArray *st = [NSMutableArray arrayWithObject:@[root, @0]];
@@ -210,33 +210,33 @@ static NSUInteger ReuseSearchPopDimClean(UIView *root, NSUInteger *shadowOut) {
     if (shadowOut) *shadowOut = sh;
     return dim;
 }
-static BOOL ReuseSearchNavInPanel(UINavigationController *nav) {
-    if (!nav || !ReuseSearchPanelEnabled()) return NO;
-    UIViewController *sv = gReuseSearchSheetVC;
+static BOOL WCGSearchNavInPanel(UINavigationController *nav) {
+    if (!nav || !WCGSearchPanelEnabled()) return NO;
+    UIViewController *sv = gWCGSearchSheetVC;
     if (!sv) return NO;
-    for (UIViewController *x in nav.viewControllers) if ([x isKindOfClass:[ReuseSearchCardHost class]]) return YES;
+    for (UIViewController *x in nav.viewControllers) if ([x isKindOfClass:[WCGSearchCardHost class]]) return YES;
     if (nav == sv || nav == sv.navigationController) return YES;
     if (sv.isViewLoaded && nav.isViewLoaded && [nav.view isDescendantOfView:sv.view]) return YES;
-    UIViewController *sub = gReuseSearchSubVC;
+    UIViewController *sub = gWCGSearchSubVC;
     if (sub && (nav == sub || nav == sub.navigationController || (sub.isViewLoaded && nav.isViewLoaded && [nav.view isDescendantOfView:sub.view]))) return YES;
     return NO;
 }
-void ReuseSearchPopTransitionWatch(UINavigationController *nav, NSString *via) {
-    if (!ReuseSearchNavInPanel(nav)) return;
+void WCGSearchPopTransitionWatch(UINavigationController *nav, NSString *via) {
+    if (!WCGSearchNavInPanel(nav)) return;
     id<UIViewControllerTransitionCoordinator> tc = nav.transitionCoordinator;
     if (!tc) return;
     id tco = (id)tc;
-    if (objc_getAssociatedObject(tco, &kReusePopWatchKey)) return;   // 同一次过渡只装一次
-    objc_setAssociatedObject(tco, &kReusePopWatchKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (objc_getAssociatedObject(tco, &kWCGPopWatchKey)) return;   // 同一次过渡只装一次
+    objc_setAssociatedObject(tco, &kWCGPopWatchKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (tc.isInteractive) {
-        gReusePopHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-        [gReusePopHaptic prepare];
+        gWCGPopHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [gWCGPopHaptic prepare];
     }
     NSString *v2 = [via copy] ?: @"?";
     __block NSUInteger dimN = 0, shN = 0;
     void (^clean)(UIView *) = ^(UIView *cv) {
         NSUInteger s2 = 0;
-        NSUInteger d2 = ReuseSearchPopDimClean(cv, &s2);
+        NSUInteger d2 = WCGSearchPopDimClean(cv, &s2);
         dimN += d2; shN += s2;
     };
     clean(tc.containerView);
@@ -248,19 +248,19 @@ void ReuseSearchPopTransitionWatch(UINavigationController *nav, NSString *via) {
         BOOL cancelled = ctx.isCancelled;
         BOOL inter = ctx.initiallyInteractive;
         if (!cancelled && inter) {
-            UIImpactFeedbackGenerator *hg = gReusePopHaptic ?: [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            UIImpactFeedbackGenerator *hg = gWCGPopHaptic ?: [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
             [hg impactOccurred];
-            ReuseDiagLog([NSString stringWithFormat:@"search pop haptic via=interactive %@", v2]);
+            WCGDiagLog([NSString stringWithFormat:@"search pop haptic via=interactive %@", v2]);
         }
-        gReusePopHaptic = nil;
-        ReuseDiagLog([NSString stringWithFormat:@"search pop transition clean dim=%lu shadow=%lu via=%@ interactive=%d cancelled=%d", (unsigned long)dimN, (unsigned long)shN, v2, inter ? 1 : 0, cancelled ? 1 : 0]);
+        gWCGPopHaptic = nil;
+        WCGDiagLog([NSString stringWithFormat:@"search pop transition clean dim=%lu shadow=%lu via=%@ interactive=%d cancelled=%d", (unsigned long)dimN, (unsigned long)shN, v2, inter ? 1 : 0, cancelled ? 1 : 0]);
     }];
 }
-void ReuseSearchSwipeInstall(UIView *v) {
-    if (!v || objc_getAssociatedObject(v, &kReuseSwipeInstalledKey)) return;
-    UIPanGestureRecognizer *p = [[UIPanGestureRecognizer alloc] initWithTarget:[ReuseSearchSwipeBack shared] action:@selector(onPan:)];
-    p.delegate = [ReuseSearchSwipeBack shared];
+void WCGSearchSwipeInstall(UIView *v) {
+    if (!v || objc_getAssociatedObject(v, &kWCGSwipeInstalledKey)) return;
+    UIPanGestureRecognizer *p = [[UIPanGestureRecognizer alloc] initWithTarget:[WCGSearchSwipeBack shared] action:@selector(onPan:)];
+    p.delegate = [WCGSearchSwipeBack shared];
     p.maximumNumberOfTouches = 1;
     [v addGestureRecognizer:p];
-    objc_setAssociatedObject(v, &kReuseSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, &kWCGSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

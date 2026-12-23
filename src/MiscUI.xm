@@ -1,15 +1,15 @@
-// WeChatReuse · MiscUI
-// 其他界面：置顶折叠、表情包圆角、截图转发隐藏、头像圆角 / 隐藏原群名（ReuseApplyCellExtras）、聊天页搜索按钮、副标题、铃铛、标题居中（MMTitleView）、分割线工具 ReuseHideHairlinesIn
-// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+// WCGlow · MiscUI
+// 其他界面：置顶折叠、表情包圆角、截图转发隐藏、头像圆角 / 隐藏原群名（WCGApplyCellExtras）、聊天页搜索按钮、副标题、铃铛、标题居中（MMTitleView）、分割线工具 WCGHideHairlinesIn
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
-#import "Reuse.h"
+#import "WCG.h"
 
 // v51：主页置顶折叠——阈值是 MainSessionMgr 上的可写属性，默认 7。
 // 直接 hook getter 返回设置页的值，微信每次判断折不折都走这里，
 // 不怕实现里别处又把它改回 7。
 %hook MainSessionMgr
 - (long long)minTopCountToFold {
-    return ReuseFoldTopCount();
+    return WCGFoldTopCount();
 }
 %end
 
@@ -26,7 +26,7 @@
         if (imgView) {
             // v52：底色清掉，防透明表情的角透出白色（跟图片消息同理）。
             imgView.backgroundColor = [UIColor clearColor];
-            imgView.layer.cornerRadius = ReuseEmoticonCornerRadius();
+            imgView.layer.cornerRadius = WCGEmoticonCornerRadius();
             imgView.layer.masksToBounds = YES;
         }
     } @catch (__unused NSException *e) {}
@@ -41,12 +41,97 @@
         if (imgView) {
             // v52：底色清掉，防透明表情的角透出白色（跟图片消息同理）。
             imgView.backgroundColor = [UIColor clearColor];
-            imgView.layer.cornerRadius = ReuseEmoticonCornerRadius();
+            imgView.layer.cornerRadius = WCGEmoticonCornerRadius();
             imgView.layer.masksToBounds = YES;
         }
     } @catch (__unused NSException *e) {}
 }
 %end
+
+// ---------- 0.0-9：图片 / 视频消息缩略图圆角 ----------
+// 只认聊天 cell（类名含 ImageMessageCellView / VideoMessageCellView，不含 Emoticon；类名是猜的，按包含判断），
+// 不碰全屏查看器。缩略图 = cell 里面积最大的 UIImageView（≥44pt，跳过头像类），记弱引用，只在值变了才改 layer。
+// 滑杆 0 = 不动：之前改过的恢复成原样（原 cornerRadius / masksToBounds 记在视图上）。
+static char kWCGMediaThumbKey;    // cell 上：缩略图（弱引用盒子）
+static char kWCGMediaOrigKey;     // 缩略图上：改之前的 @[cornerRadius, masksToBounds]
+static int gWCGMediaLogN = 0;
+static BOOL WCGMediaCellClass(Class c) {
+    static NSMutableDictionary *cache = nil;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    NSString *cn = NSStringFromClass(c);
+    NSNumber *hit = cache[cn];
+    if (hit) return hit.boolValue;
+    BOOL yes = ([cn containsString:@"ImageMessageCellView"] || [cn containsString:@"VideoMessageCellView"]) && ![cn containsString:@"Emoticon"];
+    cache[cn] = @(yes);
+    return yes;
+}
+static UIImageView *WCGMediaFindThumb(UIView *cellView) {
+    UIImageView *best = nil; CGFloat area = 0;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[cellView, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 200) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != cellView) {
+            if (x.hidden || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR26) || x.tag == kWCGAntiRecallLabelTag) continue;
+            if ([NSStringFromClass([x class]) containsString:@"Head"]) continue;   // 头像
+            if ([x isKindOfClass:[UIImageView class]]) {
+                CGSize z = x.bounds.size;
+                CGFloat a = z.width * z.height;
+                if (z.width >= 44 && z.height >= 44 && a > area) { area = a; best = (UIImageView *)x; }
+            }
+        }
+        if (d < 6) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+    }
+    return best;
+}
+void WCGMediaCornerApply(UIView *cellView) {
+    if (!cellView || !WCGMediaCellClass([cellView class])) return;
+    CGFloat r = WCGMediaCornerRadius();
+    WCGWeakBox *box = objc_getAssociatedObject(cellView, &kWCGMediaThumbKey);
+    UIImageView *thumb = (UIImageView *)box.view;
+    if (r <= 0 && !thumb) return;   // 没改过、也不用改
+    if (!thumb || ![thumb isDescendantOfView:cellView] || thumb.hidden) {
+        UIImageView *found = WCGMediaFindThumb(cellView);
+        if (thumb && thumb != found) {   // 换了视图：旧的放回原样
+            NSArray *o = objc_getAssociatedObject(thumb, &kWCGMediaOrigKey);
+            if (o) { thumb.layer.cornerRadius = [o[0] doubleValue]; thumb.layer.masksToBounds = [o[1] boolValue]; objc_setAssociatedObject(thumb, &kWCGMediaOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        }
+        thumb = found;
+        if (!box) { box = [WCGWeakBox new]; objc_setAssociatedObject(cellView, &kWCGMediaThumbKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        box.view = thumb;
+        if (thumb && gWCGMediaLogN++ < 6) WCGDiagLog([NSString stringWithFormat:@"media corner cell=%@ thumb=%@ %@", NSStringFromClass([cellView class]), NSStringFromClass([thumb class]), NSStringFromCGSize(thumb.bounds.size)]);
+    }
+    if (!thumb) return;
+    NSArray *orig = objc_getAssociatedObject(thumb, &kWCGMediaOrigKey);
+    if (r <= 0) {
+        if (orig) {
+            thumb.layer.cornerRadius = [orig[0] doubleValue];
+            thumb.layer.masksToBounds = [orig[1] boolValue];
+            objc_setAssociatedObject(thumb, &kWCGMediaOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (!orig) objc_setAssociatedObject(thumb, &kWCGMediaOrigKey, @[@(thumb.layer.cornerRadius), @(thumb.layer.masksToBounds)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (fabs(thumb.layer.cornerRadius - r) > 0.01) thumb.layer.cornerRadius = r;
+    if (!thumb.layer.masksToBounds) thumb.layer.masksToBounds = YES;
+    if (thumb.layer.cornerCurve != kCACornerCurveContinuous) thumb.layer.cornerCurve = kCACornerCurveContinuous;
+}
+// 滑杆拖动时：当前窗口里看得见的消息 cell 重新排一次
+void WCGMediaCornerRefreshVisible(void) {
+    @try {
+        UIViewController *chatVC = nil;
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (chatVC) break;
+        }
+        UITableView *tv = chatVC ? WCGFindTableView(chatVC.view) : nil;
+        for (UITableViewCell *c in tv.visibleCells) {
+            UIView *cv = WCGFindMsgCellViewIn(c.contentView, 5);
+            if (cv) WCGMediaCornerApply(cv);
+        }
+    } @catch (__unused NSException *e) {}
+}
 
 // 截图后右下角的「转发截图」入口（MMScreenShotForwardView 装着 entries，
 // 每项 MMScreenShotEntry 有 title）。开关打开时把标题带「转发」的项拿掉，
@@ -55,7 +140,7 @@
 - (void)configureWithEntries:(id)entries {
     NSMutableArray *kept = nil;   // 0.0-8 A8：先在 @try 里算好，%orig 在外面
     @try {
-        if (ReuseHideScreenshotForwardEnabled() && [entries isKindOfClass:[NSArray class]]) {
+        if (WCGHideScreenshotForwardEnabled() && [entries isKindOfClass:[NSArray class]]) {
             kept = [NSMutableArray array];
             for (id e in (NSArray *)entries) {
                 NSString *title = nil;
@@ -74,7 +159,7 @@
 }
 - (void)layoutSubviews {
     %orig;
-    @try { if (ReuseHideScreenshotForwardEnabled()) {   // 0.0-8 A8
+    @try { if (WCGHideScreenshotForwardEnabled()) {   // 0.0-8 A8
         NSArray *entries = nil;
         @try { entries = [self valueForKey:@"entries"]; } @catch (__unused NSException *e) {}
         BOOL anyVisible = NO;
@@ -87,14 +172,14 @@
     } } @catch (__unused NSException *e) {}
 }
 %end
-__weak UIViewController *gReuseSearchVC = nil;
-void ReuseApplyCellExtras(UIView *cellView) {
-    if (ReuseRoundAvatarEnabled()) {
+__weak UIViewController *gWCGSearchVC = nil;
+void WCGApplyCellExtras(UIView *cellView) {
+    if (WCGRoundAvatarEnabled()) {
         id head = nil;
         @try { head = [(CommonMessageCellView *)cellView getHeadImageView]; } @catch (__unused NSException *e) {}
         if ([head isKindOfClass:[UIView class]]) {
             UIView *hv = (UIView *)head;
-            CGFloat ar = ReuseAvatarCornerRadius();   // 0.0-8：读一次
+            CGFloat ar = WCGAvatarCornerRadius();   // 0.0-8：读一次
             hv.layer.cornerRadius = ar;
             hv.layer.masksToBounds = YES;
             for (UIView *sub in hv.subviews) {
@@ -103,18 +188,18 @@ void ReuseApplyCellExtras(UIView *cellView) {
             }
         }
     }
-    if (!objc_getAssociatedObject(cellView, &kReuseSwipeInstalledKey)) {
-        objc_setAssociatedObject(cellView, &kReuseSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:[ReuseFeatureHelper shared] action:@selector(onPan:)];
+    if (!objc_getAssociatedObject(cellView, &kWCGSwipeInstalledKey)) {
+        objc_setAssociatedObject(cellView, &kWCGSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:[WCGFeatureHelper shared] action:@selector(onPan:)];
         // 横滑一旦被认定，就取消这次触摸，不会再「点进」图片/视频/文件
         pan.cancelsTouchesInView = YES;
-        pan.delegate = [ReuseFeatureHelper shared];
+        pan.delegate = [WCGFeatureHelper shared];
         [cellView addGestureRecognizer:pan];
     }
     // 0.0-6 修：快速定位。8.0.81 点引用块不一定走 handleTapReferMessage（有时直接打开/放大），
     // 所以在引用块上挂我们自己的点按，并让微信原来的点按等我们失败后才生效。
     UIView *referView = nil;
-    if (ReuseQuoteLocateEnabled() || ReuseQuoteRoundEnabled()) {
+    if (WCGQuoteLocateEnabled() || WCGQuoteRoundEnabled()) {
         NSMutableArray *stack = [NSMutableArray arrayWithArray:cellView.subviews];
         int guard = 0;
         while (stack.count && guard++ < 400) {
@@ -124,8 +209,8 @@ void ReuseApplyCellExtras(UIView *cellView) {
         }
     }
     // r4：引用块灰底圆角，值跟随「气泡圆角」。灰底可能在引用块本身，也可能是铺满它的子视图（背景图）
-    if (referView && ReuseQuoteRoundEnabled()) {
-        CGFloat qr = ReuseBubbleCornerRadius();
+    if (referView && WCGQuoteRoundEnabled()) {
+        CGFloat qr = WCGBubbleCornerRadius();
         if (referView.bounds.size.height > 0) qr = MIN(qr, referView.bounds.size.height / 2.0);
         referView.layer.cornerRadius = qr;
         referView.layer.cornerCurve = kCACornerCurveContinuous;
@@ -138,17 +223,17 @@ void ReuseApplyCellExtras(UIView *cellView) {
             }
         }
     }
-    if (ReuseQuoteLocateEnabled()) {
+    if (WCGQuoteLocateEnabled()) {
         static char kReferTapKey;
         UIView *refer = referView;
         if (refer) {
             UITapGestureRecognizer *mine = objc_getAssociatedObject(refer, &kReferTapKey);
             if (!mine) {
-                mine = [[UITapGestureRecognizer alloc] initWithTarget:[ReuseFeatureHelper shared] action:@selector(onReferTap:)];
+                mine = [[UITapGestureRecognizer alloc] initWithTarget:[WCGFeatureHelper shared] action:@selector(onReferTap:)];
                 refer.userInteractionEnabled = YES;
                 [refer addGestureRecognizer:mine];
                 objc_setAssociatedObject(refer, &kReferTapKey, mine, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                ReuseDiagLog([NSString stringWithFormat:@"refer view=%@", NSStringFromClass([refer class])]);
+                WCGDiagLog([NSString stringWithFormat:@"refer view=%@", NSStringFromClass([refer class])]);
             }
             // 引用块及其上层直到消息视图的其它点按，都排在我们后面
             for (UIView *v = refer; v; v = v.superview) {
@@ -163,12 +248,12 @@ void ReuseApplyCellExtras(UIView *cellView) {
     }
 }
 
-void ReuseInstallChatSearchButton(UIViewController *vc) {
-    if (!ReuseChatSearchButtonEnabled()) return;
+void WCGInstallChatSearchButton(UIViewController *vc) {
+    if (!WCGChatSearchButtonEnabled()) return;
     if (![vc respondsToSelector:@selector(onSearchButton:)]) return;
     NSMutableArray *items = [NSMutableArray arrayWithArray:vc.navigationItem.rightBarButtonItems ?: @[]];
-    for (UIBarButtonItem *it in items) if (it.tag == kReuseTagChatSearchBtn) return;
-    ReuseDiagLog([NSString stringWithFormat:@"search install items=%lu vc=%@", (unsigned long)items.count, NSStringFromClass([vc class])]);
+    for (UIBarButtonItem *it in items) if (it.tag == kWCGTagChatSearchBtn) return;
+    WCGDiagLog([NSString stringWithFormat:@"search install items=%lu vc=%@", (unsigned long)items.count, NSStringFromClass([vc class])]);
     // 0.0-7：「…」的 tintColor 继承的是系统蓝，不能照抄。直接用动态色：浅色黑、深色白，切模式自动跟。
     UIColor *tint = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor whiteColor] : [UIColor blackColor];
@@ -186,24 +271,24 @@ void ReuseInstallChatSearchButton(UIViewController *vc) {
         glyph = [[UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg] imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
         srcName = @"sf:magnifyingglass@17";
     }
-    ReuseDiagLog([NSString stringWithFormat:@"search icon src=%@ size=%.1fx%.1f", srcName, glyph.size.width, glyph.size.height]);
+    WCGDiagLog([NSString stringWithFormat:@"search icon src=%@ size=%.1fx%.1f", srcName, glyph.size.width, glyph.size.height]);
     UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:glyph style:UIBarButtonItemStylePlain
-                                                              target:[ReuseFeatureHelper shared] action:@selector(onChatSearchTap:)];
+                                                              target:[WCGFeatureHelper shared] action:@selector(onChatSearchTap:)];
     search.tintColor = tint;
-    search.tag = kReuseTagChatSearchBtn;
-    gReuseSearchVC = vc;
+    search.tag = kWCGTagChatSearchBtn;
+    gWCGSearchVC = vc;
     [items addObject:search];
     vc.navigationItem.rightBarButtonItems = items;
 }
 // 备注名下方原群名：扫导航栏标题区，小字那行藏起来
-void ReuseHideNavSubtitle(UIViewController *vc) {
-    if (!ReuseHideGroupOrigNameEnabled()) return;
+void WCGHideNavSubtitle(UIViewController *vc) {
+    if (!WCGHideGroupOrigNameEnabled()) return;
     UIView *bar = vc.navigationController.navigationBar;
     if (!bar) return;
     NSMutableArray *labels = [NSMutableArray array];
     NSMutableArray *stack = [NSMutableArray arrayWithObject:bar];
     if (vc.navigationItem.titleView) [stack addObject:vc.navigationItem.titleView];
-    ReuseDiagLog([NSString stringWithFormat:@"subtitle titleView=%@ navTitle=%@",
+    WCGDiagLog([NSString stringWithFormat:@"subtitle titleView=%@ navTitle=%@",
         vc.navigationItem.titleView ? NSStringFromClass([vc.navigationItem.titleView class]) : @"nil",
         vc.navigationItem.title ?: @"nil"]);
     while (stack.count) {
@@ -214,7 +299,7 @@ void ReuseHideNavSubtitle(UIViewController *vc) {
     {
         NSMutableString *info = [NSMutableString stringWithFormat:@"subtitle labels=%lu", (unsigned long)labels.count];
         for (UILabel *l in labels) [info appendFormat:@" [%@ %.0f]", l.text, l.font.pointSize];
-        ReuseDiagLog(info);
+        WCGDiagLog(info);
     }
     if (labels.count < 2) return;
     CGFloat maxFont = 0;
@@ -225,7 +310,7 @@ void ReuseHideNavSubtitle(UIViewController *vc) {
 }
 
 // 图片不透明部分的竖直中心，相对图片显示框中心的偏移（pt，向下为正）。结果按图片缓存。
-__attribute__((unused)) static CGFloat ReuseImageVisualCenterOffset(UIImage *img, CGFloat viewH) {
+__attribute__((unused)) static CGFloat WCGImageVisualCenterOffset(UIImage *img, CGFloat viewH) {
     if (!img || viewH <= 0) return 0;
     static NSMapTable *cache = nil;
     if (!cache) cache = [NSMapTable weakToStrongObjectsMapTable];
@@ -260,7 +345,7 @@ __attribute__((unused)) static CGFloat ReuseImageVisualCenterOffset(UIImage *img
 }
 
 // r7：免打扰铃铛不再对齐，直接隐藏（用户要求）。在整个导航栏里找标题右边 0~44pt、和标题同一行、不超过 32pt 的小图。
-static void ReuseHideBell(UIView *titleView, UILabel *title) {
+static void WCGHideBell(UIView *titleView, UILabel *title) {
     UIView *bar = titleView;
     while (bar && ![bar isKindOfClass:[UINavigationBar class]]) bar = bar.superview;
     if (!bar) bar = titleView.superview ?: titleView;
@@ -293,11 +378,11 @@ static void ReuseHideBell(UIView *titleView, UILabel *title) {
         if (CGRectGetMinX(f) < CGRectGetMaxX(tt) - 6 || CGRectGetMinX(f) > CGRectGetMaxX(tt) + 44) continue;
         if (CGRectGetMaxY(f) < CGRectGetMinY(tt) || CGRectGetMinY(f) > CGRectGetMaxY(tt)) continue;
         v.hidden = YES;
-        ReuseDiagLog([NSString stringWithFormat:@"bell hide %@ frame=%@", NSStringFromClass([v class]), NSStringFromCGRect(f)]);
+        WCGDiagLog([NSString stringWithFormat:@"bell hide %@ frame=%@", NSStringFromClass([v class]), NSStringFromCGRect(f)]);
         break;
     }
 }
-static void ReuseCenterTitleAux(UIView *titleView) {
+static void WCGCenterTitleAux(UIView *titleView) {
     @try {
         NSMutableArray *labels = [NSMutableArray array];
         NSMutableArray *stack = [NSMutableArray arrayWithArray:titleView.subviews];
@@ -330,7 +415,7 @@ static void ReuseCenterTitleAux(UIView *titleView) {
             CGPoint want = [l.superview convertPoint:CGPointMake(0, midY) fromView:titleView];
             if (fabs(l.center.y - want.y) > 0.5) l.center = CGPointMake(l.center.x, want.y);
         }
-        ReuseHideBell(titleView, title);
+        WCGHideBell(titleView, title);
     } @catch (__unused NSException *e) {}
 }
 
@@ -340,21 +425,21 @@ static void ReuseCenterTitleAux(UIView *titleView) {
     // 微信有时在 layoutSubviews 之后才摆铃铛，下一轮 runloop 再对一次；用标记防止反复排队。
     static char kTitleCenterPendingKey;
     @try {   // 0.0-8 A8
-    ReuseCenterTitleAux(self);
+    WCGCenterTitleAux(self);
     if (!objc_getAssociatedObject(self, &kTitleCenterPendingKey)) {
         objc_setAssociatedObject(self, &kTitleCenterPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak UIView *wself = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             UIView *sv = wself;
             if (!sv) return;
-            ReuseCenterTitleAux(sv);
+            WCGCenterTitleAux(sv);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (wself) objc_setAssociatedObject(wself, &kTitleCenterPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             });
         });
     }
     } @catch (__unused NSException *e) {}
-    if (!ReuseHideGroupOrigNameEnabled()) return;
+    if (!WCGHideGroupOrigNameEnabled()) return;
     @try {
         NSMutableArray *labels = [NSMutableArray array];
         NSMutableArray *stack = [NSMutableArray arrayWithObject:self];
@@ -401,8 +486,8 @@ static void ReuseCenterTitleAux(UIView *titleView) {
 - (void)setSubTitle:(id)subTitle {
     BOOL hide = NO;   // 0.0-8 A8
     @try {
-        ReuseDiagLog([NSString stringWithFormat:@"MMTitleView setSubTitle=%@", subTitle ?: @"nil"]);
-        hide = ReuseHideGroupOrigNameEnabled() && [subTitle isKindOfClass:[NSString class]] &&
+        WCGDiagLog([NSString stringWithFormat:@"MMTitleView setSubTitle=%@", subTitle ?: @"nil"]);
+        hide = WCGHideGroupOrigNameEnabled() && [subTitle isKindOfClass:[NSString class]] &&
             [(NSString *)subTitle length] && ![(NSString *)subTitle containsString:@"正在输入"];
     } @catch (__unused NSException *e) {}
     if (hide) {
@@ -415,7 +500,7 @@ static void ReuseCenterTitleAux(UIView *titleView) {
 
 // ---------- 0.0-7：移除分割线 ----------
 // 只隐藏「纯」UIView / UIImageView：厚度 ≤ 1pt、没有子视图、够长（横线 ≥ 40pt，竖线 ≥ 12pt）。
-void ReuseHideHairlinesIn(UIView *root, int depth) {
+void WCGHideHairlinesIn(UIView *root, int depth) {
     if (!root || depth < 0) return;
     for (UIView *v in root.subviews) {
         Class c = [v class];
@@ -430,6 +515,6 @@ void ReuseHideHairlinesIn(UIView *root, int depth) {
                 continue;
             }
         }
-        ReuseHideHairlinesIn(v, depth - 1);
+        WCGHideHairlinesIn(v, depth - 1);
     }
 }

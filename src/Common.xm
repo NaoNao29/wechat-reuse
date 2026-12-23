@@ -1,14 +1,14 @@
-// WeChatReuse · Common
+// WCGlow · Common
 // 通用工具：取消息 wrap / 文本、找输入框 / VC / 表格、填入 / 清空输入框、提示条
-// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
-#import "Reuse.h"
+#import "WCG.h"
 
 // ---------- 工具 ----------
 
 // 从任意对象上用多个 key 尝试取 CMessageWrap（深度优先，最多 4 层，
 // 8.0.79 的路径是 cell -> m_cellView -> ... -> wrap；已用 seen 集防环）。
-CMessageWrap *ReuseWrapFromObjectDepth(id obj, int depth, NSMutableSet *seen) {
+CMessageWrap *WCGWrapFromObjectDepth(id obj, int depth, NSMutableSet *seen) {
     if (!obj || depth < 0) return nil;
     if ([obj isKindOfClass:%c(CMessageWrap)]) return (CMessageWrap *)obj;
     if (depth == 0) return nil;
@@ -27,19 +27,19 @@ CMessageWrap *ReuseWrapFromObjectDepth(id obj, int depth, NSMutableSet *seen) {
         id v = nil;
         @try { v = [obj valueForKey:key]; } @catch (__unused NSException *e) {}
         if (!v || v == obj) continue;
-        CMessageWrap *w = ReuseWrapFromObjectDepth(v, depth - 1, seen);
+        CMessageWrap *w = WCGWrapFromObjectDepth(v, depth - 1, seen);
         if (w) return w;
     }
     return nil;
 }
 
-CMessageWrap *ReuseWrapFromObject(id obj) {
-    return ReuseWrapFromObjectDepth(obj, 4, [NSMutableSet set]);
+CMessageWrap *WCGWrapFromObject(id obj) {
+    return WCGWrapFromObjectDepth(obj, 4, [NSMutableSet set]);
 }
 
 // 从一条消息里取可复用的文本
 // 从一段 XML/appmsg 里抠出第一个 <tag>...</tag> 的纯文字（支持 CDATA）。
-NSString *ReuseXMLFirstTag(NSString *xml, NSString *tag) {
+NSString *WCGXMLFirstTag(NSString *xml, NSString *tag) {
     if (!xml.length || !tag.length) return nil;
     NSString *open = [NSString stringWithFormat:@"<%@>", tag];
     NSRange r = [xml rangeOfString:open];
@@ -65,7 +65,7 @@ NSString *ReuseXMLFirstTag(NSString *xml, NSString *tag) {
 
 // 复用取文本：文本消息直接给内容；引用/链接这类 appmsg 内容其实是一段 XML，
 // 直接填进输入框是乱码，所以这里抽 <title>（引用消息的正文就在这里）。
-NSString *ReuseTextFromWrap(CMessageWrap *wrap) {
+NSString *WCGTextFromWrap(CMessageWrap *wrap) {
     if (!wrap) return nil;
     NSString *text = nil;
     @try { text = wrap.m_nsContent; } @catch (__unused NSException *e) {}
@@ -79,9 +79,9 @@ NSString *ReuseTextFromWrap(CMessageWrap *wrap) {
     if (nl.location != NSNotFound && nl.location < 60 && [[probe substringFromIndex:nl.location + 1] hasPrefix:@"<"])
         probe = [probe substringFromIndex:nl.location + 1];
     if ([probe hasPrefix:@"<"] && ([probe containsString:@"<appmsg"] || [probe containsString:@"<msg"] || [probe containsString:@"<refermsg"])) {
-        NSString *title = ReuseXMLFirstTag(probe, @"title");
+        NSString *title = WCGXMLFirstTag(probe, @"title");
         if (title.length) return title;
-        NSString *des = ReuseXMLFirstTag(probe, @"des");
+        NSString *des = WCGXMLFirstTag(probe, @"des");
         if (des.length) return des;
     }
     return text;
@@ -91,12 +91,12 @@ NSString *ReuseTextFromWrap(CMessageWrap *wrap) {
 // 顺序：getCurrentMessageWrap -> m_nsContent（图片/语音/表情包这里是空，
 // 自然就不显示「复用」）-> cellView.getTextString -> RichTextView.textToCopy
 // （「复制」用的就是它）-> getTextString -> getContent。
-NSString *ReuseTextFromCellView(id cellView) {
+NSString *WCGTextFromCellView(id cellView) {
     if (!cellView) return nil;
     if ([cellView respondsToSelector:@selector(getCurrentMessageWrap)]) {
         CMessageWrap *wrap = nil;
         @try { wrap = [cellView getCurrentMessageWrap]; } @catch (__unused NSException *e) {}
-        NSString *t = ReuseTextFromWrap(wrap);
+        NSString *t = WCGTextFromWrap(wrap);
         unsigned int type = 0;
         @try { type = wrap.m_uiMessageType; } @catch (__unused NSException *e) {}
         if (t.length) return t;
@@ -136,31 +136,31 @@ NSString *ReuseTextFromCellView(id cellView) {
 // 再兜底把 MMMenuWindow 藏起来。
 // v11：v10 只调 setMenuVisible:animated: 就 return，菜单没关掉；
 // 现在三路都走一遍（animated 版 + 属性版 + 直接藏窗口），每步都记日志。
-void ReuseHideMenu(void) {
+void WCGHideMenu(void) {
     @try {
         id mc = [%c(MMMenuController) sharedMenuController];
         BOOL visible = NO;
         @try { if ([mc respondsToSelector:@selector(isMenuVisible)]) visible = [mc isMenuVisible]; } @catch (__unused NSException *e) {}
-        ReuseHookLog([NSString stringWithFormat:@"hideMenu: mc=%@ visible=%d", mc ? NSStringFromClass([mc class]) : @"(nil)", visible]);
+        WCGHookLog([NSString stringWithFormat:@"hideMenu: mc=%@ visible=%d", mc ? NSStringFromClass([mc class]) : @"(nil)", visible]);
         if (mc) {
             if ([mc respondsToSelector:@selector(setMenuVisible:animated:)]) {
                 [mc setMenuVisible:NO animated:YES];
-                ReuseHookLog(@"hideMenu: setMenuVisible:animated: called");
+                WCGHookLog(@"hideMenu: setMenuVisible:animated: called");
             }
             if ([mc respondsToSelector:@selector(setMenuVisible:)]) {
                 [mc setMenuVisible:NO];
-                ReuseHookLog(@"hideMenu: setMenuVisible: called");
+                WCGHookLog(@"hideMenu: setMenuVisible: called");
             }
         }
     } @catch (__unused NSException *e) {
-        ReuseHookLog([NSString stringWithFormat:@"hideMenu EXCEPTION: %@", e]);
+        WCGHookLog([NSString stringWithFormat:@"hideMenu EXCEPTION: %@", e]);
     }
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
             if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) {
                 w.hidden = YES;
-                ReuseHookLog(@"hideMenu: MMMenuWindow hidden");
+                WCGHookLog(@"hideMenu: MMMenuWindow hidden");
             }
         }
     }
@@ -168,20 +168,20 @@ void ReuseHideMenu(void) {
 
 // 递归找输入框：聊天页底部那个 UITextView
 // 不依赖 MMInputView 的具体名字，只认「在屏幕下半区、且是当前聊天 VC 里的 UITextView」
-UITextView *ReuseFindTextViewInView(UIView *view) {
+UITextView *WCGFindTextViewInView(UIView *view) {
     if ([view isKindOfClass:[UITextView class]]) {
         UITextView *tv = (UITextView *)view;
         // 输入框一般可编辑、不是消息气泡里的只读文本
         if (tv.editable) return tv;
     }
     for (UIView *sub in view.subviews) {
-        UITextView *found = ReuseFindTextViewInView(sub);
+        UITextView *found = WCGFindTextViewInView(sub);
         if (found) return found;
     }
     return nil;
 }
 
-UITextView *ReuseFindInputTextView(UIViewController *vc) {
+UITextView *WCGFindInputTextView(UIViewController *vc) {
     if (!vc) return nil;
     // 1) 先试 KVC：m_inputView -> m_textView / textView
     @try {
@@ -193,53 +193,53 @@ UITextView *ReuseFindInputTextView(UIViewController *vc) {
             if (!tv) { @try { tv = [inputView valueForKey:@"textView"]; } @catch (__unused NSException *e) {} }
             if ([tv isKindOfClass:[UITextView class]]) return tv;
             if ([inputView isKindOfClass:[UIView class]])
-                return ReuseFindTextViewInView((UIView *)inputView);
+                return WCGFindTextViewInView((UIView *)inputView);
         }
     } @catch (__unused NSException *e) {}
     // 2) 兜底：遍历整个 VC.view，取最靠下的可编辑 UITextView
-    return ReuseFindTextViewInView(vc.view);
+    return WCGFindTextViewInView(vc.view);
 }
 
 // 全窗口找最靠下的可编辑 UITextView（聊天输入框一般在屏幕最底部）
-static void ReuseFindLowestEditableTextViewInView(UIView *view, UITextView **best, CGFloat *bestY) {
+static void WCGFindLowestEditableTextViewInView(UIView *view, UITextView **best, CGFloat *bestY) {
     if (!view) return;
     if ([view isKindOfClass:[UITextView class]] && ((UITextView *)view).editable) {
         CGFloat y = CGRectGetMaxY([view convertRect:view.bounds toView:nil]);
         if (y > *bestY) { *bestY = y; *best = (UITextView *)view; }
     }
-    for (UIView *sub in view.subviews) ReuseFindLowestEditableTextViewInView(sub, best, bestY);
+    for (UIView *sub in view.subviews) WCGFindLowestEditableTextViewInView(sub, best, bestY);
 }
 
 // 把文本填入输入框，光标移到末尾，弹出键盘，不发送
 // v11：v10 用顶层 VC 拿到的只是 StatusBarMonitorNavigationController，
-// 里面找不到输入框，文本被悄悄送进了剪贴板。现在先用 ReuseFindVC 直找聊天 VC，
+// 里面找不到输入框，文本被悄悄送进了剪贴板。现在先用 WCGFindVC 直找聊天 VC，
 // 找不到再全窗口找最靠下的可编辑 UITextView，每步都记日志。
-void ReuseFillInputBox(NSString *text) {
+void WCGFillInputBox(NSString *text) {
     if (!text.length) return;
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     UITextView *tv = nil;
-    if (chatVC) tv = ReuseFindInputTextView(chatVC);
+    if (chatVC) tv = WCGFindInputTextView(chatVC);
     if (!tv) {
         CGFloat bestY = -1;
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
             for (UIWindow *w in ((UIWindowScene *)scene).windows) {
                 if ([NSStringFromClass([w class]) isEqualToString:@"MMMenuWindow"]) continue;
-                ReuseFindLowestEditableTextViewInView(w, &tv, &bestY);
+                WCGFindLowestEditableTextViewInView(w, &tv, &bestY);
             }
         }
     }
-    ReuseHookLog([NSString stringWithFormat:@"fill: chatVC=%@ tv=%@", chatVC ? NSStringFromClass([chatVC class]) : @"(nil)", tv ? NSStringFromClass([tv class]) : @"(nil)"]);
+    WCGHookLog([NSString stringWithFormat:@"fill: chatVC=%@ tv=%@", chatVC ? NSStringFromClass([chatVC class]) : @"(nil)", tv ? NSStringFromClass([tv class]) : @"(nil)"]);
     if (!tv) {
         // 实在找不到输入框时，退而求其次：复制到剪贴板并提示
         [UIPasteboard generalPasteboard].string = text;
-        ReuseHookLog(@"fill: NO textView, copied to pasteboard");
+        WCGHookLog(@"fill: NO textView, copied to pasteboard");
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -253,7 +253,7 @@ void ReuseFillInputBox(NSString *text) {
             [tv.delegate textViewDidChange:tv];
         }
         [tv setNeedsLayout];
-        ReuseHookLog([NSString stringWithFormat:@"fill: done len=%lu", (unsigned long)text.length]);
+        WCGHookLog([NSString stringWithFormat:@"fill: done len=%lu", (unsigned long)text.length]);
     });
 }
 
@@ -264,7 +264,7 @@ void ReuseFillInputBox(NSString *text) {
 // MMTextView）。v21 直接拿它当 UITextView 用，isKindOfClass 拦住了，什么都没做。
 // 正路是钻到里面那个真正的 MMTextView 再置空；同时调 growView 自己的 setText:
 // （头文件里有），让它内部状态也清掉。
-void ReuseClearInputBoxFromToolView(id toolView) {
+void WCGClearInputBoxFromToolView(id toolView) {
     if (!toolView) return;
     id growView = nil;
     @try { if ([toolView respondsToSelector:@selector(textView)]) growView = [toolView textView]; } @catch (__unused NSException *e) {}
@@ -273,7 +273,7 @@ void ReuseClearInputBoxFromToolView(id toolView) {
     if (!growView) return;
     UITextView *tv = nil;
     @try { id inner = [growView valueForKey:@"_textView"]; if ([inner isKindOfClass:[UITextView class]]) tv = inner; } @catch (__unused NSException *e) {}
-    if (!tv && [growView isKindOfClass:[UIView class]]) tv = ReuseFindTextViewInView((UIView *)growView);
+    if (!tv && [growView isKindOfClass:[UIView class]]) tv = WCGFindTextViewInView((UIView *)growView);
     if (!tv) {
         // 实在找不到里面的 textView，就只调 growView 自己的 setText: 尽力清掉。
         @try { if ([growView respondsToSelector:@selector(setText:)]) [growView setText:@""]; } @catch (__unused NSException *e) {}
@@ -289,45 +289,45 @@ void ReuseClearInputBoxFromToolView(id toolView) {
             [tv.delegate textViewDidChange:tv];
         }
         [tv setNeedsLayout];
-        ReuseHookLog(@"clear: done");
+        WCGHookLog(@"clear: done");
     });
 }
 
 // 诊断已移除（v14 正式版）：不再弹提示、不写剪贴板、不定时扫描。
-// ReuseHookLog 保留为空操作，功能代码里的记日志调用不用动。
-void ReuseHookLog(NSString *msg) { (void)msg; }
+// WCGHookLog 保留为空操作，功能代码里的记日志调用不用动。
+void WCGHookLog(NSString *msg) { (void)msg; }
 
-UIViewController *ReuseFindVC(UIViewController *vc, NSString *clsName) {
+UIViewController *WCGFindVC(UIViewController *vc, NSString *clsName) {
     if (!vc) return nil;
     if ([NSStringFromClass([vc class]) isEqualToString:clsName]) return vc;
     for (UIViewController *child in vc.childViewControllers) {
-        UIViewController *f = ReuseFindVC(child, clsName);
+        UIViewController *f = WCGFindVC(child, clsName);
         if (f) return f;
     }
     if (vc.presentedViewController) {
-        UIViewController *f = ReuseFindVC(vc.presentedViewController, clsName);
+        UIViewController *f = WCGFindVC(vc.presentedViewController, clsName);
         if (f) return f;
     }
     if ([vc isKindOfClass:[UINavigationController class]]) {
         for (UIViewController *c in ((UINavigationController *)vc).viewControllers) {
-            UIViewController *f = ReuseFindVC(c, clsName);
+            UIViewController *f = WCGFindVC(c, clsName);
             if (f) return f;
         }
     }
     if ([vc isKindOfClass:[UITabBarController class]]) {
         for (UIViewController *c in ((UITabBarController *)vc).viewControllers) {
-            UIViewController *f = ReuseFindVC(c, clsName);
+            UIViewController *f = WCGFindVC(c, clsName);
             if (f) return f;
         }
     }
     return nil;
 }
 
-UITableView *ReuseFindTableView(UIView *view) {
+UITableView *WCGFindTableView(UIView *view) {
     if (!view) return nil;
     if ([view isKindOfClass:[UITableView class]]) return (UITableView *)view;
     for (UIView *sub in view.subviews) {
-        UITableView *f = ReuseFindTableView(sub);
+        UITableView *f = WCGFindTableView(sub);
         if (f) return f;
     }
     return nil;
@@ -339,16 +339,16 @@ UITableView *ReuseFindTableView(UIView *view) {
 // 菜单弹出那一刻现算长按的文本：先看高亮 cell（长按的那条）的
 // getCurrentMessageWrap.m_nsContent，再翻 RichTextView；
 // 再不行就按离菜单框最近的有文本 cell 取。
-NSString *ReuseCurrentLongPressedText(void) {
+NSString *WCGCurrentLongPressedText(void) {
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     if (!chatVC) return nil;
-    UITableView *tv = ReuseFindTableView(chatVC.view);
+    UITableView *tv = WCGFindTableView(chatVC.view);
     if (!tv) return nil;
     CGRect menuFrame = CGRectZero;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
@@ -366,7 +366,7 @@ NSString *ReuseCurrentLongPressedText(void) {
     NSString *bestText = nil;
     CGFloat bestScore = CGFLOAT_MAX;
     for (UITableViewCell *cell in tv.visibleCells) {
-        NSString *text = ReuseTextFromWrap(ReuseWrapFromObject(cell));
+        NSString *text = WCGTextFromWrap(WCGWrapFromObject(cell));
         if (!text.length) continue;
         CGRect r = [cell convertRect:cell.bounds toView:nil];
         CGFloat score = fabs(CGRectGetMidY(r) - CGRectGetMidY(menuFrame));
@@ -379,7 +379,7 @@ NSString *ReuseCurrentLongPressedText(void) {
         if (hlCell) {
             id cellView = nil;
             @try { cellView = [hlCell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
-            NSString *hdrText = ReuseTextFromCellView(cellView);
+            NSString *hdrText = WCGTextFromCellView(cellView);
             if (hdrText.length) {
                 bestText = hdrText;
                 bestScore = -20000;
@@ -433,7 +433,7 @@ NSString *ReuseCurrentLongPressedText(void) {
     return bestText;
 }
 
-CMessageWrap *ReuseWrapForCellView(UIView *cellView) {
+CMessageWrap *WCGWrapForCellView(UIView *cellView) {
     @try {
         if ([cellView respondsToSelector:@selector(getCurrentMessageWrap)]) {
             id w = [cellView performSelector:@selector(getCurrentMessageWrap)];
@@ -445,10 +445,10 @@ CMessageWrap *ReuseWrapForCellView(UIView *cellView) {
         id w = [vm valueForKey:@"messageWrap"];
         if (w) return w;
     } @catch (__unused NSException *e) {}
-    return ReuseWrapFromObject(cellView);
+    return WCGWrapFromObject(cellView);
 }
 
-void ReuseShowToast(NSString *text) {
+void WCGShowToast(NSString *text) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = nil;
         for (UIWindow *w in [UIApplication sharedApplication].windows) {

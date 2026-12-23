@@ -1,11 +1,11 @@
-// WeChatReuse · Bubble
+// WCGlow · Bubble
 // 圆角气泡 + 气泡颜色
-// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
-#import "Reuse.h"
+#import "WCG.h"
 
 // 本文件内部的前置声明（原来在 Tweak.xm 开头）
-static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate);
+static void WCGBubbleApplyEx(UIView *cell, BOOL propagate);
 
 // ---------- 0.0-1：圆角气泡 + 气泡颜色 ----------
 // 文字消息的气泡是 getBgImageView 里一张带小尖角的拉伸图。做法：
@@ -13,77 +13,77 @@ static void ReuseBubbleApplyEx(UIView *cell, BOOL propagate);
 // 再用同样的圆角矩形做 mask，把尖角裁掉。文字、点按、长按都不受影响。
 // 颜色：默认取原气泡图中心的颜色（深浅模式、按下变暗都跟着微信），
 // 也可以选预设或自定义颜色。
-static const CGFloat kReuseBubbleTail = 5.5;
-static BOOL ReuseRoundBubbleEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kReuseKeyRoundBubbleEnabled]; }
-BOOL ReuseRoundBubbleEnabled(void) { REUSE_PREF_CACHED(BOOL, ReuseRoundBubbleEnabledRead()); }   // 0.0-8：缓存，ReuseSetPref / 偏好变化通知时失效
-static CGFloat ReuseBubbleCornerRadiusRead(void) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kReuseKeyBubbleCornerRadius];
+static const CGFloat kWCGBubbleTail = 5.5;
+static BOOL WCGRoundBubbleEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyRoundBubbleEnabled]; }
+BOOL WCGRoundBubbleEnabled(void) { WCG_PREF_CACHED(BOOL, WCGRoundBubbleEnabledRead()); }   // 0.0-8：缓存，WCGSetPref / 偏好变化通知时失效
+static CGFloat WCGBubbleCornerRadiusRead(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyBubbleCornerRadius];
     CGFloat r = v ? [v floatValue] : 12.0;
     return MIN(MAX(r, 0), 20);
 }
-CGFloat ReuseBubbleCornerRadius(void) { REUSE_PREF_CACHED(CGFloat, ReuseBubbleCornerRadiusRead()); }   // 0.0-8：缓存，ReuseSetPref / 偏好变化通知时失效
+CGFloat WCGBubbleCornerRadius(void) { WCG_PREF_CACHED(CGFloat, WCGBubbleCornerRadiusRead()); }   // 0.0-8：缓存，WCGSetPref / 偏好变化通知时失效
 // 0.0-2：颜色分浅色/深色两套。浅色：默认（跟随微信）/预设/自定义；
 // 深色：自动（浅色选了预设就用它的深色版，自定义就自动压暗，默认就跟随微信）
 // /深色预设/自定义。存法：预设名，或 "#RRGGBB"。
-NSArray<NSString *> *ReuseBubbleColorNames(void) {
+NSArray<NSString *> *WCGBubbleColorNames(void) {
     return @[@"默认", @"微信绿", @"浅蓝", @"天蓝", @"淡紫", @"樱粉", @"奶黄", @"薄荷", @"浅灰", @"纯白"];
 }
-NSArray<NSString *> *ReuseBubbleDarkColorNames(void) {
+NSArray<NSString *> *WCGBubbleDarkColorNames(void) {
     return @[@"自动", @"墨绿", @"深蓝", @"海蓝", @"暗紫", @"酒红", @"暗金", @"深青", @"深灰", @"纯黑"];
 }
-static NSDictionary *ReuseBubblePresetHex(void) {
+static NSDictionary *WCGBubblePresetHex(void) {
     return @{@"微信绿": @"#95EC69", @"浅蓝": @"#CDE6FF", @"天蓝": @"#7CC8F8", @"淡紫": @"#DCCFFF",
              @"樱粉": @"#FFD1E0", @"奶黄": @"#FFF1B8", @"薄荷": @"#C2F0DA", @"浅灰": @"#E9E9EB", @"纯白": @"#FFFFFF",
              @"墨绿": @"#3EB575", @"深蓝": @"#2F4F7A", @"海蓝": @"#1F6E9C", @"暗紫": @"#4B3F78",
              @"酒红": @"#7A3E55", @"暗金": @"#6B5A2A", @"深青": @"#2F6B55", @"深灰": @"#3A3A3C", @"纯黑": @"#1C1C1E"};
 }
 // 浅色预设对应的深色版（深色选「自动」时用）。
-static NSDictionary *ReuseBubbleAutoDarkHex(void) {
+static NSDictionary *WCGBubbleAutoDarkHex(void) {
     return @{@"微信绿": @"#3EB575", @"浅蓝": @"#2F4F7A", @"天蓝": @"#1F6E9C", @"淡紫": @"#4B3F78",
              @"樱粉": @"#7A3E55", @"奶黄": @"#6B5A2A", @"薄荷": @"#2F6B55", @"浅灰": @"#3A3A3C", @"纯白": @"#2C2C2E"};
 }
-static UIColor *ReuseHexColor(NSString *hex) {
+static UIColor *WCGHexColor(NSString *hex) {
     if (![hex hasPrefix:@"#"] || hex.length != 7) return nil;
     unsigned int v = 0;
     if (![[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&v]) return nil;
     return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
 }
-NSString *ReuseBubbleColorKey(BOOL isSelf, BOOL dark) {
-    // 0.0-8：同样的四个键名（WeChatReuseBubbleColor + Self/Other + Dark/空），不再每次拼字符串
-    return isSelf ? (dark ? kReuseKeyBubbleColorSelfDark : kReuseKeyBubbleColorSelf) : (dark ? kReuseKeyBubbleColorOtherDark : kReuseKeyBubbleColorOther);
+NSString *WCGBubbleColorKey(BOOL isSelf, BOOL dark) {
+    // 0.0-8：同样的四个键名（WCGlowBubbleColor + Self/Other + Dark/空），不再每次拼字符串
+    return isSelf ? (dark ? kWCGKeyBubbleColorSelfDark : kWCGKeyBubbleColorSelf) : (dark ? kWCGKeyBubbleColorOtherDark : kWCGKeyBubbleColorOther);
 }
-static NSString *ReuseBubbleColorRaw(BOOL isSelf, BOOL dark) {
-    id o = ReusePrefCachedObject(ReuseBubbleColorKey(isSelf, dark));   // 0.0-8：缓存（每次 cell 布局都读）
+static NSString *WCGBubbleColorRaw(BOOL isSelf, BOOL dark) {
+    id o = WCGPrefCachedObject(WCGBubbleColorKey(isSelf, dark));   // 0.0-8：缓存（每次 cell 布局都读）
     NSString *v = [o isKindOfClass:[NSString class]] ? (NSString *)o : ([o isKindOfClass:[NSNumber class]] ? [(NSNumber *)o stringValue] : nil);
     return v.length ? v : (dark ? @"自动" : @"默认");
 }
-NSString *ReuseBubbleColorName(BOOL isSelf, BOOL dark) {
-    NSString *v = ReuseBubbleColorRaw(isSelf, dark);
+NSString *WCGBubbleColorName(BOOL isSelf, BOOL dark) {
+    NSString *v = WCGBubbleColorRaw(isSelf, dark);
     return [v hasPrefix:@"#"] ? @"自定义" : v;
 }
-static UIColor *ReuseBubbleRawToColor(NSString *v) {
-    if ([v hasPrefix:@"#"]) return ReuseHexColor(v);
-    NSString *hex = ReuseBubblePresetHex()[v];
-    return hex ? ReuseHexColor(hex) : nil;
+static UIColor *WCGBubbleRawToColor(NSString *v) {
+    if ([v hasPrefix:@"#"]) return WCGHexColor(v);
+    NSString *hex = WCGBubblePresetHex()[v];
+    return hex ? WCGHexColor(hex) : nil;
 }
 // 自定义颜色的深色版：亮度压到约 45%，饱和度略降。
-static UIColor *ReuseBubbleDimmed(UIColor *c) {
+static UIColor *WCGBubbleDimmed(UIColor *c) {
     CGFloat h = 0, s = 0, b = 0, a = 1;
     if (![c getHue:&h saturation:&s brightness:&b alpha:&a]) return c;
     return [UIColor colorWithHue:h saturation:s * 0.85 brightness:b * 0.45 alpha:1];
 }
 // 浅色/深色各自最终用的颜色；nil = 跟随微信原气泡色。
-UIColor *ReuseBubbleCustomColor(BOOL isSelf, BOOL dark) {
-    NSString *light = ReuseBubbleColorRaw(isSelf, NO);
-    if (!dark) return ReuseBubbleRawToColor(light);
-    NSString *d = ReuseBubbleColorRaw(isSelf, YES);
-    if (![d isEqualToString:@"自动"]) return ReuseBubbleRawToColor(d);
-    if ([light hasPrefix:@"#"]) { UIColor *c = ReuseHexColor(light); return c ? ReuseBubbleDimmed(c) : nil; }
-    NSString *hex = ReuseBubbleAutoDarkHex()[light];
-    return hex ? ReuseHexColor(hex) : nil;
+UIColor *WCGBubbleCustomColor(BOOL isSelf, BOOL dark) {
+    NSString *light = WCGBubbleColorRaw(isSelf, NO);
+    if (!dark) return WCGBubbleRawToColor(light);
+    NSString *d = WCGBubbleColorRaw(isSelf, YES);
+    if (![d isEqualToString:@"自动"]) return WCGBubbleRawToColor(d);
+    if ([light hasPrefix:@"#"]) { UIColor *c = WCGHexColor(light); return c ? WCGBubbleDimmed(c) : nil; }
+    NSString *hex = WCGBubbleAutoDarkHex()[light];
+    return hex ? WCGHexColor(hex) : nil;
 }
 // 取拉伸图正中一个像素的颜色，按图片对象缓存（同一张图只取一次）。
-static UIColor *ReuseImageCenterColor(UIImage *img) {
+static UIColor *WCGImageCenterColor(UIImage *img) {
     if (!img) return nil;
     static NSMapTable *cache = nil;
     if (!cache) cache = [NSMapTable weakToStrongObjectsMapTable];
@@ -109,23 +109,23 @@ static UIColor *ReuseImageCenterColor(UIImage *img) {
 // 以 getBgImageView 为准，把 cell 里所有横向和它重合 80% 以上的图片块
 // （就是同一个气泡的各段）都找出来，透明度设 0 藏起来（不删，关掉开关就恢复），
 // 再按这些块的并集画「一整块」圆角底，放在最底下那块的下面一层。
-static char kReuseBubbleFillKey;
-static char kReuseBubbleHiddenKey;
-static NSHashTable *ReuseBubbleHiddenSet(UIView *cell) {
-    NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
+static char kWCGBubbleFillKey;
+static char kWCGBubbleHiddenKey;
+static NSHashTable *WCGBubbleHiddenSet(UIView *cell) {
+    NSHashTable *t = objc_getAssociatedObject(cell, &kWCGBubbleHiddenKey);
     if (!t) {
         t = [NSHashTable weakObjectsHashTable];
-        objc_setAssociatedObject(cell, &kReuseBubbleHiddenKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cell, &kWCGBubbleHiddenKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return t;
 }
-static void ReuseBubbleRestore(UIView *cell) {
-    CALayer *fill = objc_getAssociatedObject(cell, &kReuseBubbleFillKey);
+static void WCGBubbleRestore(UIView *cell) {
+    CALayer *fill = objc_getAssociatedObject(cell, &kWCGBubbleFillKey);
     if (fill) {
         [fill removeFromSuperlayer];
-        objc_setAssociatedObject(cell, &kReuseBubbleFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cell, &kWCGBubbleFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    NSHashTable *t = objc_getAssociatedObject(cell, &kReuseBubbleHiddenKey);
+    NSHashTable *t = objc_getAssociatedObject(cell, &kWCGBubbleHiddenKey);
     for (UIView *v in t.allObjects) v.alpha = 1;
     [t removeAllObjects];
 }
@@ -134,7 +134,7 @@ static void ReuseBubbleRestore(UIView *cell) {
 // 相邻文字 cell 算同一个气泡。第一段只圆上面两个角，中间段不圆，最后一段只圆下面；
 // 接缝处各多画 1pt 补平。段号直接读微信的数据（实机探测确认：
 // TextMessageSubViewModel，_splitPosition 1=第一 2=中间 3=最后），不看邻居。
-static id ReuseIvarObject(id obj, const char *name) {
+static id WCGIvarObject(id obj, const char *name) {
     if (!obj) return nil;
     Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
     if (!iv) return nil;
@@ -145,7 +145,7 @@ static id ReuseIvarObject(id obj, const char *name) {
 // 0.0-4：这段在长消息里的位置，只问微信自己，不看邻居。
 // 返回 0 整条（没拆）、1 第一段、2 中间段、3 最后一段、-1 不知道。
 // 先查父消息的分段列表（m_subViewModels）里自己排第几；查不到再用 _splitPosition。
-static NSInteger ReuseBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger *outCount, NSInteger *outRaw) {
+static NSInteger WCGBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger *outCount, NSInteger *outRaw) {
     *outIdx = -1; *outCount = 0; *outRaw = -1;
     id vm = nil;
     @try { vm = [(CommonMessageCellView *)cell viewModel]; } @catch (__unused id e) { return -1; }
@@ -154,8 +154,8 @@ static NSInteger ReuseBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger 
     if (!subCls) subCls = NSClassFromString(@"TextMessageSubViewModel");
     if (!subCls || ![vm isKindOfClass:subCls]) return 0;
     @try {
-        id parent = ReuseIvarObject(vm, "_parentModel");
-        id subs = ReuseIvarObject(parent, "m_subViewModels");
+        id parent = WCGIvarObject(vm, "_parentModel");
+        id subs = WCGIvarObject(parent, "m_subViewModels");
         if ([subs isKindOfClass:[NSArray class]]) {
             NSArray *arr = subs;
             NSUInteger idx = [arr indexOfObjectIdenticalTo:vm];
@@ -177,12 +177,12 @@ static NSInteger ReuseBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger 
     return -1;
 }
 
-void ReuseBubbleApply(UIView *cell) { ReuseBubbleApplyEx(cell, YES); }
-static void ReuseBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
+void WCGBubbleApply(UIView *cell) { WCGBubbleApplyEx(cell, YES); }
+static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     static Class textCls = nil;
     if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
     if (!textCls || ![cell isKindOfClass:textCls]) return;
-    if (!ReuseRoundBubbleEnabled()) { ReuseBubbleRestore(cell); return; }
+    if (!WCGRoundBubbleEnabled()) { WCGBubbleRestore(cell); return; }
     UIImageView *bg = nil;
     @try { bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused id e) { return; }
     if (![bg isKindOfClass:[UIImageView class]] || !bg.superview || CGRectIsEmpty(bg.bounds)) return;
@@ -222,19 +222,19 @@ static void ReuseBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
             }
         }
     }
-    if (u.size.width < 2 * kReuseBubbleTail + 4 || u.size.height < 8) return;
+    if (u.size.width < 2 * kWCGBubbleTail + 4 || u.size.height < 8) return;
     BOOL isSender = NO;
     @try {
         id vm = [(CommonMessageCellView *)cell viewModel];
         if (vm) isSender = [(BaseMessageViewModel *)vm isSender];
     } @catch (__unused id e) {}
     BOOL dark = (cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    UIColor *color = ReuseBubbleCustomColor(isSender, dark) ?: ReuseImageCenterColor(bgImage);
+    UIColor *color = WCGBubbleCustomColor(isSender, dark) ?: WCGImageCenterColor(bgImage);
     if (!color) return;
-    CGRect r = isSender ? CGRectMake(u.origin.x, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height)
-                        : CGRectMake(u.origin.x + kReuseBubbleTail, u.origin.y, u.size.width - kReuseBubbleTail, u.size.height);
+    CGRect r = isSender ? CGRectMake(u.origin.x, u.origin.y, u.size.width - kWCGBubbleTail, u.size.height)
+                        : CGRectMake(u.origin.x + kWCGBubbleTail, u.origin.y, u.size.width - kWCGBubbleTail, u.size.height);
     NSInteger sIdx = -1, sCount = 0, sRaw = -1;
-    NSInteger pos = ReuseBubbleSplitPos(cell, &sIdx, &sCount, &sRaw);
+    NSInteger pos = WCGBubbleSplitPos(cell, &sIdx, &sCount, &sRaw);
     BOOL joinUp = (pos == 2 || pos == 3);     // 不知道位置（-1）就当整条处理
     BOOL joinDown = (pos == 1 || pos == 2);
     CACornerMask corners = 0;
@@ -243,15 +243,15 @@ static void ReuseBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     CGRect drawR = r;
     if (joinUp) { drawR.origin.y -= 1; drawR.size.height += 1; }
     if (joinDown) { drawR.size.height += 1; }
-    CGFloat rad = MIN(ReuseBubbleCornerRadius(), (joinUp || joinDown) ? r.size.height : r.size.height / 2.0);
+    CGFloat rad = MIN(WCGBubbleCornerRadius(), (joinUp || joinDown) ? r.size.height : r.size.height / 2.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    CALayer *fill = objc_getAssociatedObject(cell, &kReuseBubbleFillKey);
+    CALayer *fill = objc_getAssociatedObject(cell, &kWCGBubbleFillKey);
     UIView *host = bg.superview;
     if (!fill || fill.superlayer != host.layer) {
         [fill removeFromSuperlayer];
         fill = [CALayer layer];
-        objc_setAssociatedObject(cell, &kReuseBubbleFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cell, &kWCGBubbleFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     // 放在同层最底下那块气泡图的下面：原来气泡图在文字下面，这样文字一定在圆角底上面。
     CALayer *lowest = bg.layer;
@@ -270,25 +270,25 @@ static void ReuseBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     fill.maskedCorners = corners ? corners : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
     fill.backgroundColor = color.CGColor;
     [CATransaction commit];
-    NSHashTable *hidden = ReuseBubbleHiddenSet(cell);
+    NSHashTable *hidden = WCGBubbleHiddenSet(cell);
     for (UIView *v in hidden.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;  // cell 复用后不再是气泡块的，恢复
     [hidden removeAllObjects];
     for (UIImageView *p in pieces) { p.alpha = 0; [hidden addObject:p]; }
 }
-void ReuseBubbleRefreshVisible(void) {
+void WCGBubbleRefreshVisible(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             UIViewController *chatVC = nil;
             for (UIWindow *w in [UIApplication sharedApplication].windows) {
-                chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
                 if (chatVC) break;
             }
-            UITableView *tv = chatVC ? ReuseFindTableView(chatVC.view) : nil;
+            UITableView *tv = chatVC ? WCGFindTableView(chatVC.view) : nil;
             for (UITableViewCell *cell in tv.visibleCells) {
                 NSMutableArray *stack = [NSMutableArray arrayWithObject:cell.contentView];
                 while (stack.count) {
                     UIView *v = stack.lastObject; [stack removeLastObject];
-                    if ([v isKindOfClass:%c(CommonMessageCellView)]) { ReuseBubbleApply(v); continue; }
+                    if ([v isKindOfClass:%c(CommonMessageCellView)]) { WCGBubbleApply(v); continue; }
                     [stack addObjectsFromArray:v.subviews];
                 }
             }

@@ -1,9 +1,11 @@
-Package: com.carolina.wechatreuse
-Name: WeChatReuse
-Version: 0.8.0
+Package: com.naonao29.wcglow
+Name: WCGlow
+Version: 0.9.0
 Architecture: iphoneos-arm64
-Description: 微信聊天长按菜单增加「复用」，把消息填入输入框
+Description: WCGlow：微信聊天增强（复用 / 复读 / 防撤回 / 引用定位 / 气泡与界面美化等）
 Maintainer: Carolina
 Author: Carolina
 Section: Tweaks
 Depends: mobilesubstrate
+Conflicts: com.carolina.wechatreuse
+Replaces: com.carolina.wechatreuse

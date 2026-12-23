@@ -1,8 +1,8 @@
-// WeChatReuse · SearchNote
+// WCGlow · SearchNote
 // 笔记页：Flutter 清底、数据摸底、原生显示（开关 54）
-// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
-#import "Reuse.h"
+#import "WCG.h"
 
 // r19：笔记详情页 WeNoteFlutterViewController（0:UIView 1:UIView(98 高) 1:FlutterView）整页白：Flutter 自己画白底，CSS 管不到。
 // 只在我们的卡片页里：根视图和那条 98 点的视图清底，FlutterView opaque = NO、底色透明，控制器响应 setViewOpaque: 就设 NO；
@@ -12,10 +12,10 @@
 //  2) 0.6 秒后对 FlutterView 拍一张小图（drawViewHierarchyInRect afterScreenUpdates:NO）看几个点是不是近白且不透明：
 //     不白（透明了）= clear，什么都不再做；还白 = 模式 B：左右各 10 点、20 点圆角卡片 + 淡阴影，顶部 98 点那条（透明）切掉、页面上收到只留 8 点。
 //  A 还是先判断（有滤镜的系统上照旧用）。返回卡片页要上收的量（模式 B 才 >0）。
-static char kReuseNoteFlutterKey;
-static char kReuseNoteFlutterModeKey, kReuseNoteFlutterFilterKey;   // r21
-static char kReuseNoteFlutterCutKey;                                 // r22
-static NSString *ReuseNoteViewOpaqueDesc(NSArray *vcs) {
+static char kWCGNoteFlutterKey;
+static char kWCGNoteFlutterModeKey, kWCGNoteFlutterFilterKey;   // r21
+static char kWCGNoteFlutterCutKey;                                 // r22
+static NSString *WCGNoteViewOpaqueDesc(NSArray *vcs) {
     SEL go = NSSelectorFromString(@"viewOpaque");
     for (UIViewController *c in vcs) {
         if (![c respondsToSelector:go]) continue;
@@ -26,7 +26,7 @@ static NSString *ReuseNoteViewOpaqueDesc(NSArray *vcs) {
     return @"n/a";
 }
 // FlutterView 小图采样：1 = 近白不透明（还是白页），0 = 不白 / 透明，-1 = 拍不到（全透明，当作白处理）
-static int ReuseNoteFlutterWhite(UIView *fv) {
+static int WCGNoteFlutterWhite(UIView *fv) {
     if (!fv || !fv.window || fv.bounds.size.width < 40 || fv.bounds.size.height < 80) return -1;
     const size_t w = 24, h = 48;
     uint8_t *buf = (uint8_t *)calloc(w * h * 4, 1);
@@ -58,7 +58,7 @@ static int ReuseNoteFlutterWhite(UIView *fv) {
     if (total == 0 || empty == total) return -1;
     return white * 2 >= total ? 1 : 0;
 }
-CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
+CGFloat WCGSearchNoteFlutterClear(UIViewController *inr) {
     if (!inr || !inr.isViewLoaded) return 0;
     UIViewController *top = [inr isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)inr topViewController] : inr;
     if (!top || !top.isViewLoaded) return 0;
@@ -79,7 +79,7 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
     // 根视图下面那条 98 点（以及别的不是 FlutterView 的整宽视图）清底；记下顶部那条的下沿（模式 B 切掉）
     CGFloat W = root.bounds.size.width, barBottom = 0;
     for (UIView *sv in root.subviews) {
-        if (sv == fv || [fv isDescendantOfView:sv] || (sv.tag >= kReuseTagSkipLo && sv.tag <= kReuseTagSkipHiR22)) continue;
+        if (sv == fv || [fv isDescendantOfView:sv] || (sv.tag >= kWCGTagSkipLo && sv.tag <= kWCGTagSkipHiR22)) continue;
         if (sv.bounds.size.width < W * 0.6) continue;
         if (sv.backgroundColor && CGColorGetAlpha(sv.backgroundColor.CGColor) > 0.01) sv.backgroundColor = [UIColor clearColor];
         if (sv.layer.backgroundColor) sv.layer.backgroundColor = NULL;
@@ -101,19 +101,19 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
         if (!metalCls) metalCls = NSStringFromClass([l class]);
         if (l.opaque) l.opaque = NO;
     }
-    BOOL first = !objc_getAssociatedObject(fv, &kReuseNoteFlutterKey);
+    BOOL first = !objc_getAssociatedObject(fv, &kWCGNoteFlutterKey);
     NSMutableArray *vcs = [NSMutableArray arrayWithObject:top];
     for (UIViewController *ch in top.childViewControllers) [vcs addObject:ch];
     if (first) {
-        objc_setAssociatedObject(fv, &kReuseNoteFlutterKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(fv, &kWCGNoteFlutterKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // 控制器（以及它的子控制器）有 setViewOpaque: 就设 NO（FlutterViewController.viewOpaque）
         SEL so = NSSelectorFromString(@"setViewOpaque:");
         for (UIViewController *c in vcs) {
             if ([c respondsToSelector:so]) { @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(c, so, NO); } @catch (__unused NSException *e) {} }
         }
-        ReuseDiagLog([NSString stringWithFormat:@"search note flutter clear opaque=%d viewOpaque=%@", (int)fv.opaque, ReuseNoteViewOpaqueDesc(vcs)]);
+        WCGDiagLog([NSString stringWithFormat:@"search note flutter clear opaque=%d viewOpaque=%@", (int)fv.opaque, WCGNoteViewOpaqueDesc(vcs)]);
     }
-    NSString *mode = objc_getAssociatedObject(fv, &kReuseNoteFlutterModeKey);
+    NSString *mode = objc_getAssociatedObject(fv, &kWCGNoteFlutterModeKey);
     UIView *host = fv.superview && fv.superview != root.superview ? fv.superview : fv;
     if (!mode) {
         NSString *why = @"ok";
@@ -141,7 +141,7 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
         }
         if (okA) {
             mode = @"A";
-            objc_setAssociatedObject(fv, &kReuseNoteFlutterFilterKey, filt ?: @"multiplyBlendMode", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(fv, &kWCGNoteFlutterFilterKey, filt ?: @"multiplyBlendMode", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         } else {
             mode = @"pending";   // r22：先看透明设置有没有用，0.6 秒后采样再定 B / clear
             @try { [fv.layer setValue:nil forKey:@"compositingFilter"]; if (host != fv) [host.layer setValue:nil forKey:@"compositingFilter"]; } @catch (__unused NSException *e) {}
@@ -152,18 +152,18 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIView *f2 = wfv;
                 if (!f2) return;
-                int wt = ReuseNoteFlutterWhite(f2);
+                int wt = WCGNoteFlutterWhite(f2);
                 NSString *m2 = wt == 0 ? @"clear" : @"B";
-                objc_setAssociatedObject(f2, &kReuseNoteFlutterModeKey, m2, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                ReuseDiagLog([NSString stringWithFormat:@"search note flutter opaque=%@ layer=%@%@ white=%d mode=%@ why=%@%@", ReuseNoteViewOpaqueDesc(wvcs), NSStringFromClass([f2.layer class]),
+                objc_setAssociatedObject(f2, &kWCGNoteFlutterModeKey, m2, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                WCGDiagLog([NSString stringWithFormat:@"search note flutter opaque=%@ layer=%@%@ white=%d mode=%@ why=%@%@", WCGNoteViewOpaqueDesc(wvcs), NSStringFromClass([f2.layer class]),
                     mcls ? [@"+" stringByAppendingString:mcls] : @"", wt == 0 ? 0 : 1, m2, why2, wt < 0 ? @" snap=empty" : @""]);
             });
         }
-        objc_setAssociatedObject(fv, &kReuseNoteFlutterModeKey, mode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        ReuseDiagLog([NSString stringWithFormat:@"search note flutter mode=%@ why=%@ host=%@ filt=%@", mode, why, NSStringFromClass([host class]), filt ? NSStringFromClass([filt class]) : @"string"]);
+        objc_setAssociatedObject(fv, &kWCGNoteFlutterModeKey, mode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGDiagLog([NSString stringWithFormat:@"search note flutter mode=%@ why=%@ host=%@ filt=%@", mode, why, NSStringFromClass([host class]), filt ? NSStringFromClass([filt class]) : @"string"]);
     }
     if ([mode isEqualToString:@"A"]) {
-        id want = objc_getAssociatedObject(fv, &kReuseNoteFlutterFilterKey);
+        id want = objc_getAssociatedObject(fv, &kWCGNoteFlutterFilterKey);
         @try {
             id cur = [host.layer valueForKey:@"compositingFilter"];
             if (want && cur != want && ![cur isEqual:want]) [host.layer setValue:want forKey:@"compositingFilter"];
@@ -175,13 +175,13 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
     UIView *sup = fv.superview;
     if (!sup) return 0;
     CGFloat cut = barBottom;
-    NSNumber *oc = objc_getAssociatedObject(fv, &kReuseNoteFlutterCutKey);
+    NSNumber *oc = objc_getAssociatedObject(fv, &kWCGNoteFlutterCutKey);
     if (cut <= 0 && oc) cut = oc.doubleValue;
-    if (cut > 0 && (!oc || fabs(oc.doubleValue - cut) > 0.5)) objc_setAssociatedObject(fv, &kReuseNoteFlutterCutKey, @(cut), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (cut > 0 && (!oc || fabs(oc.doubleValue - cut) > 0.5)) objc_setAssociatedObject(fv, &kWCGNoteFlutterCutKey, @(cut), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // r25：白卡片右边被切（不对称）：FlutterView / 根视图比卡片宽（按屏幕宽排），左右各缩 10 是按它自己的宽算的。
     // 改为按卡片内容层（9456）里看得见的那段算：左右边 = 它和内容层的交集，各留 10 点（两边一样）。
     UIView *cardC = nil;
-    for (UIView *u = fv.superview; u; u = u.superview) if (u.tag == kReuseTagCardContent) { cardC = u; break; }
+    for (UIView *u = fv.superview; u; u = u.superview) if (u.tag == kWCGTagCardContent) { cardC = u; break; }
     CGRect mr;
     if (fv == root) {
         CGFloat L = 0, R = fv.bounds.size.width;
@@ -191,7 +191,7 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
         }
         mr = CGRectMake(L + 10, cut, R - L - 20, fv.bounds.size.height - cut - 10);
     } else {
-        CGRect of = ReuseOrigFrame(fv);
+        CGRect of = WCGOrigFrame(fv);
         if (of.size.width > 40) {
             CGFloat L = of.origin.x, R = CGRectGetMaxX(of);
             if (cardC) {
@@ -199,12 +199,12 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
                 L = MAX(L, cr.origin.x); R = MIN(R, CGRectGetMaxX(cr));
             }
             CGRect wf = CGRectMake(L + 10, of.origin.y, R - L - 20, of.size.height);
-            if (wf.size.width > 40 && !ReuseRectNear(fv.frame, wf)) {
-                ReuseSetFrameKeep(fv, wf);
+            if (wf.size.width > 40 && !WCGRectNear(fv.frame, wf)) {
+                WCGSetFrameKeep(fv, wf);
                 static int nsym = 0;
                 if (nsym < 4) {
                     nsym++;
-                    ReuseDiagLog([NSString stringWithFormat:@"search note flutter frame sym of=%@ card=%@ fv=%@", NSStringFromCGRect(of), cardC ? NSStringFromCGRect([cardC convertRect:cardC.bounds toView:sup]) : @"none", NSStringFromCGRect(fv.frame)]);
+                    WCGDiagLog([NSString stringWithFormat:@"search note flutter frame sym of=%@ card=%@ fv=%@", NSStringFromCGRect(of), cardC ? NSStringFromCGRect([cardC convertRect:cardC.bounds toView:sup]) : @"none", NSStringFromCGRect(fv.frame)]);
                 }
             }
         }
@@ -221,10 +221,10 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
     // 阴影：FlutterView 下面一层（tag 9471，只画阴影路径）
     if (fv != root) {
         UIView *shv = nil;
-        for (UIView *x in sup.subviews) if (x.tag == kReuseTagNoteShadow) { shv = x; break; }
+        for (UIView *x in sup.subviews) if (x.tag == kWCGTagNoteShadow) { shv = x; break; }
         if (!shv) {
             shv = [[UIView alloc] initWithFrame:CGRectZero];
-            shv.tag = kReuseTagNoteShadow; shv.userInteractionEnabled = NO; shv.backgroundColor = [UIColor clearColor];
+            shv.tag = kWCGTagNoteShadow; shv.userInteractionEnabled = NO; shv.backgroundColor = [UIColor clearColor];
             shv.layer.shadowColor = [UIColor blackColor].CGColor;
             shv.layer.shadowOpacity = 0.10;
             shv.layer.shadowRadius = 12;
@@ -232,7 +232,7 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
             [sup insertSubview:shv belowSubview:fv];
         }
         CGRect sf = CGRectOffset(mr, fv.frame.origin.x, fv.frame.origin.y);
-        if (!ReuseRectNear(shv.frame, sf)) {
+        if (!WCGRectNear(shv.frame, sf)) {
             shv.frame = sf;
             shv.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shv.bounds cornerRadius:20].CGPath;
         }
@@ -243,12 +243,12 @@ CGFloat ReuseSearchNoteFlutterClear(UIViewController *inr) {
 // ================= r25：笔记页（WeNoteFlutterViewController）数据摸底（只记日志，还不原生渲染） =================
 // 第 1 条：控制器各层类（到 UIViewController 为止）的实例变量 名:类型(当前值的类)；之后最多 5 条：名字含 note/fav/item/data/content/message
 // 的对象实例变量 / 属性：值的类，数组 / 字典 / 集合再进一层（个数 + 第一个元素的类 + 它的键）。每条最多 900 字，共最多 6 条。
-static BOOL ReuseNoteNameHit(NSString *n) {
+static BOOL WCGNoteNameHit(NSString *n) {
     NSString *l = n.lowercaseString;
     for (NSString *k in @[@"note", @"fav", @"item", @"data", @"content", @"message"]) if ([l containsString:k]) return YES;
     return NO;
 }
-NSString *ReuseNoteKeysOf(id o) {
+NSString *WCGNoteKeysOf(id o) {
     if (!o) return @"-";
     NSMutableArray *ks = [NSMutableArray array];
     if ([o isKindOfClass:[NSDictionary class]]) {
@@ -269,7 +269,7 @@ NSString *ReuseNoteKeysOf(id o) {
     }
     return ks.count ? [ks componentsJoinedByString:@","] : @"-";
 }
-static NSString *ReuseNoteValDesc(id v, NSString **keysOut) {
+static NSString *WCGNoteValDesc(id v, NSString **keysOut) {
     if (keysOut) *keysOut = @"-";
     if (!v) return @"nil";
     NSString *cn = NSStringFromClass(object_getClass(v));
@@ -277,28 +277,28 @@ static NSString *ReuseNoteValDesc(id v, NSString **keysOut) {
         NSArray *arr = [v isKindOfClass:[NSArray class]] ? (NSArray *)v : [(NSOrderedSet *)v array];
         NSUInteger n = arr.count;
         id first = n ? arr[0] : nil;
-        if (keysOut) *keysOut = ReuseNoteKeysOf(first);
+        if (keysOut) *keysOut = WCGNoteKeysOf(first);
         return [NSString stringWithFormat:@"%@ n=%lu el=%@", cn, (unsigned long)n, first ? NSStringFromClass(object_getClass(first)) : @"-"];
     }
     if ([v isKindOfClass:[NSSet class]]) {
         id first = [(NSSet *)v anyObject];
-        if (keysOut) *keysOut = ReuseNoteKeysOf(first);
+        if (keysOut) *keysOut = WCGNoteKeysOf(first);
         return [NSString stringWithFormat:@"%@ n=%lu el=%@", cn, (unsigned long)[(NSSet *)v count], first ? NSStringFromClass(object_getClass(first)) : @"-"];
     }
     if ([v isKindOfClass:[NSDictionary class]]) {
         NSDictionary *d = v;
         id first = d.count ? d[d.allKeys.firstObject] : nil;
-        if (keysOut) *keysOut = [NSString stringWithFormat:@"%@ | el=%@ %@", ReuseNoteKeysOf(d), first ? NSStringFromClass(object_getClass(first)) : @"-", ReuseNoteKeysOf(first)];
+        if (keysOut) *keysOut = [NSString stringWithFormat:@"%@ | el=%@ %@", WCGNoteKeysOf(d), first ? NSStringFromClass(object_getClass(first)) : @"-", WCGNoteKeysOf(first)];
         return [NSString stringWithFormat:@"%@ n=%lu", cn, (unsigned long)d.count];
     }
     if ([v isKindOfClass:[NSString class]]) return [NSString stringWithFormat:@"%@ len=%lu", cn, (unsigned long)[(NSString *)v length]];
     if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[UIView class]] || [v isKindOfClass:[UIViewController class]]) return cn;
-    if (keysOut) *keysOut = ReuseNoteKeysOf(v);
+    if (keysOut) *keysOut = WCGNoteKeysOf(v);
     return cn;
 }
-NSString *ReuseNoteCap(NSString *s0) { return s0.length > 890 ? [s0 substringToIndex:890] : s0; }
-void ReuseNoteDataDiag(UIViewController *vc) {
-    if (!vc || !ReuseDiagVerbose()) return;   // 0.0-8：详细诊断
+NSString *WCGNoteCap(NSString *s0) { return s0.length > 890 ? [s0 substringToIndex:890] : s0; }
+void WCGNoteDataDiag(UIViewController *vc) {
+    if (!vc || !WCGDiagVerbose()) return;   // 0.0-8：详细诊断
     static BOOL sNoteDataLogged = NO;   // r27：search note data / item 整个进程只记一次
     if (sNoteDataLogged) return;
     sNoteDataLogged = YES;
@@ -318,7 +318,7 @@ void ReuseNoteDataDiag(UIViewController *vc) {
             if (ms.length < 890) [ms appendFormat:@"%@:%@%@,", name, type, obj ? [NSString stringWithFormat:@"(%@)", val ? NSStringFromClass(object_getClass(val)) : @"nil"] : @""];
             NSString *bare = [name hasPrefix:@"_"] ? [name substringFromIndex:1] : name;
             [seen addObject:bare];
-            if (obj && val && ReuseNoteNameHit(name)) [hits addObject:@[[NSString stringWithFormat:@"%@.%@", NSStringFromClass(c), name], val]];
+            if (obj && val && WCGNoteNameHit(name)) [hits addObject:@[[NSString stringWithFormat:@"%@.%@", NSStringFromClass(c), name], val]];
         }
         if (ivs) free(ivs);
         unsigned int pn = 0;
@@ -327,7 +327,7 @@ void ReuseNoteDataDiag(UIViewController *vc) {
             const char *pnm = property_getName(ps[i]), *attr = property_getAttributes(ps[i]);
             if (!pnm || !attr || strncmp(attr, "T@", 2) != 0) continue;
             NSString *name = @(pnm);
-            if ([seen containsObject:name] || !ReuseNoteNameHit(name)) continue;
+            if ([seen containsObject:name] || !WCGNoteNameHit(name)) continue;
             [seen addObject:name];
             id val = nil;
             @try { val = [vc valueForKey:name]; } @catch (__unused NSException *e) { val = nil; }
@@ -335,16 +335,16 @@ void ReuseNoteDataDiag(UIViewController *vc) {
         }
         if (ps) free(ps);
     }
-    ReuseDiagLog(ReuseNoteCap(ms));
+    WCGDiagLog(WCGNoteCap(ms));
     NSUInteger lines = 0;
     for (NSArray *h in hits) {
         if (lines >= 5) break;
         NSString *keys = nil;
-        NSString *desc = ReuseNoteValDesc(h[1], &keys);
-        ReuseDiagLog(ReuseNoteCap([NSString stringWithFormat:@"search note data item cls=%@ name=%@ keys=%@", desc, h[0], keys ?: @"-"]));
+        NSString *desc = WCGNoteValDesc(h[1], &keys);
+        WCGDiagLog(WCGNoteCap([NSString stringWithFormat:@"search note data item cls=%@ name=%@ keys=%@", desc, h[0], keys ?: @"-"]));
         lines++;
     }
-    if (!hits.count) ReuseDiagLog(@"search note data item cls=none name=- keys=-");
+    if (!hits.count) WCGDiagLog(@"search note data item cls=none name=- keys=-");
 }
 // ================= r26：笔记页原生显示（开关「笔记原生显示」，默认关；只在面板卡片里）=================
 // WeNoteFlutterViewController 是 FlutterView（FlutterOffscreenMetalLayer），深色模式下整块不透明黑底，背景和内容分不开。
@@ -352,10 +352,10 @@ void ReuseNoteDataDiag(UIViewController *vc) {
 // 每一项读类型、标题、描述、发送人（chatName…）、格式、大小、本地路径 / 缩略图；元素自己还有子列表（聊天记录）就展开成子项。
 // 在卡片内容层里建透明底的 UIScrollView：发送人一行、文字（长按复制）、文件玻璃卡片（名字、格式 · 大小、图标；点按调微信自己的打开方法，
 // 找不到就退回显示 Flutter 页）、图片有本地图就显示缩略图。FlutterView 藏起来。读不到 / 空列表 → 保持现在的 Flutter 卡片。
-static BOOL ReuseNoteNativeEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kReuseKeySearchNoteNative]; }
+static BOOL WCGNoteNativeEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchNoteNative]; }
 // r26：新开关（都默认关）
-BOOL ReuseNoteNativeEnabled(void) { REUSE_PREF_CACHED(BOOL, ReuseNoteNativeEnabledRead()); }   // 0.0-8：缓存，ReuseSetPref / 偏好变化通知时失效
-static id ReuseObjIvarBoxed(id o, Ivar iv) {
+BOOL WCGNoteNativeEnabled(void) { WCG_PREF_CACHED(BOOL, WCGNoteNativeEnabledRead()); }   // 0.0-8：缓存，WCGSetPref / 偏好变化通知时失效
+static id WCGObjIvarBoxed(id o, Ivar iv) {
     const char *ty = ivar_getTypeEncoding(iv);
     if (!ty) return nil;
     if (ty[0] == '@') { id v = nil; @try { v = object_getIvar(o, iv); } @catch (__unused NSException *e) { v = nil; } return v; }
@@ -380,14 +380,14 @@ static id ReuseObjIvarBoxed(id o, Ivar iv) {
     }
 }
 // 按名字读：实例变量 名 / _名 / m_名（对象或数字），再有同名 getter 才 KVC
-id ReuseObjGet(id o, NSString *name) {
+id WCGObjGet(id o, NSString *name) {
     if (!o || !name.length) return nil;
     if ([o isKindOfClass:[NSDictionary class]]) return ((NSDictionary *)o)[name];
     NSString *bare = [name hasPrefix:@"_"] ? [name substringFromIndex:1] : name;
     NSArray *cands = @[bare, [@"_" stringByAppendingString:bare], [@"m_" stringByAppendingString:bare], [@"_m_" stringByAppendingString:bare]];
     for (NSString *n in cands) {
         Ivar iv = class_getInstanceVariable(object_getClass(o), n.UTF8String);
-        if (iv) return ReuseObjIvarBoxed(o, iv);
+        if (iv) return WCGObjIvarBoxed(o, iv);
     }
     SEL g = NSSelectorFromString(bare);
     if ([o respondsToSelector:g]) {
@@ -400,57 +400,57 @@ id ReuseObjGet(id o, NSString *name) {
     }
     return nil;
 }
-static NSString *ReuseObjStr(id o, NSArray *names) {
+static NSString *WCGObjStr(id o, NSArray *names) {
     for (NSString *n in names) {
-        id v = ReuseObjGet(o, n);
+        id v = WCGObjGet(o, n);
         if ([v isKindOfClass:[NSAttributedString class]]) v = [(NSAttributedString *)v string];
         if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return v;
     }
     return nil;
 }
-static long long ReuseObjNum(id o, NSArray *names, BOOL *found) {
+static long long WCGObjNum(id o, NSArray *names, BOOL *found) {
     if (found) *found = NO;
     for (NSString *n in names) {
-        id v = ReuseObjGet(o, n);
+        id v = WCGObjGet(o, n);
         if ([v isKindOfClass:[NSNumber class]]) { if (found) *found = YES; return [(NSNumber *)v longLongValue]; }
         if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] && [(NSString *)v longLongValue] != 0) { if (found) *found = YES; return [(NSString *)v longLongValue]; }
     }
     return 0;
 }
-NSArray *ReuseObjArr(id o, NSArray *names) {
+NSArray *WCGObjArr(id o, NSArray *names) {
     for (NSString *n in names) {
-        id v = ReuseObjGet(o, n);
+        id v = WCGObjGet(o, n);
         if ([v isKindOfClass:[NSOrderedSet class]]) v = [(NSOrderedSet *)v array];
         if ([v isKindOfClass:[NSArray class]] && [(NSArray *)v count]) return v;
     }
     return nil;
 }
-void ReuseNoteCollect(NSArray *list, NSMutableArray *out, int depth) {
+void WCGNoteCollect(NSArray *list, NSMutableArray *out, int depth) {
     for (id el in list) {
         if (out.count >= 300) return;
-        NSArray *kids = depth < 2 ? ReuseObjArr(el, @[@"dataList", @"subDataList", @"recordDataList", @"dataItems", @"m_dataList", @"recordItems"]) : nil;
-        if (kids.count && kids != list) ReuseNoteCollect(kids, out, depth + 1);
+        NSArray *kids = depth < 2 ? WCGObjArr(el, @[@"dataList", @"subDataList", @"recordDataList", @"dataItems", @"m_dataList", @"recordItems"]) : nil;
+        if (kids.count && kids != list) WCGNoteCollect(kids, out, depth + 1);
         else [out addObject:el];
     }
 }
-NSString *ReuseNoteSizeText(long long b) {
+NSString *WCGNoteSizeText(long long b) {
     if (b <= 0) return nil;
     if (b >= 1024LL * 1024LL) return [NSString stringWithFormat:@"%.2fMB", (double)b / (1024.0 * 1024.0)];
     if (b >= 1024LL) return [NSString stringWithFormat:@"%.1fKB", (double)b / 1024.0];
     return [NSString stringWithFormat:@"%lldB", b];
 }
 // 一项 → @{kind: text/file/image/video, text, title, sender, fmt, size, path, thumb, type, obj}
-NSDictionary *ReuseNoteItemModel(id el) {
+NSDictionary *WCGNoteItemModel(id el) {
     if (!el) return nil;
     BOOL tf = NO;
-    long long type = ReuseObjNum(el, @[@"dataType", @"type", @"favType", @"msgType"], &tf);
-    NSString *title = ReuseObjStr(el, @[@"dataTitle", @"title", @"dataName", @"fileName"]);
-    NSString *desc = ReuseObjStr(el, @[@"dataDesc", @"desc", @"content", @"text", @"nsContent"]);
-    NSString *sender = ReuseObjStr(el, @[@"chatName", @"dataSourceName", @"sourceName", @"srcChatName", @"senderName", @"nickName", @"displayName"]);
-    NSString *fmt = ReuseObjStr(el, @[@"dataFmt", @"fmt", @"fileExt", @"fileType"]);
-    long long size = ReuseObjNum(el, @[@"fullSize", @"dataSize", @"fullsize", @"fileSize", @"size", @"totalLen", @"uiTotalLen", @"dataLength"], NULL);
-    NSString *path = ReuseObjStr(el, @[@"dataPath", @"localPath", @"filePath", @"fullPath", @"localDataPath"]);
-    NSString *thumb = ReuseObjStr(el, @[@"thumbPath", @"localThumbPath", @"thumbLocalPath", @"thumbFilePath", @"localThumbFilePath"]);
+    long long type = WCGObjNum(el, @[@"dataType", @"type", @"favType", @"msgType"], &tf);
+    NSString *title = WCGObjStr(el, @[@"dataTitle", @"title", @"dataName", @"fileName"]);
+    NSString *desc = WCGObjStr(el, @[@"dataDesc", @"desc", @"content", @"text", @"nsContent"]);
+    NSString *sender = WCGObjStr(el, @[@"chatName", @"dataSourceName", @"sourceName", @"srcChatName", @"senderName", @"nickName", @"displayName"]);
+    NSString *fmt = WCGObjStr(el, @[@"dataFmt", @"fmt", @"fileExt", @"fileType"]);
+    long long size = WCGObjNum(el, @[@"fullSize", @"dataSize", @"fullsize", @"fileSize", @"size", @"totalLen", @"uiTotalLen", @"dataLength"], NULL);
+    NSString *path = WCGObjStr(el, @[@"dataPath", @"localPath", @"filePath", @"fullPath", @"localDataPath"]);
+    NSString *thumb = WCGObjStr(el, @[@"thumbPath", @"localThumbPath", @"thumbLocalPath", @"thumbFilePath", @"localThumbFilePath"]);
     NSString *lf = fmt.lowercaseString ?: @"";
     NSString *kind = @"text";
     BOOL imgFmt = [@[@"jpg", @"jpeg", @"png", @"gif", @"heic", @"webp"] containsObject:lf];
@@ -471,7 +471,7 @@ NSDictionary *ReuseNoteItemModel(id el) {
     return d;
 }
 // 打开方法候选：控制器各层、m_affDelegateLogic、m_flutterInstance 上名字含 open / File / Attach / preview 的选择器
-NSArray *ReuseNoteSelCands(id o, Class stop) {
+NSArray *WCGNoteSelCands(id o, Class stop) {
     NSMutableArray *out = [NSMutableArray array];
     for (Class c = object_getClass(o); c && c != stop && c != [NSObject class] && out.count < 40; c = class_getSuperclass(c)) {
         unsigned int n = 0;
@@ -485,7 +485,7 @@ NSArray *ReuseNoteSelCands(id o, Class stop) {
     }
     return out;
 }
-UIView *ReuseNoteFindFlutter(UIView *root) {
+UIView *WCGNoteFindFlutter(UIView *root) {
     NSMutableArray *st = [NSMutableArray arrayWithObject:@[root, @0]];
     int gd = 0;
     while (st.count && gd++ < 200) {
@@ -496,34 +496,34 @@ UIView *ReuseNoteFindFlutter(UIView *root) {
     }
     return nil;
 }
-@implementation ReuseNoteNativeTarget
-+ (instancetype)shared { static ReuseNoteNativeTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [ReuseNoteNativeTarget new]; }); return t; }
+@implementation WCGNoteNativeTarget
++ (instancetype)shared { static WCGNoteNativeTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [WCGNoteNativeTarget new]; }); return t; }
 - (void)textPress:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
-    NSString *t = objc_getAssociatedObject(g.view, &kReuseNoteTextKey);
+    NSString *t = objc_getAssociatedObject(g.view, &kWCGNoteTextKey);
     if (!t.length) return;
     [UIPasteboard generalPasteboard].string = t;
-    ReuseHapticTick();
-    ReuseShowToast(@"已复制");
+    WCGHapticTick();
+    WCGShowToast(@"已复制");
 }
 - (void)fileTap:(UITapGestureRecognizer *)g {
-    NSDictionary *m = objc_getAssociatedObject(g.view, &kReuseNoteItemKey);
+    NSDictionary *m = objc_getAssociatedObject(g.view, &kWCGNoteItemKey);
     UIResponder *r = g.view;
-    while (r && ![r isKindOfClass:[ReuseSearchCardHost class]]) r = r.nextResponder;
-    if ([r isKindOfClass:[ReuseSearchCardHost class]] && m) [(ReuseSearchCardHost *)r noteOpenItem:m];
+    while (r && ![r isKindOfClass:[WCGSearchCardHost class]]) r = r.nextResponder;
+    if ([r isKindOfClass:[WCGSearchCardHost class]] && m) [(WCGSearchCardHost *)r noteOpenItem:m];
 }
 @end
 // r19：笔记列表页 MsgBrowserTabController：和其他卡片页一样做原生近白清底（白色单元格 / 整宽白块）
-BOOL ReuseSearchIsNoteList(UIViewController *inr) {
+BOOL WCGSearchIsNoteList(UIViewController *inr) {
     UIViewController *top = [inr isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)inr topViewController] : inr;
     return top && [NSStringFromClass([top class]) containsString:@"MsgBrowserTab"];
 }
 // r26：主面板真视图从窗口上的那一组放回 presentation 容器（容器回到窗口里，或最多 40 帧）
-void ReuseMainLiveReturnTry(UIView *holder, NSArray *sorted, UIView *sup, int tries) {
+void WCGMainLiveReturnTry(UIView *holder, NSArray *sorted, UIView *sup, int tries) {
     BOOL ready = sup && sup.window;
     if (!ready && tries < 40 && sup) {
         __weak UIView *wsup = sup;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC / 60)), dispatch_get_main_queue(), ^{ ReuseMainLiveReturnTry(holder, sorted, wsup, tries + 1); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC / 60)), dispatch_get_main_queue(), ^{ WCGMainLiveReturnTry(holder, sorted, wsup, tries + 1); });
         return;
     }
     for (NSDictionary *d in sorted) {
@@ -537,5 +537,5 @@ void ReuseMainLiveReturnTry(UIView *holder, NSArray *sorted, UIView *sup, int tr
         x.hidden = [d[@"h"] boolValue];
     }
     [holder removeFromSuperview];
-    ReuseDiagLog([NSString stringWithFormat:@"search pop live return main ready=%d wait=%d", ready ? 1 : 0, tries]);
+    WCGDiagLog([NSString stringWithFormat:@"search pop live return main ready=%d wait=%d", ready ? 1 : 0, tries]);
 }

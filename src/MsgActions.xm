@@ -1,12 +1,12 @@
-// WeChatReuse · MsgActions
-// 消息动作：长按菜单「复用」「小丑」（TextMessageCellView）、小丑编辑页、复读、左右滑动作（ReuseFeatureHelper）
-// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+// WCGlow · MsgActions
+// 消息动作：长按菜单「复用」「小丑」（TextMessageCellView）、小丑编辑页、复读、左右滑动作（WCGFeatureHelper）
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
-#import "Reuse.h"
+#import "WCG.h"
 
 // 本文件内部的前置声明（原来在 Tweak.xm 开头）
-static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id node);
-static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id node);
+static void WCGRefreshChatTableForClown(id richView, NSString *newText, id node);
+static void WCGRefreshChatTableForClown(id richView, NSString *newText, id node);
 
 // ---------- 插件自己的类（声明） ----------
 // 小丑编辑页（v37）：系统 UIAlertController 只支持单行 UITextField，
@@ -20,7 +20,7 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
 // 有内容时显示、没内容时隐藏，点一下清空；
 // 弹窗背景透明度可调（磨砂透明），内容不再加到玻璃的 contentView 里，
 // 而是直接加到卡片上，这样调玻璃透明度时文字按钮不受影响。
-@interface ReuseClownEditViewController : UIViewController <UITextViewDelegate>
+@interface WCGClownEditViewController : UIViewController <UITextViewDelegate>
 @property (nonatomic, strong) CMessageWrap *clownWrap;
 @property (nonatomic, copy) NSString *clownCurrentText;
 @property (nonatomic, strong) id clownRichView;
@@ -31,22 +31,22 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
 @end
 
 // ---------- 小丑改消息：取长按消息的 wrap、刷新聊天表、弹编辑框 ----------
-// 取长按消息的 wrap（跟 ReuseCurrentLongPressedText 同一路找 cell，
+// 取长按消息的 wrap（跟 WCGCurrentLongPressedText 同一路找 cell，
 // 先认高亮 cell，再按离菜单框最近的取），给小丑编辑用。
-CMessageWrap *ReuseCurrentLongPressedWrap(void) {
+CMessageWrap *WCGCurrentLongPressedWrap(void) {
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     if (!chatVC) return nil;
-    UITableView *tv = ReuseFindTableView(chatVC.view);
+    UITableView *tv = WCGFindTableView(chatVC.view);
     if (!tv) return nil;
     for (UITableViewCell *cell in tv.visibleCells) {
         if (!cell.isHighlighted) continue;
-        CMessageWrap *w = ReuseWrapFromObject(cell);
+        CMessageWrap *w = WCGWrapFromObject(cell);
         if (w) return w;
         id cellView = nil;
         @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
@@ -71,7 +71,7 @@ CMessageWrap *ReuseCurrentLongPressedWrap(void) {
     CMessageWrap *best = nil;
     CGFloat bestScore = CGFLOAT_MAX;
     for (UITableViewCell *cell in tv.visibleCells) {
-        CMessageWrap *w = ReuseWrapFromObject(cell);
+        CMessageWrap *w = WCGWrapFromObject(cell);
         if (!w) continue;
         CGRect r = [cell convertRect:cell.bounds toView:nil];
         CGFloat score = fabs(CGRectGetMidY(r) - CGRectGetMidY(menuFrame));
@@ -81,7 +81,7 @@ CMessageWrap *ReuseCurrentLongPressedWrap(void) {
 }
 
 // 取最顶层 VC（弹编辑框用）。
-static UIViewController *ReuseTopmostViewController(void) {
+static UIViewController *WCGTopmostViewController(void) {
     UIWindow *keyWindow = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
@@ -97,16 +97,16 @@ static UIViewController *ReuseTopmostViewController(void) {
 }
 
 // 找当前高亮（被长按）的那条消息的 cell。
-static UITableViewCell *ReuseHighlightedMessageCell(void) {
+static UITableViewCell *WCGHighlightedMessageCell(void) {
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     if (!chatVC) return nil;
-    UITableView *tv = ReuseFindTableView(chatVC.view);
+    UITableView *tv = WCGFindTableView(chatVC.view);
     if (!tv) return nil;
     for (UITableViewCell *cell in tv.visibleCells) {
         if (cell.isHighlighted) return cell;
@@ -117,13 +117,13 @@ static UITableViewCell *ReuseHighlightedMessageCell(void) {
 // 在 view 层级里递归找 RichTextView（getRichTextView / KVC 都拿不到时兜底）。
 // 认两样：类名就是 RichTextView，或同时会 setContent: + forceDisplayInSync
 // （异步富文本 view 的特征组合，普通 label 不会同时有这两个）。
-static id ReuseFindRichTextViewInView(UIView *view) {
+static id WCGFindRichTextViewInView(UIView *view) {
     if (!view) return nil;
     Class richClass = NSClassFromString(@"RichTextView");
     if (richClass && [view isKindOfClass:richClass]) return view;
     if ([view respondsToSelector:@selector(setContent:)] && [view respondsToSelector:@selector(forceDisplayInSync)]) return view;
     for (UIView *sub in view.subviews) {
-        id found = ReuseFindRichTextViewInView(sub);
+        id found = WCGFindRichTextViewInView(sub);
         if (found) return found;
     }
     return nil;
@@ -132,8 +132,8 @@ static id ReuseFindRichTextViewInView(UIView *view) {
 // 点按那一刻（菜单还开着，cell 还高亮）取被长按消息的 RichTextView。
 // v23 教训：保存时再找就晚了——菜单一关、高亮一清，
 // v22 那套“保存时找高亮 cell 再改显示”根本找不到 cell，什么都没改。
-id ReuseRichTextViewOfLongPressedMessage(void) {
-    UITableViewCell *cell = ReuseHighlightedMessageCell();
+id WCGRichTextViewOfLongPressedMessage(void) {
+    UITableViewCell *cell = WCGHighlightedMessageCell();
     if (!cell) return nil;
     id cellView = nil;
     @try { cellView = [cell valueForKey:@"m_cellView"]; } @catch (__unused NSException *e) {}
@@ -142,15 +142,15 @@ id ReuseRichTextViewOfLongPressedMessage(void) {
         @try { rich = [cellView getRichTextView]; } @catch (__unused NSException *e) {}
     }
     if (!rich) { @try { rich = [cellView valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
-    if (!rich && [cellView isKindOfClass:[UIView class]]) rich = ReuseFindRichTextViewInView((UIView *)cellView);
+    if (!rich && [cellView isKindOfClass:[UIView class]]) rich = WCGFindRichTextViewInView((UIView *)cellView);
     return rich;
 }
 
 // 保存时找高亮 cell 再改显示（v22 的路；高亮没了就找不到，
 // 所以 v23 起主要靠点按时抓住的 RichTextView，这里只当兜底）。
-static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
+static void WCGApplyClownTextToVisibleCell(NSString *newText) {
     if (!newText) return;
-    id rich = ReuseRichTextViewOfLongPressedMessage();
+    id rich = WCGRichTextViewOfLongPressedMessage();
     if (rich && [rich respondsToSelector:@selector(setContent:)]) {
         @try {
             [rich setContent:newText];
@@ -176,7 +176,7 @@ static void ReuseApplyClownTextToVisibleCell(NSString *newText) {
 // 那套对纯文本可能悄悄返回旧样式（getParserString: 对纯文本
 // 可能返回 nil，解析就被跳过）。只用实例方法，
 // 不直接写类名，不会触发链接错（v28 的教训）。
-static id ReuseClownStylesForNode(id node, NSString *newText, CGSize *outSize) {
+static id WCGClownStylesForNode(id node, NSString *newText, CGSize *outSize) {
     if (!node || !newText.length) return nil;
     id styles = nil;
     CGSize size = CGSizeZero;
@@ -189,7 +189,7 @@ static id ReuseClownStylesForNode(id node, NSString *newText, CGSize *outSize) {
     return styles;
 }
 
-static void ReuseSetClownTextOnRichView(id richView, NSString *newText, id node) {
+static void WCGSetClownTextOnRichView(id richView, NSString *newText, id node) {
     if (!newText) return;
     if (richView && [richView respondsToSelector:@selector(setContent:)]) {
         @try {
@@ -201,7 +201,7 @@ static void ReuseSetClownTextOnRichView(id richView, NSString *newText, id node)
             if (node && [node respondsToSelector:@selector(contentTextStyles)]) {
                 styles = [node contentTextStyles];
             }
-            if (!styles) styles = ReuseClownStylesForNode(node, newText, NULL);
+            if (!styles) styles = WCGClownStylesForNode(node, newText, NULL);
             if (styles && [richView respondsToSelector:@selector(setArrStyles:withContent:)]) {
                 [richView setArrStyles:styles withContent:newText];
             } else {
@@ -215,12 +215,12 @@ static void ReuseSetClownTextOnRichView(id richView, NSString *newText, id node)
         } @catch (__unused NSException *e) {}
         return;
     }
-    ReuseApplyClownTextToVisibleCell(newText);
+    WCGApplyClownTextToVisibleCell(newText);
 }
 
 // 取 wrap 的本地消息 ID（每条消息唯一，认消息比认文本稳——
 // 文本重复时按文本认会认错/认不到）。
-unsigned int ReuseWrapLocalID(CMessageWrap *wrap) {
+unsigned int WCGWrapLocalID(CMessageWrap *wrap) {
     if (!wrap) return 0;
     unsigned int localID = 0;
     @try { if ([wrap respondsToSelector:@selector(m_uiMesLocalID)]) localID = [wrap m_uiMesLocalID]; } @catch (__unused NSException *e) {}
@@ -229,7 +229,7 @@ unsigned int ReuseWrapLocalID(CMessageWrap *wrap) {
 }
 
 // 轻震一下（加号长按 / 左滑的触觉反馈，v27）。
-void ReuseHapticTick(void) {
+void WCGHapticTick(void) {
     @try {
         UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
         [gen prepare];
@@ -241,26 +241,26 @@ void ReuseHapticTick(void) {
 // 可能不是同一个对象（reload 按节点数据重新渲染，就会把显示打回旧文本）。
 // 所以也在节点数据里找：先按指针认（是同一个对象就不用再写），
 // 找不到再按旧文本认——但只有恰好一条节点是旧文本时才写，避免改错重名消息。
-static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
+static void WCGUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
     if (!wrap || !oldText.length || !newText.length) return;
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     if (!chatVC) return;
     NSArray *nodes = nil;
     @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
     if (![nodes isKindOfClass:[NSArray class]]) return;
-    unsigned int targetLocalID = ReuseWrapLocalID(wrap);
+    unsigned int targetLocalID = WCGWrapLocalID(wrap);
     NSMutableArray *contentMatches = [NSMutableArray array];
     for (id node in nodes) {
-        CMessageWrap *w = ReuseWrapFromObject(node);
+        CMessageWrap *w = WCGWrapFromObject(node);
         if (!w) continue;
         if (w == wrap) return;  // 节点数据就是同一个 wrap，reload 会按新文本渲染
-        if (targetLocalID && ReuseWrapLocalID(w) == targetLocalID) {
+        if (targetLocalID && WCGWrapLocalID(w) == targetLocalID) {
             @try { [w setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
             return;
         }
@@ -281,14 +281,14 @@ static void ReuseUpdateClownWrapInNodeData(CMessageWrap *wrap, NSString *oldText
 // 算样式（view model 原生算样式的入口，算尺寸时要先解析文本，
 // 样式从 out 参数出来），样式和尺寸一起写回 view model。
 // 另外几份缓存（原始样式、排版文本、折叠文本）也按新文本/新样式写一遍。
-static void ReuseApplyClownTextToViewModel(id node, NSString *newText) {
+static void WCGApplyClownTextToViewModel(id node, NSString *newText) {
     if (!node || !newText.length) return;
     @try { [node setValue:newText forKey:@"m_contentText"]; } @catch (__unused NSException *e) {}
     @try { if ([node respondsToSelector:@selector(resetLayoutCache)]) [node resetLayoutCache]; } @catch (__unused NSException *e) {}
     @try { [node setValue:@0 forKey:@"m_cachedHeight"]; } @catch (__unused NSException *e) {}
     @try { [node setValue:@0 forKey:@"_contentHeight"]; } @catch (__unused NSException *e) {}
     CGSize size = CGSizeZero;
-    id styles = ReuseClownStylesForNode(node, newText, &size);
+    id styles = WCGClownStylesForNode(node, newText, &size);
     if (styles) {
         @try { if ([node respondsToSelector:@selector(setContentTextStyles:)]) [node setContentTextStyles:styles]; } @catch (__unused NSException *e) {}
         @try { [node setValue:styles forKey:@"m_contentTextStyles"]; } @catch (__unused NSException *e) {}
@@ -312,33 +312,33 @@ static void ReuseApplyClownTextToViewModel(id node, NSString *newText) {
 // 找法：先按 wrap 指针认，再按本地消息 ID 认（每条消息唯一，文本重复也不怕），
 // 最后按旧文本认（恰好一条才写）。返回找到并改过的 view model（没找到返回 nil），
 // 调用方拿它给可见的 RichTextView 算样式。
-static id ReuseUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
+static id WCGUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
     if (!wrap || !oldText.length || !newText.length) return nil;
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     if (!chatVC) return nil;
     NSArray *nodes = nil;
     @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
     if (![nodes isKindOfClass:[NSArray class]]) return nil;
-    unsigned int targetLocalID = ReuseWrapLocalID(wrap);
+    unsigned int targetLocalID = WCGWrapLocalID(wrap);
     NSMutableArray *contentMatches = [NSMutableArray array];
     for (id node in nodes) {
-        CMessageWrap *w = ReuseWrapFromObject(node);
+        CMessageWrap *w = WCGWrapFromObject(node);
         if (!w) continue;
-        if (w == wrap) { ReuseApplyClownTextToViewModel(node, newText); return node; }
-        if (targetLocalID && ReuseWrapLocalID(w) == targetLocalID) { ReuseApplyClownTextToViewModel(node, newText); return node; }
+        if (w == wrap) { WCGApplyClownTextToViewModel(node, newText); return node; }
+        if (targetLocalID && WCGWrapLocalID(w) == targetLocalID) { WCGApplyClownTextToViewModel(node, newText); return node; }
         NSString *t = nil;
         @try { if ([node respondsToSelector:@selector(contentText)]) t = [node contentText]; } @catch (__unused NSException *e) {}
         if (!t.length) { @try { t = [node valueForKey:@"m_contentText"]; } @catch (__unused NSException *e) {} }
         if ([t isEqualToString:oldText]) [contentMatches addObject:node];
     }
     if (contentMatches.count == 1) {
-        ReuseApplyClownTextToViewModel(contentMatches[0], newText);
+        WCGApplyClownTextToViewModel(contentMatches[0], newText);
         return contentMatches[0];
     }
     return nil;
@@ -354,30 +354,30 @@ static id ReuseUpdateClownViewModel(CMessageWrap *wrap, NSString *oldText, NSStr
 // contact/chatContact 从旧 node 上拿（BaseMessageViewModel 有 contact，
 // BaseChatViewModel 有 chatContact，TextMessageViewModel 两边都继承了）。
 // 找不到旧 node、或新建失败时返回 nil，调用方退回原地改的那条路。
-static id ReuseReplaceClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
+static id WCGReplaceClownViewModel(CMessageWrap *wrap, NSString *oldText, NSString *newText) {
     if (!wrap || !oldText.length || !newText.length) return nil;
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     if (!chatVC) return nil;
     NSMutableArray *nodes = nil;
     @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
     if (![nodes isKindOfClass:[NSMutableArray class]]) return nil;
-    unsigned int targetLocalID = ReuseWrapLocalID(wrap);
+    unsigned int targetLocalID = WCGWrapLocalID(wrap);
     NSMutableArray *contentMatches = [NSMutableArray array];
     NSMutableArray *contentMatchIndexes = [NSMutableArray array];
     id foundNode = nil;
     NSUInteger foundIndex = NSNotFound;
     for (NSUInteger i = 0; i < nodes.count; i++) {
         id node = nodes[i];
-        CMessageWrap *w = ReuseWrapFromObject(node);
+        CMessageWrap *w = WCGWrapFromObject(node);
         if (!w) continue;
         if (w == wrap) { foundNode = node; foundIndex = i; break; }
-        if (targetLocalID && ReuseWrapLocalID(w) == targetLocalID) { foundNode = node; foundIndex = i; break; }
+        if (targetLocalID && WCGWrapLocalID(w) == targetLocalID) { foundNode = node; foundIndex = i; break; }
         NSString *t = nil;
         @try { if ([node respondsToSelector:@selector(contentText)]) t = [node contentText]; } @catch (__unused NSException *e) {}
         if (!t.length) { @try { t = [node valueForKey:@"m_contentText"]; } @catch (__unused NSException *e) {} }
@@ -418,24 +418,24 @@ static id ReuseReplaceClownViewModel(CMessageWrap *wrap, NSString *oldText, NSSt
 
 // 小丑保存的真正干活：改 wrap、节点数据里的 wrap、换 view model、
 // 直接改可见的 RichTextView、刷新聊天表。编辑页的保存按钮调它。
-static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString *newText, id richView) {
+static void WCGClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString *newText, id richView) {
     if (!wrap || !currentText.length || !newText.length) return;
     // 1. 改 cell 的 wrap（v21 的路）。写失败也不 return——显示还要继续改。
     @try { [wrap setValue:newText forKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
     // 2. 改节点数据里的 wrap（让 reload 按新文本渲染、高度重算也对）。
-    ReuseUpdateClownWrapInNodeData(wrap, currentText, newText);
+    WCGUpdateClownWrapInNodeData(wrap, currentText, newText);
     // 2b. 换 view model（v32：新建一个按新文本解析好的，替换旧的；
     // 换不成再退回原地改缓存的那条路）。
-    id clownNode = ReuseReplaceClownViewModel(wrap, currentText, newText);
-    if (!clownNode) clownNode = ReuseUpdateClownViewModel(wrap, currentText, newText);
+    id clownNode = WCGReplaceClownViewModel(wrap, currentText, newText);
+    if (!clownNode) clownNode = WCGUpdateClownViewModel(wrap, currentText, newText);
     // 3. 直接改点按时抓住的 RichTextView（立即生效，不依赖 reload 和高亮）。
-    ReuseSetClownTextOnRichView(richView, newText, clownNode);
+    WCGSetClownTextOnRichView(richView, newText, clownNode);
     // 4. 按更新过的 view model 把 cell 内容重配一遍（新文本），
     // 刷掉 layout，再补一次直接改。
-    ReuseRefreshChatTableForClown(richView, newText, clownNode);
+    WCGRefreshChatTableForClown(richView, newText, clownNode);
 }
 
-@implementation ReuseClownEditViewController
+@implementation WCGClownEditViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -473,7 +473,7 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     [self.view addSubview:card];
     self.clownCardView = card;
     self.clownCardOriginalY = cardY;
-    CGFloat op = ReuseClownPopupOpacity();
+    CGFloat op = WCGClownPopupOpacity();
     if (useGlass) {
         // 玻璃要露出自己的边缘高光，卡片不裁边、不描边。
         card.layer.masksToBounds = NO;
@@ -697,16 +697,16 @@ static void ReuseClownDoSave(CMessageWrap *wrap, NSString *currentText, NSString
     id richView = self.clownRichView;
     [self dismissViewControllerAnimated:YES completion:nil];
     if (!newText.length) return;
-    ReuseClownDoSave(wrap, currentText, newText, richView);
+    WCGClownDoSave(wrap, currentText, newText, richView);
 }
 
 @end
 
-void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) {
+void WCGShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) {
     if (!wrap || !currentText.length) return;
-    UIViewController *vc = ReuseTopmostViewController();
+    UIViewController *vc = WCGTopmostViewController();
     if (!vc) return;
-    ReuseClownEditViewController *editVC = [[ReuseClownEditViewController alloc] init];
+    WCGClownEditViewController *editVC = [[WCGClownEditViewController alloc] init];
     editVC.clownWrap = wrap;
     editVC.clownCurrentText = currentText;
     editVC.clownRichView = richView;
@@ -731,23 +731,23 @@ void ReuseShowClownEdit(CMessageWrap *wrap, NSString *currentText, id richView) 
 // 所以改回自定义页，但这次按系统弹窗的尺寸重做（卡片宽 270pt，
 // 跟系统弹窗一样宽，圆角 13，按钮 44 高），样子跟系统弹窗贴近，
 // 里面的输入框是多行 UITextView，内容到一定长度自动换行。
-static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id node) {
+static void WCGRefreshChatTableForClown(id richView, NSString *newText, id node) {
     UIViewController *chatVC = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (!chatVC) chatVC = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            if (!chatVC) chatVC = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         }
     }
     if (!chatVC) return;
-    UITableView *tv = ReuseFindTableView(chatVC.view);
+    UITableView *tv = WCGFindTableView(chatVC.view);
     if (!tv) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         // 按更新过的 view model 把 cell 内容重配一遍（新文本）。
         [tv reloadData];
         // 刷掉待处理的 layout，再补一次直接改。
         [tv layoutIfNeeded];
-        ReuseSetClownTextOnRichView(richView, newText, node);
+        WCGSetClownTextOnRichView(richView, newText, node);
     });
 }
 
@@ -763,7 +763,7 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
     id origItems = %orig;
     @try {
         // 隐藏按钮：按名字把对应项拿掉（开关关了也照样隐藏，这是独立设置）。
-        NSSet *hidden = ReuseHiddenMenuTitles();
+        NSSet *hidden = WCGHiddenMenuTitles();
         NSMutableArray *arr = nil;
         if ([origItems isKindOfClass:[NSMutableArray class]]) arr = origItems;
         else if ([origItems isKindOfClass:[NSArray class]]) arr = [origItems mutableCopy];
@@ -777,9 +777,9 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
             }
             arr = kept;
         }
-        NSString *text = ReuseTextFromCellView(self);
+        NSString *text = WCGTextFromCellView(self);
         NSUInteger count = [arr respondsToSelector:@selector(count)] ? [arr count] : 0;
-        ReuseHookLog([NSString stringWithFormat:@"operationMenuItems: items=%lu textLen=%lu", (unsigned long)count, (unsigned long)text.length]);
+        WCGHookLog([NSString stringWithFormat:@"operationMenuItems: items=%lu textLen=%lu", (unsigned long)count, (unsigned long)text.length]);
         if (!text.length) return arr;
         // 「复制」那一项：复用和小丑的图标颜色都跟它取齐。
         id copyItem = nil;
@@ -789,7 +789,7 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
             if ([t isEqualToString:@"复制"]) { copyItem = it; break; }
         }
         // 「复用」：开关开才加（已有就不再加）。
-        if (ReuseSwitchEnabled()) {
+        if (WCGSwitchEnabled()) {
             BOOL hasReuse = NO;
             for (id it in arr) {
                 NSString *t = nil;
@@ -797,31 +797,31 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
                 if ([t isEqualToString:@"复用"]) hasReuse = YES;
             }
             if (!hasReuse && ![hidden containsObject:@"复用"]) {
-                MMMenuItem *reuseItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
-                NSString *reuseText = [text copy];
+                MMMenuItem *wcgItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
+                NSString *wcgText = [text copy];
                 // 图标：SF Symbol 上下双箭头，拿不到再复用「复制」那一项的图标。
-                UIImage *reuseIcon = ReuseReuseMenuIcon(copyItem);
-                if (reuseIcon) {
-                    [reuseItem setValue:reuseIcon forKey:@"iconImage"];
-                    ReuseHookLog(@"operationMenuItems: reuse icon set");
+                UIImage *wcgIcon = WCGReuseMenuIcon(copyItem);
+                if (wcgIcon) {
+                    [wcgItem setValue:wcgIcon forKey:@"iconImage"];
+                    WCGHookLog(@"operationMenuItems: reuse icon set");
                 }
                 // 让点按拦截那条路也有文本可用（updateWithData 不一定先跑）。
-                gReusePendingText = [text copy];
-                [reuseItem setActionBlock:^(id item) {
-                    ReuseHookLog(@"actionBlock 复用: fired");
-                    ReuseHideMenu();
-                    ReuseFillInputBox(reuseText);
+                gWCGPendingText = [text copy];
+                [wcgItem setActionBlock:^(id item) {
+                    WCGHookLog(@"actionBlock 复用: fired");
+                    WCGHideMenu();
+                    WCGFillInputBox(wcgText);
                 }];
                 // 兜底：万一点按不走 actionBlock 而是走 target/action 分发，
-                // 下面 onReuseMenuItem: 会接住。
-                [reuseItem setTarget:self];
-                reuseItem.action = @selector(onReuseMenuItem:);
-                [arr addObject:reuseItem];
-                ReuseHookLog(@"operationMenuItems: appended 复用");
+                // 下面 onWCGMenuItem: 会接住。
+                [wcgItem setTarget:self];
+                wcgItem.action = @selector(onWCGMenuItem:);
+                [arr addObject:wcgItem];
+                WCGHookLog(@"operationMenuItems: appended 复用");
             }
         }
         // 「小丑」：开关开才加（已有就不再加），点后弹编辑框改消息本地显示。
-        if (ReuseClownEnabled()) {
+        if (WCGClownEnabled()) {
             BOOL hasClown = NO;
             for (id it in arr) {
                 NSString *t = nil;
@@ -832,76 +832,76 @@ static void ReuseRefreshChatTableForClown(id richView, NSString *newText, id nod
                 CMessageWrap *clownWrap = nil;
                 @try { if ([self respondsToSelector:@selector(getCurrentMessageWrap)]) clownWrap = [self getCurrentMessageWrap]; } @catch (__unused NSException *e) {}
                 if (clownWrap) {
-                    gReuseClownWrap = clownWrap;
+                    gWCGClownWrap = clownWrap;
                     NSString *clownText = [text copy];
                     // 点按时要直接改显示的 RichTextView：现在就抓住
                     // （self 就是这条消息的 cellView），保存时高亮已经没了，靠它改显示。
                     id clownRich = nil;
                     @try { if ([self respondsToSelector:@selector(getRichTextView)]) clownRich = [self getRichTextView]; } @catch (__unused NSException *e) {}
                     if (!clownRich) { @try { clownRich = [self valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
-                    if (!clownRich) clownRich = ReuseFindRichTextViewInView(self);
+                    if (!clownRich) clownRich = WCGFindRichTextViewInView(self);
                     MMMenuItem *clownItem = [[%c(MMMenuItem) alloc] initWithTitle:@"小丑"];
                     // 图标：SF Symbol 戏剧面具，颜色跟「复制」取齐。
-                    UIImage *clownIcon = ReuseClownMenuIcon(copyItem);
+                    UIImage *clownIcon = WCGClownMenuIcon(copyItem);
                     if (clownIcon) {
                         [clownItem setValue:clownIcon forKey:@"iconImage"];
-                        ReuseHookLog(@"operationMenuItems: clown icon set");
+                        WCGHookLog(@"operationMenuItems: clown icon set");
                     }
                     [clownItem setActionBlock:^(id item) {
-                        ReuseHookLog(@"actionBlock 小丑: fired");
-                        ReuseHideMenu();
-                        ReuseShowClownEdit(clownWrap, clownText, clownRich);
+                        WCGHookLog(@"actionBlock 小丑: fired");
+                        WCGHideMenu();
+                        WCGShowClownEdit(clownWrap, clownText, clownRich);
                     }];
                     // 兜底：万一点按不走 actionBlock 而是走 target/action 分发，
                     // 下面 onClownMenuItem: 会接住。
                     [clownItem setTarget:self];
                     clownItem.action = @selector(onClownMenuItem:);
                     [arr addObject:clownItem];
-                    ReuseHookLog(@"operationMenuItems: appended 小丑");
+                    WCGHookLog(@"operationMenuItems: appended 小丑");
                 }
             }
         }
         return arr;
     } @catch (NSException *e) {
-        ReuseHookLog([NSString stringWithFormat:@"operationMenuItems EXCEPTION: %@", e]);
+        WCGHookLog([NSString stringWithFormat:@"operationMenuItems EXCEPTION: %@", e]);
         return origItems;
     }
 }
 
 // 兜底回调：菜单点按走 target/action 分发时调用。
-- (void)onReuseMenuItem:(id)sender {
+- (void)onWCGMenuItem:(id)sender {
     @try {   // 0.0-8 A8
-        ReuseHookLog(@"onReuseMenuItem: fired");
-        NSString *text = ReuseTextFromCellView(self);
+        WCGHookLog(@"onWCGMenuItem: fired");
+        NSString *text = WCGTextFromCellView(self);
         if (!text.length) return;
-        ReuseHideMenu();
-        ReuseFillInputBox(text);
+        WCGHideMenu();
+        WCGFillInputBox(text);
     } @catch (__unused NSException *e) {}
 }
 
 // 小丑回调：菜单点按走 target/action 分发时调用，弹编辑框改消息本地显示。
 - (void)onClownMenuItem:(id)sender {
     @try {   // 0.0-8 A8
-        ReuseHookLog(@"onClownMenuItem: fired");
+        WCGHookLog(@"onClownMenuItem: fired");
         CMessageWrap *wrap = nil;
         @try { if ([self respondsToSelector:@selector(getCurrentMessageWrap)]) wrap = [self getCurrentMessageWrap]; } @catch (__unused NSException *e) {}
-        if (!wrap) wrap = ReuseCurrentLongPressedWrap();
+        if (!wrap) wrap = WCGCurrentLongPressedWrap();
         if (!wrap) return;
-        NSString *text = ReuseTextFromWrap(wrap);
-        if (!text.length) text = ReuseTextFromCellView(self);
+        NSString *text = WCGTextFromWrap(wrap);
+        if (!text.length) text = WCGTextFromCellView(self);
         if (!text.length) return;
         // self 就是这条消息的 cellView，直接拿它的 RichTextView（点按时抓住，保存时用）。
         id richView = nil;
         @try { if ([self respondsToSelector:@selector(getRichTextView)]) richView = [self getRichTextView]; } @catch (__unused NSException *e) {}
         if (!richView) { @try { richView = [self valueForKey:@"m_richTextView"]; } @catch (__unused NSException *e) {} }
-        if (!richView) richView = ReuseFindRichTextViewInView(self);
-        ReuseHideMenu();
-        ReuseShowClownEdit(wrap, text, richView);
+        if (!richView) richView = WCGFindRichTextViewInView(self);
+        WCGHideMenu();
+        WCGShowClownEdit(wrap, text, richView);
     } @catch (__unused NSException *e) {}
 }
 %end
-NSString *ReuseSwipeActionName(BOOL left) {
-    NSString *v = [[NSUserDefaults standardUserDefaults] stringForKey:left ? kReuseKeySwipeLeftAction : kReuseKeySwipeRightAction];
+NSString *WCGSwipeActionName(BOOL left) {
+    NSString *v = [[NSUserDefaults standardUserDefaults] stringForKey:left ? kWCGKeySwipeLeftAction : kWCGKeySwipeRightAction];
     if (v.length) return v;
     return left ? @"复读" : @"引用";
 }
@@ -909,19 +909,19 @@ NSString *ReuseSwipeActionName(BOOL left) {
 // ---------- 0.0-5 新增功能 ----------
 // 圆角头像 + 消息滑动手势（左/右滑动作在设置里选）+ 快速定位引用回原位
 // + 聊天页搜索按钮 + 隐藏备注下原群名 + 退出群聊提示。
-char kReuseSwipeInstalledKey;
-BOOL gReuseSearchNavWasHidden = NO;
+char kWCGSwipeInstalledKey;
+BOOL gWCGSearchNavWasHidden = NO;
 
 // 滑动时要一起移动的视图：手指所在的那一行，加上同一条消息被切出来的其它行（长消息）。
-UIView *ReuseFindMsgCellViewIn(UIView *v, int depth) {
+UIView *WCGFindMsgCellViewIn(UIView *v, int depth) {
     static Class cls = nil;
     if (!cls) cls = NSClassFromString(@"CommonMessageCellView");
     if (!v || !cls || depth < 0) return nil;
     if ([v isKindOfClass:cls]) return v;
-    for (UIView *sv in v.subviews) { UIView *f = ReuseFindMsgCellViewIn(sv, depth - 1); if (f) return f; }
+    for (UIView *sv in v.subviews) { UIView *f = WCGFindMsgCellViewIn(sv, depth - 1); if (f) return f; }
     return nil;
 }
-static NSArray *ReuseSwipeMoveTargets(UIView *cellView) {
+static NSArray *WCGSwipeMoveTargets(UIView *cellView) {
     UITableViewCell *tc = nil; UITableView *tv = nil;
     for (UIView *v = cellView; v; v = v.superview) {
         if (!tc && [v isKindOfClass:[UITableViewCell class]]) tc = (UITableViewCell *)v;
@@ -929,43 +929,43 @@ static NSArray *ReuseSwipeMoveTargets(UIView *cellView) {
     }
     if (!tc || !tv) return @[cellView];
     NSMutableArray *res = [NSMutableArray arrayWithObject:tc];
-    CMessageWrap *w = ReuseWrapForCellView(cellView);
-    unsigned int loc = ReuseWrapLocalID(w);
+    CMessageWrap *w = WCGWrapForCellView(cellView);
+    unsigned int loc = WCGWrapLocalID(w);
     for (UITableViewCell *c in tv.visibleCells) {
         if (c == tc) continue;
-        UIView *cv = ReuseFindMsgCellViewIn(c.contentView, 5);
+        UIView *cv = WCGFindMsgCellViewIn(c.contentView, 5);
         if (!cv) continue;
-        CMessageWrap *w2 = ReuseWrapForCellView(cv);
+        CMessageWrap *w2 = WCGWrapForCellView(cv);
         if (!w2) continue;
-        if (w2 == w || (loc && ReuseWrapLocalID(w2) == loc)) [res addObject:c];
+        if (w2 == w || (loc && WCGWrapLocalID(w2) == loc)) [res addObject:c];
     }
     // 同一行里如果有多个消息视图（切片在同一 cell 里），整行已经一起动了
-    ReuseDiagLog([NSString stringWithFormat:@"swipe targets=%lu", (unsigned long)res.count]);
+    WCGDiagLog([NSString stringWithFormat:@"swipe targets=%lu", (unsigned long)res.count]);
     return res;
 }
 
 // ---------- 复读（0.0-6 重做）----------
 // 复读 = 把这条消息一模一样地再发到当前对话。0.0-6 第一版发送失败时会退回
 // 「填入输入框」，看起来就成了复用——这个退路去掉了，失败只提示。
-static id ReuseMsgMgr(void) {
+static id WCGMsgMgr(void) {
     @try { id center = [[%c(MMContext) currentContext] serviceCenter]; return [center getService:NSClassFromString(@"CMessageMgr")]; }
     @catch (__unused NSException *e) { return nil; }
 }
-static NSString *ReuseSelfUserName(void) {
-    id me = ReuseSelfContact();
+static NSString *WCGSelfUserName(void) {
+    id me = WCGSelfContact();
     @try { if ([me respondsToSelector:@selector(m_nsUsrName)]) return [me m_nsUsrName]; } @catch (__unused NSException *e) {}
     return nil;
 }
-static BOOL ReuseSendTextVia(UIViewController *chatVC, NSString *chat, NSString *text) {
+static BOOL WCGSendTextVia(UIViewController *chatVC, NSString *chat, NSString *text) {
     SEL as = @selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:);
     if (chatVC && [chatVC respondsToSelector:as]) {
         @try { [(BaseMsgContentViewController *)chatVC AsyncSendMessage:text replyingMsg:nil referPartialInfo:nil isPasted:NO];
-               ReuseDiagLog(@"repeat text via AsyncSendMessage"); return YES; }
-        @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat AsyncSendMessage EXC %@", e.reason]); }
-    } else ReuseDiagLog(@"repeat: chatVC lacks AsyncSendMessage");
+               WCGDiagLog(@"repeat text via AsyncSendMessage"); return YES; }
+        @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"repeat AsyncSendMessage EXC %@", e.reason]); }
+    } else WCGDiagLog(@"repeat: chatVC lacks AsyncSendMessage");
     // 退路：自己造一条文本消息交给 CMessageMgr 发
-    id mgr = ReuseMsgMgr();
-    NSString *me = ReuseSelfUserName();
+    id mgr = WCGMsgMgr();
+    NSString *me = WCGSelfUserName();
     Class wc = NSClassFromString(@"CMessageWrap");
     SEL initT = NSSelectorFromString(@"initWithMsgType:");
     if (mgr && me.length && chat.length && wc && [wc instancesRespondToSelector:initT] && [mgr respondsToSelector:@selector(AddMsg:MsgWrap:)]) {
@@ -977,15 +977,15 @@ static BOOL ReuseSendTextVia(UIViewController *chatVC, NSString *chat, NSString 
             [nw setValue:@((unsigned int)[[NSDate date] timeIntervalSince1970]) forKey:@"m_uiCreateTime"];
             [nw setValue:@1 forKey:@"m_uiStatus"];
             [(CMessageMgr *)mgr AddMsg:chat MsgWrap:nw];
-            ReuseDiagLog(@"repeat text via CMessageMgr AddMsg");
+            WCGDiagLog(@"repeat text via CMessageMgr AddMsg");
             return YES;
-        } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat AddMsg EXC %@", e.reason]); }
+        } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"repeat AddMsg EXC %@", e.reason]); }
     }
     return NO;
 }
 // 诊断（r5 定点版）：只扫微信自己的类。CMessageMgr 里和转发/重发/上传有关的方法，
 // 加上类名像「转发逻辑」的类，带参数类型编码，给下一版接转发用。每次启动只扫一次。
-static void ReuseScanForwardAPIs(void) {
+static void WCGScanForwardAPIs(void) {
     static BOOL done = NO;
     if (done) return; done = YES;
     NSMutableArray *out = [NSMutableArray array];
@@ -1024,10 +1024,10 @@ static void ReuseScanForwardAPIs(void) {
     free(all);
     NSString *line = [NSString stringWithFormat:@"fwd scan2: %@", [out componentsJoinedByString:@" | "]];
     if (line.length > 3500) line = [line substringToIndex:3500];
-    ReuseDiagLog(line);
+    WCGDiagLog(line);
 }
 // 去掉群消息正文前面的「wxid_xxx:\n」
-static NSString *ReuseStripSenderPrefix(NSString *c) {
+static NSString *WCGStripSenderPrefix(NSString *c) {
     if (![c isKindOfClass:[NSString class]]) return c;
     NSRange r = [c rangeOfString:@":\n"];
     if (r.location != NSNotFound && r.location > 0 && r.location < 64) {
@@ -1039,22 +1039,22 @@ static NSString *ReuseStripSenderPrefix(NSString *c) {
     return c;
 }
 // 方案 A：完整复制原消息（类型、原始 XML、附件路径等字段都不变），换成当前对话后交给 CMessageMgr 发
-static BOOL ReuseCloneAndSend(CMessageWrap *wrap, NSString *chat) {
-    id mgr = ReuseMsgMgr();
-    NSString *me = ReuseSelfUserName();
+static BOOL WCGCloneAndSend(CMessageWrap *wrap, NSString *chat) {
+    id mgr = WCGMsgMgr();
+    NSString *me = WCGSelfUserName();
     if (!mgr || !me.length || !chat.length || ![mgr respondsToSelector:@selector(AddMsg:MsgWrap:)]) {
-        ReuseDiagLog(@"repeat clone: mgr/me/chat missing"); return NO;
+        WCGDiagLog(@"repeat clone: mgr/me/chat missing"); return NO;
     }
     id nw = nil;
     @try {
         if ([wrap respondsToSelector:@selector(copyWithZone:)]) nw = [wrap copy];
-    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat copy EXC %@", e.reason]); nw = nil; }
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"repeat copy EXC %@", e.reason]); nw = nil; }
     if (!nw) {
         // 不支持 copy：同类型新建一条，把 m_ 开头的字段逐个抄过去
         unsigned int type = 0;
         @try { type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {}
         SEL initT = NSSelectorFromString(@"initWithMsgType:");
-        if (![[wrap class] instancesRespondToSelector:initT]) { ReuseDiagLog(@"repeat clone: no initWithMsgType:"); return NO; }
+        if (![[wrap class] instancesRespondToSelector:initT]) { WCGDiagLog(@"repeat clone: no initWithMsgType:"); return NO; }
         nw = ((id (*)(id, SEL, int))objc_msgSend)([[wrap class] alloc], initT, (int)type);
         NSSet *skip = [NSSet setWithArray:@[@"m_uiMesLocalID", @"m_n64MesSvrID", @"m_nsFromUsr", @"m_nsToUsr", @"m_uiCreateTime", @"m_uiStatus", @"m_nsRealChatUsr", @"m_uiMessageType"]];
         for (Class c = [wrap class]; c && c != [NSObject class]; c = class_getSuperclass(c)) {
@@ -1077,49 +1077,54 @@ static BOOL ReuseCloneAndSend(CMessageWrap *wrap, NSString *chat) {
         @try { [nw setValue:nil forKey:@"m_nsRealChatUsr"]; } @catch (__unused NSException *e) {}
         [nw setValue:me forKey:@"m_nsFromUsr"];
         [nw setValue:chat forKey:@"m_nsToUsr"];
-        if ([content isKindOfClass:[NSString class]]) [nw setValue:ReuseStripSenderPrefix(content) forKey:@"m_nsContent"];
+        if ([content isKindOfClass:[NSString class]]) [nw setValue:WCGStripSenderPrefix(content) forKey:@"m_nsContent"];
         [nw setValue:@((unsigned int)[[NSDate date] timeIntervalSince1970]) forKey:@"m_uiCreateTime"];
         @try { [nw setValue:@1 forKey:@"m_uiStatus"]; } @catch (__unused NSException *e) {}
         [(CMessageMgr *)mgr AddMsg:chat MsgWrap:nw];
-        ReuseDiagLog(@"repeat via clone AddMsg");
+        WCGDiagLog(@"repeat via clone AddMsg");
         return YES;
-    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat clone EXC %@", e.reason]); }
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"repeat clone EXC %@", e.reason]); }
     return NO;
 }
 // 引用消息的退路：用微信自己的「引用发送」，正文 + 引用原消息
-static BOOL ReuseResendQuote(UIViewController *chatVC, CMessageWrap *wrap) {
+static BOOL WCGResendQuote(UIViewController *chatVC, CMessageWrap *wrap) {
     if (!chatVC || ![chatVC respondsToSelector:@selector(AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:)]) return NO;
     NSString *content = nil;
     @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
     if (![content isKindOfClass:[NSString class]]) return NO;
-    NSString *refer = ReuseXMLFirstTag(content, @"refermsg");
-    long long sid = [ReuseXMLFirstTag(refer ?: @"", @"svrid") longLongValue];
-    NSString *text = ReuseTextFromWrap(wrap);
+    NSString *refer = WCGXMLFirstTag(content, @"refermsg");
+    long long sid = [WCGXMLFirstTag(refer ?: @"", @"svrid") longLongValue];
+    NSString *text = WCGTextFromWrap(wrap);
     if (!text.length) return NO;
     id referWrap = nil;
     NSArray *nodes = nil;
     @try { nodes = [chatVC valueForKey:@"m_arrMessageNodeData"]; } @catch (__unused NSException *e) {}
     for (id node in ([nodes isKindOfClass:[NSArray class]] ? nodes : @[])) {
-        CMessageWrap *w = ReuseWrapFromObject(node);
+        CMessageWrap *w = WCGWrapFromObject(node);
         long long s2 = 0;
         @try { s2 = [[w valueForKey:@"m_n64MesSvrID"] longLongValue]; } @catch (__unused NSException *e) {}
         if (sid && s2 == sid) { referWrap = w; break; }
     }
-    if (!referWrap) { ReuseDiagLog(@"repeat quote: refer msg not loaded"); return NO; }
+    if (!referWrap) { WCGDiagLog(@"repeat quote: refer msg not loaded"); return NO; }
     @try {
         [(BaseMsgContentViewController *)chatVC AsyncSendMessage:text replyingMsg:referWrap referPartialInfo:nil isPasted:NO];
-        ReuseDiagLog(@"repeat quote via AsyncSendMessage replyingMsg");
+        WCGDiagLog(@"repeat quote via AsyncSendMessage replyingMsg");
         return YES;
-    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat quote EXC %@", e.reason]); }
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"repeat quote EXC %@", e.reason]); }
     return NO;
 }
 // 0.0-6 r6：走微信自己的「直接转发（不弹确认）」：ForwardMessageLogicController
 // -forwardNoConfirmForMsgList:toContacts:（诊断 fwd scan2 里扫到的，参数都是数组）。
 // 文件、图片、视频等带附件的消息，由微信自己处理上传/秒传，对方收到的和原消息一样。
-static BOOL ReuseForwardToChat(UIViewController *chatVC, CMessageWrap *wrap, NSString *chat) {
+// 0.0-9：转发接口在不在（表情复读按它决定走转发还是克隆）
+static BOOL WCGForwardAvailable(void) {
+    Class fc = NSClassFromString(@"ForwardMessageLogicController");
+    return fc && [fc instancesRespondToSelector:NSSelectorFromString(@"forwardNoConfirmForMsgList:toContacts:")];
+}
+static BOOL WCGForwardToChat(UIViewController *chatVC, CMessageWrap *wrap, NSString *chat) {
     Class fc = NSClassFromString(@"ForwardMessageLogicController");
     SEL sel = NSSelectorFromString(@"forwardNoConfirmForMsgList:toContacts:");
-    if (!fc || ![fc instancesRespondToSelector:sel] || !wrap) { ReuseDiagLog(@"repeat fwd: api missing"); return NO; }
+    if (!fc || ![fc instancesRespondToSelector:sel] || !wrap) { WCGDiagLog(@"repeat fwd: api missing"); return NO; }
     id contact = nil;
     SEL gcc = NSSelectorFromString(@"getChatContact");
     @try { if (chatVC && [chatVC respondsToSelector:gcc]) contact = ((id (*)(id, SEL))objc_msgSend)(chatVC, gcc); } @catch (__unused NSException *e) {}
@@ -1130,44 +1135,51 @@ static BOOL ReuseForwardToChat(UIViewController *chatVC, CMessageWrap *wrap, NSS
             if ([mgr respondsToSelector:@selector(getContactByName:)]) contact = [mgr getContactByName:chat];
         } @catch (__unused NSException *e) {}
     }
-    if (!contact) { ReuseDiagLog(@"repeat fwd: no contact"); return NO; }
+    if (!contact) { WCGDiagLog(@"repeat fwd: no contact"); return NO; }
     static id keep = nil;   // 转发是异步的，留住控制器直到下一次
     @try {
         id logic = [[fc alloc] init];
         keep = logic; (void)keep;
         (void)keep;
         ((void (*)(id, SEL, id, id))objc_msgSend)(logic, sel, @[wrap], @[contact]);
-        ReuseDiagLog(@"repeat via forwardNoConfirm");
+        WCGDiagLog(@"repeat via forwardNoConfirm");
         return YES;
-    } @catch (NSException *e) { ReuseDiagLog([NSString stringWithFormat:@"repeat fwd EXC %@", e.reason]); }
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"repeat fwd EXC %@", e.reason]); }
     return NO;
 }
-static void ReuseRepeatSend(UIViewController *chatVC, CMessageWrap *wrap) {
+static void WCGRepeatSend(UIViewController *chatVC, CMessageWrap *wrap) {
     unsigned int type = 0;
     @try { type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {}
-    NSString *chat = ReuseSortChatNameOfWrap(wrap);
-    if (!chat.length && chatVC) chat = ReuseSortChatNameForVC(chatVC);
+    NSString *chat = WCGSortChatNameOfWrap(wrap);
+    if (!chat.length && chatVC) chat = WCGSortChatNameForVC(chatVC);
     NSString *content = nil;
     @try { content = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) {}
     BOOL isQuote = [content isKindOfClass:[NSString class]] && [content containsString:@"<refermsg>"];
-    ReuseDiagLog([NSString stringWithFormat:@"repeat type=%u quote=%d chat=%@", type, isQuote, chat.length ? @"ok" : @"nil"]);
+    WCGDiagLog([NSString stringWithFormat:@"repeat type=%u quote=%d chat=%@", type, isQuote, chat.length ? @"ok" : @"nil"]);
     BOOL ok = NO;
     if (type == 1) {
-        NSString *t = ReuseTextFromWrap(wrap);
-        if (t.length) ok = ReuseSendTextVia(chatVC, chat, t);
-    } else if (type == 49 && [content isKindOfClass:[NSString class]] && [ReuseXMLFirstTag(content, @"type") isEqualToString:@"6"]) {
+        NSString *t = WCGTextFromWrap(wrap);
+        if (t.length) ok = WCGSendTextVia(chatVC, chat, t);
+    } else if (type == 49 && [content isKindOfClass:[NSString class]] && [WCGXMLFirstTag(content, @"type") isEqualToString:@"6"]) {
         // 0.0-6 r5：文件克隆只发出了描述 XML、没传文件，对方看到乱码。r6 改走微信转发；转发不行就不发，不再克隆。
-        ok = ReuseForwardToChat(chatVC, wrap, chat);
-        if (!ok) ReuseScanForwardAPIs();
+        ok = WCGForwardToChat(chatVC, wrap, chat);
+        if (!ok) WCGScanForwardAPIs();
+    } else if (type == 47 || (type == 49 && [content isKindOfClass:[NSString class]] && [WCGXMLFirstTag(content, @"type") isEqualToString:@"8"])) {
+        // 0.0-9：GIF / 表情包（47）和 appmsg 表情（49 里 type=8）克隆后 AddMsg 不走上传，发出去就是红色感叹号。
+        // 先走微信转发（微信自己处理表情上传 / 秒传）；转发接口不存在才退回克隆。
+        BOOL fwdAvail = WCGForwardAvailable();
+        if (fwdAvail) ok = WCGForwardToChat(chatVC, wrap, chat);
+        else ok = WCGCloneAndSend(wrap, chat);
+        WCGDiagLog([NSString stringWithFormat:@"repeat emoticon type=%u path=%@ ok=%d", type, fwdAvail ? @"forward" : @"clone(fwd missing)", ok]);   // 0.0-9
     } else {
-        ok = ReuseCloneAndSend(wrap, chat);
-        if (!ok && isQuote) ok = ReuseResendQuote(chatVC, wrap);
+        ok = WCGCloneAndSend(wrap, chat);
+        if (!ok && isQuote) ok = WCGResendQuote(chatVC, wrap);
     }
-    if (!ok) ReuseShowToast(@"复读没发出去，回传「功能诊断」给我");
+    if (!ok) WCGShowToast(@"复读没发出去，回传「功能诊断」给我");
 }
 
 // 复用：只认文字。图片拷到剪贴板，其它类型提示。
-static void ReuseReuseFromCell(UIView *cellView, CMessageWrap *wrap) {
+static void WCGReuseFromCell(UIView *cellView, CMessageWrap *wrap) {
     unsigned int type = 0;
     @try { type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) {}
     if (type == 3) {
@@ -1200,36 +1212,36 @@ static void ReuseReuseFromCell(UIView *cellView, CMessageWrap *wrap) {
             }
             if (im) { area = a; best = im; }
         }
-        ReuseDiagLog([NSString stringWithFormat:@"reuse img iv=%d layer=%d best=%@", ivs, layers,
+        WCGDiagLog([NSString stringWithFormat:@"reuse img iv=%d layer=%d best=%@", ivs, layers,
             best ? NSStringFromCGSize(best.size) : @"nil"]);
         if (best) {
             NSData *png = UIImagePNGRepresentation(best);
             if (png.length) [[UIPasteboard generalPasteboard] setData:png forPasteboardType:@"public.png"];
             else [UIPasteboard generalPasteboard].image = best;
-            ReuseShowToast(@"图片已复制，右滑输入框即可粘贴");
-        } else ReuseShowToast(@"没拿到图片，回传「功能诊断」给我");
+            WCGShowToast(@"图片已复制，右滑输入框即可粘贴");
+        } else WCGShowToast(@"没拿到图片，回传「功能诊断」给我");
         return;
     }
-    if (type != 1 && type != 49) { ReuseShowToast(@"这类消息不能复用"); return; }
-    NSString *t = ReuseTextFromWrap(wrap);
-    if (!t.length || [t hasPrefix:@"<"]) { ReuseShowToast(@"这类消息不能复用"); return; }
-    ReuseFillInputBox(t);
+    if (type != 1 && type != 49) { WCGShowToast(@"这类消息不能复用"); return; }
+    NSString *t = WCGTextFromWrap(wrap);
+    if (!t.length || [t hasPrefix:@"<"]) { WCGShowToast(@"这类消息不能复用"); return; }
+    WCGFillInputBox(t);
 }
 
 // 执行滑动动作（复用/引用/复读）。从 onPan 结束、回弹之后调用。
-static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
-    NSString *action = ReuseSwipeActionName(left);
-    ReuseDiagLog([NSString stringWithFormat:@"swipe left=%d action=%@", left, action]);
+static void WCGPerformSwipeAction(BOOL left, UIView *cellView) {
+    NSString *action = WCGSwipeActionName(left);
+    WCGDiagLog([NSString stringWithFormat:@"swipe left=%d action=%@", left, action]);
     if ([action isEqualToString:@"无"]) return;
-    CMessageWrap *wrap = ReuseWrapForCellView(cellView);
-    if (!wrap) { ReuseDiagLog(@"swipe wrap=nil"); return; }
+    CMessageWrap *wrap = WCGWrapForCellView(cellView);
+    if (!wrap) { WCGDiagLog(@"swipe wrap=nil"); return; }
     @try {
-        if ([action isEqualToString:@"复用"]) { ReuseReuseFromCell(cellView, wrap); return; }
+        if ([action isEqualToString:@"复用"]) { WCGReuseFromCell(cellView, wrap); return; }
         UIViewController *chatVC = nil;
         for (UIResponder *r = cellView; r; r = r.nextResponder) {
             if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { chatVC = (UIViewController *)r; break; }
         }
-        if ([action isEqualToString:@"复读"]) { ReuseRepeatSend(chatVC, wrap); return; }
+        if ([action isEqualToString:@"复读"]) { WCGRepeatSend(chatVC, wrap); return; }
         if (!chatVC) return;
         if ([action isEqualToString:@"引用"]) {
             UIView *tool = nil;
@@ -1250,8 +1262,8 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
             __weak UIView *wt = tool;
             void (^refocus)(void) = ^{
                 UIView *t = wt; if (!t) return;
-                UITextView *tv = ReuseFindTextViewInView(t);
-                if (tv && !tv.isFirstResponder) { [tv becomeFirstResponder]; ReuseDiagLog(@"quote refocus"); }
+                UITextView *tv = WCGFindTextViewInView(t);
+                if (tv && !tv.isFirstResponder) { [tv becomeFirstResponder]; WCGDiagLog(@"quote refocus"); }
             };
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), refocus);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), refocus);
@@ -1259,11 +1271,11 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
     } @catch (__unused NSException *e) {}
 }
 
-@implementation ReuseFeatureHelper
+@implementation WCGFeatureHelper
 + (instancetype)shared {
-    static ReuseFeatureHelper *h = nil;
+    static WCGFeatureHelper *h = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ h = [ReuseFeatureHelper new]; });
+    dispatch_once(&once, ^{ h = [WCGFeatureHelper new]; });
     return h;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
@@ -1285,7 +1297,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         // 0.0-6 r3：1.2 倍太敏感，上下滑也常被当成横滑。改成水平速度是竖直的 2 倍以上才起手。
         BOOL ok = fabs(v.x) > fabs(v.y) * 2.0 && fabs(v.x) > 80;
         // 0.0-7：右边缘返回打开时，从屏幕右侧 24pt 以内起手的滑动让给返回手势
-        if (ok && ReuseEdgeBackEnabled()) {
+        if (ok && WCGEdgeBackEnabled()) {
             UIWindow *w = g.view.window;
             CGPoint p = [g locationInView:w];
             if (w && p.x > w.bounds.size.width - 24) return NO;
@@ -1295,12 +1307,12 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
     return YES;
 }
 - (void)onChatSearchTap:(UIBarButtonItem *)item {
-    UIViewController *vc = gReuseSearchVC;
+    UIViewController *vc = gWCGSearchVC;
     if (!vc || ![vc isKindOfClass:[UIViewController class]] || !vc.view.window) {
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
             for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                UIViewController *f = ReuseFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                UIViewController *f = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
                 if (f) vc = f;
             }
         }
@@ -1310,7 +1322,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
     // 要的是群详情里「查找聊天内容」那页（群成员/日期/图片与视频…）。
     // 做法：后台建一个透明的群详情页压栈，调它的搜索入口；它推/弹出搜索页的那一刻，
     // 把群详情页从栈里摘掉，用户只看到搜索页。
-    NSString *chat = ReuseSortChatNameForVC(vc);
+    NSString *chat = WCGSortChatNameForVC(vc);
     Class infoCls = NSClassFromString(@"ChatRoomInfoViewController");
     id contact = nil;
     SEL gcc = NSSelectorFromString(@"getChatContact");
@@ -1323,7 +1335,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         } @catch (__unused NSException *e) {}
     }
     BOOL isRoom = [chat hasSuffix:@"@chatroom"];
-    ReuseDiagLog([NSString stringWithFormat:@"search tap vc=%@ room=%d contact=%d infoCls=%d", NSStringFromClass([vc class]), isRoom, contact != nil, infoCls != nil]);
+    WCGDiagLog([NSString stringWithFormat:@"search tap vc=%@ room=%d contact=%d infoCls=%d", NSStringFromClass([vc class]), isRoom, contact != nil, infoCls != nil]);
     UINavigationController *nav = vc.navigationController;
     if (isRoom && infoCls && contact && nav) {
         // 诊断：列出群详情页里和搜索有关的方法名，入口不对时方便下次直接定位
@@ -1334,25 +1346,25 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
             if ([n rangeOfString:@"earch" options:NSCaseInsensitiveSearch].location != NSNotFound) [names addObject:n];
         }
         free(ms);
-        ReuseDiagLog([NSString stringWithFormat:@"search info methods=%@", [names componentsJoinedByString:@","]]);
+        WCGDiagLog([NSString stringWithFormat:@"search info methods=%@", [names componentsJoinedByString:@","]]);
         UIViewController *info = [[infoCls alloc] init];
-        @try { [info setValue:contact forKey:@"m_chatRoomContact"]; } @catch (__unused NSException *e) { ReuseDiagLog(@"search: set m_chatRoomContact failed"); }
+        @try { [info setValue:contact forKey:@"m_chatRoomContact"]; } @catch (__unused NSException *e) { WCGDiagLog(@"search: set m_chatRoomContact failed"); }
         SEL ims = NSSelectorFromString(@"initMsgSearchHelper:");
         if ([info respondsToSelector:ims]) ((void (*)(id, SEL, int))objc_msgSend)(info, ims, 1);
-        gReuseSearchInfoVC = info;
-        gReuseSearchChatVC = vc;
-        gReuseSearchShown = NO;
-        gReuseSearchNavWasHidden = nav.navigationBarHidden;
-        gReuseSearchIntercept = YES;
+        gWCGSearchInfoVC = info;
+        gWCGSearchChatVC = vc;
+        gWCGSearchShown = NO;
+        gWCGSearchNavWasHidden = nav.navigationBarHidden;
+        gWCGSearchIntercept = YES;
         // r6：先拿聊天页截图盖住整个窗口，群详情页在下面打开、点行，用户看不到这一页
-        ReuseSearchCoverForget();
+        WCGSearchCoverForget();
         UIWindow *win = vc.view.window;
-        UIView *snap = win ? (ReuseStaticSnapshot(win, nil) ?: [win snapshotViewAfterScreenUpdates:NO]) : nil;   // r9：静态图，垫在面板下面也不会变白
-        if (snap) { snap.frame = win.bounds; snap.userInteractionEnabled = YES; [win addSubview:snap]; gReuseSearchCover = snap; }
-        gReuseSearchCoverImg = [snap isKindOfClass:[UIImageView class]] ? ((UIImageView *)snap).image : nil;
-        if (snap && ReuseSearchPanelEnabled()) ReuseSearchCoverHoldStart();   // r18：一直盖在最上面，直到打开动画开始
+        UIView *snap = win ? (WCGStaticSnapshot(win, nil) ?: [win snapshotViewAfterScreenUpdates:NO]) : nil;   // r9：静态图，垫在面板下面也不会变白
+        if (snap) { snap.frame = win.bounds; snap.userInteractionEnabled = YES; [win addSubview:snap]; gWCGSearchCover = snap; }
+        gWCGSearchCoverImg = [snap isKindOfClass:[UIImageView class]] ? ((UIImageView *)snap).image : nil;
+        if (snap && WCGSearchPanelEnabled()) WCGSearchCoverHoldStart();   // r18：一直盖在最上面，直到打开动画开始
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (gReuseSearchCover.superview && !gReuseSearchShown) ReuseSearchCoverForget();
+            if (gWCGSearchCover.superview && !gWCGSearchShown) WCGSearchCoverForget();
         });
         [nav pushViewController:info animated:NO];
         // 0.0-6 r3：群详情的 onSearchButton: 是「搜群成员」。改成在群详情列表里找到
@@ -1361,9 +1373,9 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         __block void (^tryTap)(int) = nil;
         __block BOOL called = NO;
         void (^tapOnce)(int) = ^(int n) {
-            if (!gReuseSearchIntercept) return;
+            if (!gWCGSearchIntercept) return;
             [info.view layoutIfNeeded];
-            called = ReuseTapInfoRowWithText(info, @[@"查找聊天内容", @"查找聊天记录", @"Search Chat History"]);
+            called = WCGTapInfoRowWithText(info, @[@"查找聊天内容", @"查找聊天记录", @"Search Chat History"]);
             if (!called && n > 0) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (tryTap) tryTap(n - 1); });
             }
@@ -1373,16 +1385,16 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
             tryTap(20);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 tryTap = nil;
-                if (!gReuseSearchIntercept) return;
-                gReuseSearchIntercept = NO;
-                ReuseDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
-                UIViewController *inf = gReuseSearchInfoVC;
-                gReuseSearchInfoVC = nil;
-                ReuseSearchCoverForget();
+                if (!gWCGSearchIntercept) return;
+                gWCGSearchIntercept = NO;
+                WCGDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
+                UIViewController *inf = gWCGSearchInfoVC;
+                gWCGSearchInfoVC = nil;
+                WCGSearchCoverForget();
                 if (inf && inf.navigationController) {
                     UINavigationController *n2 = inf.navigationController;
                     [n2 popToViewController:vc animated:NO];
-                    [n2 setNavigationBarHidden:gReuseSearchNavWasHidden animated:NO];
+                    [n2 setNavigationBarHidden:gWCGSearchNavWasHidden animated:NO];
                 }
                 if ([vc respondsToSelector:@selector(onSearchButton:)]) [(BaseMsgContentViewController *)vc onSearchButton:nil];
             });
@@ -1399,12 +1411,12 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
     CGPoint t = [g translationInView:cell];
     static char kTargetsKey;
     if (g.state == UIGestureRecognizerStateBegan) {
-        objc_setAssociatedObject(g, &kTargetsKey, ReuseSwipeMoveTargets(cell), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(g, &kTargetsKey, WCGSwipeMoveTargets(cell), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     NSArray *targets = objc_getAssociatedObject(g, &kTargetsKey);
     if (!targets.count) {
-        targets = ReuseSwipeMoveTargets(cell);
+        targets = WCGSwipeMoveTargets(cell);
         objc_setAssociatedObject(g, &kTargetsKey, targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (g.state == UIGestureRecognizerStateChanged) {
@@ -1415,13 +1427,13 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
         if (over > 0) x = (x < 0 ? -1 : 1) * (TRIG + over * 0.35);
         for (UIView *v in targets) v.transform = CGAffineTransformMakeTranslation(x, 0);
         BOOL armed = fabs(t.x) >= TRIG;
-        NSNumber *was = objc_getAssociatedObject(g, &kReuseSwipeInstalledKey);
-        if (armed && !was.boolValue) { ReuseHapticTick(); objc_setAssociatedObject(g, &kReuseSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        else if (!armed && was.boolValue) { objc_setAssociatedObject(g, &kReuseSwipeInstalledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        NSNumber *was = objc_getAssociatedObject(g, &kWCGSwipeInstalledKey);
+        if (armed && !was.boolValue) { WCGHapticTick(); objc_setAssociatedObject(g, &kWCGSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        else if (!armed && was.boolValue) { objc_setAssociatedObject(g, &kWCGSwipeInstalledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         return;
     }
     if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
-        objc_setAssociatedObject(g, &kReuseSwipeInstalledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(g, &kWCGSwipeInstalledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(g, &kTargetsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         BOOL fire = (g.state == UIGestureRecognizerStateEnded) && fabs(t.x) >= TRIG && fabs(t.x) >= fabs(t.y) * 1.5;
         BOOL left = t.x < 0;
@@ -1432,7 +1444,7 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
                          animations:^{ for (UIView *v in moved) v.transform = CGAffineTransformIdentity; }
                          completion:nil];
         // 松手立即执行（键盘和回弹同时出来，不再等动画）
-        if (fire) ReusePerformSwipeAction(left, cell);
+        if (fire) WCGPerformSwipeAction(left, cell);
         return;
     }
 }
@@ -1441,11 +1453,11 @@ static void ReusePerformSwipeAction(BOOL left, UIView *cellView) {
     UIView *cellView = nil;
     Class cls = NSClassFromString(@"CommonMessageCellView");
     for (UIView *v = g.view; v; v = v.superview) if (cls && [v isKindOfClass:cls]) { cellView = v; break; }
-    ReuseDiagLog([NSString stringWithFormat:@"refer tap on %@", NSStringFromClass([g.view class])]);
-    if (cellView) ReuseQuoteLocate(cellView);
+    WCGDiagLog([NSString stringWithFormat:@"refer tap on %@", NSStringFromClass([g.view class])]);
+    if (cellView) WCGQuoteLocate(cellView);
 }
 - (void)onReturnTap:(UIButton *)b {
-    ReuseQuoteReturnToAnchor();
+    WCGQuoteReturnToAnchor();
     UIView *box = b;
     while (box.superview && ![box isKindOfClass:[UIVisualEffectView class]]) box = box.superview;
     [([box isKindOfClass:[UIVisualEffectView class]] ? box : b) removeFromSuperview];

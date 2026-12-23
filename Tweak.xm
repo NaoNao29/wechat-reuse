@@ -1,4 +1,4 @@
-// WeChatReuse - 微信聊天页长按菜单增加「复用」
+// WCGlow - 微信聊天页长按菜单增加「复用」
 // 目标版本：微信 iOS 8.0.79
 // 功能：长按一条消息 -> 菜单出现「复用」-> 把该消息文本填入底部输入框（不发送）
 //       设置页顶部「插件设置」分组只有一行「消息复用」，点进去是二级页：
@@ -47,7 +47,7 @@
 //      头像，地址取不到就一直 fallback 蓝徽标；现在用户名直接从 MMContext
 //      拿，联系人链路拿不到就按用户名从通讯录缓存、数据库再找，
 //      只要有用户名就画头像，地址为空也行（头像组件开了自动更新，
-//      会按用户名自己去取）。② 设置页顶部文字改插件名 WeChatReuse
+//      会按用户名自己去取）。② 设置页顶部文字改插件名 WCGlow
 //      （导航栏标题和头部昵称的 fallback；里面那个「消息复用」功能开关不动）。
 //      ③ 主页置顶折叠可调——MainSessionMgr 的 minTopCountToFold 本来就是
 //      可写的属性，默认 7；hook getter 返回设置页的值（1～20），
@@ -78,7 +78,7 @@
 //      截图看得清楚：微信原生图标是实心粗体（填满的形状），我方 SF Symbol
 //      是 Regular 细描边，颜色已经是白的了，暗是因为笔画太细。改成 Black
 //      粗体，小丑优先用实心版 theatermasks.fill，颜色逻辑抽成
-//      ReuseMenuIconColorForItem 复用。② 图片白角——v52 的清底色是错的，
+//      WCGMenuIconColorForItem 复用。② 图片白角——v52 的清底色是错的，
 //      白不是底色：照片是 YYAsyncImageView，内容是后台画好的缓存位图，
 //      改底色不触发重画，烤着白角的旧位图一直留在屏幕上；气泡背景的白
 //      是图片内容（白气泡图），清底色对它无效。改成底色清掉后强制重画
@@ -115,7 +115,7 @@
 // v56：消息图片圆角整项删了——白角四版都没修好（v52 清底色、v53 强制重画、
 //      v54 重裁 + 中和、v55 修缓存），还把聊天页滑动拖卡了。按用户要求，
 //      图片圆角相关的代码全删：ImageMessageCellView 的 hook（layoutContentView /
-//      updateStatus）、三个 helper（中和、重裁、气泡裁剪）、ReuseImageCornerRadius、
+//      updateStatus）、三个 helper（中和、重裁、气泡裁剪）、WCGImageCornerRadius、
 //      设置页里那行滑杆（聊天页面组只剩表情包圆角和输入框圆角两行）、
 //      ImageMessageViewModel / isSender / viewModel / updateStatus 的声明。
 //      表情包圆角和输入框圆角不动（它们不卡、没白角）；其他功能一律不动。
@@ -124,7 +124,7 @@
 //      “文字遮罩”（_textMaskView + _maskImageView），本意是挡住图标下面的
 //      输入文字，实际上盖到了输入框右边圆角上，圆角被遮成直角。听写图标只在
 //      输入框为空时才显示（有字就自动藏），所以遮罩那层本来就是多余的。
-//      新 helper ReuseClearDictationIconBackground 把图标自身底色、遮罩底色
+//      新 helper WCGClearDictationIconBackground 把图标自身底色、遮罩底色
 //      清掉、遮罩图清掉（图标本身在父类里，不受影响）；在图标自己的排版
 //      后清（updateMask 会重设遮罩），输入框排版时也再清一次。
 // v62：搜索框那圈黑框就是 v54 在 MMGrowTextView 背景图层上重画的边框，
@@ -142,26 +142,28 @@
 //      关键入口（operationMenuItems / getCurrentMessageWrap / textToCopy /
 //      switchCellForSel）以运行时 respondsToSelector 兜底，不会因版本差一级就崩。
 
-#import "Reuse.h"
+#import "WCG.h"
 
 // ================= 0.0-8 B1：文件分布 =================
 // 以前全部在这一个文件里（16,963 行）。现在按功能分到 src/*.xm（都是 ObjC++ + Logos），代码原样搬过去、顺序不变：
-//   Tweak.xm 只留版本号常量 kReusePluginVersion 和唯一的 %ctor；
-//   Reuse.h  放跨文件用到的声明（extern 变量、函数原型、几个插件类的 @interface、REUSE_PREF_CACHED 宏），只有声明；
-//   WeChatHeaders.h / ReuseTags.h / ReuseKeys.h 照旧（微信类声明 / tag 常量 / 偏好键名）。
+//   Tweak.xm 只留版本号常量 kWCGPluginVersion 和唯一的 %ctor；
+//   WCG.h  放跨文件用到的声明（extern 变量、函数原型、几个插件类的 @interface、WCG_PREF_CACHED 宏），只有声明；
+//   WeChatHeaders.h / WCGTags.h / WCGKeys.h 照旧（微信类声明 / tag 常量 / 偏好键名）。
 // 每个功能文件开头写了它管什么；哪个文件管哪个功能见 CODE_MAP.md 的 0.0-8 一节。
-// 规则：每个 class+方法只在一个文件里 %hook；只在一个文件里用到的函数 / 全局变量仍是 static，跨文件的才去掉 static、在 Reuse.h 里声明。
+// 规则：每个 class+方法只在一个文件里 %hook；只在一个文件里用到的函数 / 全局变量仍是 static，跨文件的才去掉 static、在 WCG.h 里声明。
 
 // 插件版本号（设置页入口右侧和二级页头部共用，升级时只改这里）。
-NSString * const kReusePluginVersion = @"0.0-8";   // 版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
+NSString * const kWCGPluginVersion = @"0.0-9";   // 0.0-9：插件改名 WCGlow（control 0.9.0）。版本：主.次-补丁，补丁到 9 后次版本+1（拖动排序几版都在修同一个问题，用户要求改回 0.0-4）
 
 %ctor {
     // 只打一条日志确认插件已注入，不弹任何提示。
-    NSLog(@"[WeChatReuse] loaded, bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
+    NSLog(@"[WCGlow] loaded, bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
     // 退群监控已移除：清掉旧版本留下的名单数据和开关
+    NSInteger migrated = WCGMigrateLegacyPrefs();   // 0.0-9：WeChatReuse* 旧键 → WCGlow*（只一次，旧键不动）
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    for (NSString *k in @[kReuseKeyRoomMembers, kReuseKeyRoomPending, kReuseKeyGroupLeaveTip]) if ([ud objectForKey:k]) ReuseSetPref(k, nil);
-    ReusePrefsSetup();   // 0.0-8：开关缓存的兜底失效
-    ReuseLazyHooksCheck();   // 0.0-8 B6：「新消息提示玻璃」「移除分割线」开着才装它们的钩子
-    ReuseDiagSetup();   // 0.0-8：诊断日志搬到 Caches 文件（旧键读进内存后删掉），进后台时写盘
+    for (NSString *k in @[kWCGKeyRoomMembers, kWCGKeyRoomPending, kWCGKeyGroupLeaveTip]) if ([ud objectForKey:k]) WCGSetPref(k, nil);
+    WCGPrefsSetup();   // 0.0-8：开关缓存的兜底失效
+    WCGLazyHooksCheck();   // 0.0-8 B6：「新消息提示玻璃」「移除分割线」开着才装它们的钩子
+    WCGDiagSetup();   // 0.0-8：诊断日志搬到 Caches 文件（旧键读进内存后删掉），进后台时写盘
+    if (migrated >= 0) WCGDiagLog([NSString stringWithFormat:@"prefs migrated from WeChatReuse: %ld keys", (long)migrated]);   // 0.0-9
 }

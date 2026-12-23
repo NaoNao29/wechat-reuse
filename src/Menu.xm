@@ -1,21 +1,21 @@
-// WeChatReuse · Menu
+// WCGlow · Menu
 // 长按菜单样式：图标颜色、隐藏菜单项、重排 + 面板缩小、菜单位置（MMMenuItemData / MMMenuContentView / MMMenuItemView / MMMenuController）
-// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 Reuse.h。
+// 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
-#import "Reuse.h"
+#import "WCG.h"
 
-static CGRect gReuseMenuTargetWin = {{0, 0}, {0, 0}};   // 长按目标在窗口里的位置，菜单贴多近按它算
-static NSTimeInterval gReuseMenuTargetAt = 0;
-static CGFloat gReuseMenuShiftApplied = 0;   // 这次菜单已经挪了多少（挪 frame 不用 transform，不然第二排按钮点不到）
-static char kReuseMenuGlassKey;
-static char kReuseMenuTintKey;
+static CGRect gWCGMenuTargetWin = {{0, 0}, {0, 0}};   // 长按目标在窗口里的位置，菜单贴多近按它算
+static NSTimeInterval gWCGMenuTargetAt = 0;
+static CGFloat gWCGMenuShiftApplied = 0;   // 这次菜单已经挪了多少（挪 frame 不用 transform，不然第二排按钮点不到）
+static char kWCGMenuGlassKey;
+static char kWCGMenuTintKey;
 // v52：菜单现场图标真正的显示色（从第一个菜单项的图标 tint 读到，
-// 见 ReuseStyleMenuContentView）；复用/小丑图标用它来染，跟别的图标一样亮。
-static UIColor *gReuseMenuIconColor;
-NSString *gReusePendingText = nil;
-CMessageWrap *gReuseClownWrap = nil;
+// 见 WCGStyleMenuContentView）；复用/小丑图标用它来染，跟别的图标一样亮。
+static UIColor *gWCGMenuIconColor;
+NSString *gWCGPendingText = nil;
+CMessageWrap *gWCGClownWrap = nil;
 
-static UIColor *ReuseDominantColorOfImage(UIImage *image) {
+static UIColor *WCGDominantColorOfImage(UIImage *image) {
     CGImageRef cg = image.CGImage;
     if (!cg) return nil;
     size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
@@ -53,7 +53,7 @@ static UIColor *ReuseDominantColorOfImage(UIImage *image) {
 // 把 SF Symbol 按给定颜色实心渲染出来（颜色直接 bake 进图片，
 // 不走模板 tint，所以显示色就是传进来的颜色；菜单每次长按都重建，
 // 模式切换后下一次长按自动取到新模式的颜色）。
-static UIImage *ReuseSymbolImageWithColor(NSString *name, UIColor *color) {
+static UIImage *WCGSymbolImageWithColor(NSString *name, UIColor *color) {
     if (!name || !color) return nil;
     UIImage *symbol = nil;
     if (@available(iOS 13.0, *)) {
@@ -81,11 +81,11 @@ static UIImage *ReuseSymbolImageWithColor(NSString *name, UIColor *color) {
 // 所以：只有近白（亮度 ≥ 0.85）且不透明（alpha ≥ 0.99）的采样才可信，
 // 其他一律用纯白——面板是深色的，纯白就是别的图标那个亮度。
 // v13 的教训别反过来：近白采样是可信的（位图本身就是白的），不要换掉。
-static UIColor *ReuseMenuIconColorForItem(id copyItem) {
+static UIColor *WCGMenuIconColorForItem(id copyItem) {
     UIColor *color = nil;
     @try {
         id icon = [copyItem valueForKey:@"iconImage"];
-        if ([icon isKindOfClass:[UIImage class]]) color = ReuseDominantColorOfImage(icon);
+        if ([icon isKindOfClass:[UIImage class]]) color = WCGDominantColorOfImage(icon);
     } @catch (__unused NSException *e) {}
     if (color) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
@@ -94,7 +94,7 @@ static UIColor *ReuseMenuIconColorForItem(id copyItem) {
             if (lum >= 0.85 && a >= 0.99) return color;
         }
     }
-    UIColor *cached = gReuseMenuIconColor;
+    UIColor *cached = gWCGMenuIconColor;
     if (cached) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
         if ([cached getRed:&r green:&g blue:&b alpha:&a]) {
@@ -108,13 +108,13 @@ static UIColor *ReuseMenuIconColorForItem(id copyItem) {
 // 菜单图标：按给定的 SF Symbol 名字渲染，画不出来才回退到直接用「复制」的图标。
 // 复用用上下双箭头（arrow.up.arrow.down），小丑用戏剧面具（theatermasks）。
 // v53：微信的菜单图标是实心粗体（填满的形状），SF Symbol 默认的 Regular
-// 细描边看着就暗一截——改成 Black 粗体（见 ReuseSymbolImageWithColor），
+// 细描边看着就暗一截——改成 Black 粗体（见 WCGSymbolImageWithColor），
 // 小丑再优先用实心版 theatermasks.fill，跟别的图标一个质感。
-static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
-    UIColor *color = ReuseMenuIconColorForItem(copyItem);
-    UIImage *img = ReuseSymbolImageWithColor(symbolName, color);
+static UIImage *WCGMatchedSymbolIcon(NSString *symbolName, id copyItem) {
+    UIColor *color = WCGMenuIconColorForItem(copyItem);
+    UIImage *img = WCGSymbolImageWithColor(symbolName, color);
     if (img) {
-        ReuseHookLog(@"reuse icon: symbol rendered with matched color");
+        WCGHookLog(@"reuse icon: symbol rendered with matched color");
         return img;
     }
     @try {
@@ -124,24 +124,24 @@ static UIImage *ReuseMatchedSymbolIcon(NSString *symbolName, id copyItem) {
     return nil;
 }
 
-UIImage *ReuseReuseMenuIcon(id copyItem) {
-    return ReuseMatchedSymbolIcon(@"arrow.up.arrow.down", copyItem);
+UIImage *WCGReuseMenuIcon(id copyItem) {
+    return WCGMatchedSymbolIcon(@"arrow.up.arrow.down", copyItem);
 }
 
-UIImage *ReuseClownMenuIcon(id copyItem) {
+UIImage *WCGClownMenuIcon(id copyItem) {
     // 先试实心版 theatermasks.fill，没有（老系统没有这个符号）再试描边版 theatermasks。
-    UIColor *color = ReuseMenuIconColorForItem(copyItem);
-    UIImage *img = ReuseSymbolImageWithColor(@"theatermasks.fill", color);
+    UIColor *color = WCGMenuIconColorForItem(copyItem);
+    UIImage *img = WCGSymbolImageWithColor(@"theatermasks.fill", color);
     if (img) return img;
-    return ReuseMatchedSymbolIcon(@"theatermasks", copyItem);
+    return WCGMatchedSymbolIcon(@"theatermasks", copyItem);
 }
 
 // ---------- 隐藏菜单按钮：按名字隐藏长按菜单里的项 ----------
 // 二级设置页里的「隐藏菜单按钮」那一行，点一下弹输入框。
 // 输入要隐藏的按钮名字，多个用中文逗号，分隔，例如：转语，复读鸡。
-// 存在 NSUserDefaults 的 WeChatReuseHiddenMenuTitles（原始输入串）。
-NSSet *ReuseHiddenMenuTitles(void) {
-    NSString *raw = [[NSUserDefaults standardUserDefaults] stringForKey:kReuseKeyHiddenMenuTitles];
+// 存在 NSUserDefaults 的 WCGlowHiddenMenuTitles（原始输入串）。
+NSSet *WCGHiddenMenuTitles(void) {
+    NSString *raw = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyHiddenMenuTitles];
     if (!raw.length) return nil;
     NSMutableSet *set = [NSMutableSet set];
     NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@",，\n"];
@@ -153,8 +153,8 @@ NSSet *ReuseHiddenMenuTitles(void) {
 }
 
 // 设置行右边显示的摘要：没填显示「未隐藏」，太长截断。
-NSString *ReuseHiddenMenuSummary(void) {
-    NSString *raw = [[NSUserDefaults standardUserDefaults] stringForKey:kReuseKeyHiddenMenuTitles];
+NSString *WCGHiddenMenuSummary(void) {
+    NSString *raw = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyHiddenMenuTitles];
     NSString *t = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!t.length) return @"未隐藏";
     if (t.length > 12) return [[t substringToIndex:12] stringByAppendingString:@"…"];
@@ -174,7 +174,7 @@ NSString *ReuseHiddenMenuSummary(void) {
 - (id)initWithItemRows:(id)rows screenWidth:(double)screenWidth maxCountPerLine:(long long)maxCountPerLine menuStyle:(long long)menuStyle customHeaderView:(id)customHeaderView minWidth:(double)minWidth menuItemInnerGap:(double)menuItemInnerGap menuItemWidth:(double)menuItemWidth {
     id useRows = rows;
     @try {
-        NSSet *hidden = ReuseHiddenMenuTitles();
+        NSSet *hidden = WCGHiddenMenuTitles();
         if (hidden.count && [rows isKindOfClass:[NSArray class]]) {
             NSMutableArray *flat = [NSMutableArray array];
             NSUInteger total = 0;
@@ -212,10 +212,10 @@ NSString *ReuseHiddenMenuSummary(void) {
 // 面板自适应高度——按按钮的外接矩形算，有多少按钮就多高；
 // contentView 本身不开 masksToBounds，只裁磨砂和黑层。
 // 磨砂/黑层被微信清掉过就重新贴回。
-static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
+static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
     if (!contentView) return;
     @try {
-        CGFloat r = ReuseMenuCornerRadius();
+        CGFloat r = WCGMenuCornerRadius();
         contentView.layer.cornerRadius = r;
         contentView.backgroundColor = [UIColor clearColor];
         if ([contentView respondsToSelector:@selector(setCustomBackgroundColor:)]) {
@@ -264,11 +264,11 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                 }
             }
         }
-        UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kReuseMenuGlassKey);
+        UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kWCGMenuGlassKey);
         if (!glass) {
             glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
             glass.userInteractionEnabled = NO;
-            objc_setAssociatedObject(contentView, &kReuseMenuGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(contentView, &kWCGMenuGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (glass.superview != contentView) [contentView insertSubview:glass atIndex:0];
         else [contentView sendSubviewToBack:glass];
@@ -276,19 +276,19 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         glass.layer.cornerRadius = r;
         glass.layer.masksToBounds = YES;
         // 黑层：盖在磨砂上，调菜单背景深浅；颜色用户自己选，深浅按模式分开记。
-        UIView *tint = objc_getAssociatedObject(contentView, &kReuseMenuTintKey);
+        UIView *tint = objc_getAssociatedObject(contentView, &kWCGMenuTintKey);
         if (!tint) {
             tint = [[UIView alloc] init];
             tint.userInteractionEnabled = NO;
-            objc_setAssociatedObject(contentView, &kReuseMenuTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(contentView, &kWCGMenuTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (tint.superview != contentView) [contentView insertSubview:tint atIndex:1];
         tint.frame = panelRect;
         tint.layer.cornerRadius = r;
         tint.layer.masksToBounds = YES;
         BOOL isDark = (contentView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-        tint.backgroundColor = ReuseMenuBgColor();
-        tint.alpha = isDark ? ReuseMenuBgDarkAlpha() : ReuseMenuBgLightAlpha();
+        tint.backgroundColor = WCGMenuBgColor();
+        tint.alpha = isDark ? WCGMenuBgDarkAlpha() : WCGMenuBgLightAlpha();
         // 菜单项容器本身也要透明，不然会把磨砂盖住。
         UIView *container = nil;
         if ([contentView respondsToSelector:@selector(menuItemContainerView)]) container = [contentView menuItemContainerView];
@@ -326,35 +326,35 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
             // 按长按目标的实际位置算距离：面板边离目标边留 8pt，多远挪多少
             // （8.0.81 光补小三角下面那截还不够，锚点本身也离得远）。
             CGFloat gapNow = -999;
-            BOOL targetFresh = gReuseMenuTargetAt > 0 &&
-                [NSDate timeIntervalSinceReferenceDate] - gReuseMenuTargetAt < 3 &&
-                !CGRectIsEmpty(gReuseMenuTargetWin) && contentView.window;
+            BOOL targetFresh = gWCGMenuTargetAt > 0 &&
+                [NSDate timeIntervalSinceReferenceDate] - gWCGMenuTargetAt < 3 &&
+                !CGRectIsEmpty(gWCGMenuTargetWin) && contentView.window;
             if (targetFresh && ([side isEqualToString:@"above"] || [side isEqualToString:@"below"])) {
                 CGFloat add = 0;
                 if ([side isEqualToString:@"above"]) {
                     CGFloat panelBottomWin = win.origin.y + CGRectGetMaxY(panelRect);
-                    gapNow = CGRectGetMinY(gReuseMenuTargetWin) - panelBottomWin;
+                    gapNow = CGRectGetMinY(gWCGMenuTargetWin) - panelBottomWin;
                     add = gapNow - 8;
                 } else {
                     CGFloat panelTopWin = win.origin.y + CGRectGetMinY(panelRect);
-                    gapNow = panelTopWin - CGRectGetMaxY(gReuseMenuTargetWin);
+                    gapNow = panelTopWin - CGRectGetMaxY(gWCGMenuTargetWin);
                     add = -(gapNow - 8);
                 }
                 if (fabs(add) > 2) {
-                    CGFloat total = gReuseMenuShiftApplied + add;
+                    CGFloat total = gWCGMenuShiftApplied + add;
                     if (fabs(total) <= 220) dy = total;   // 靠近屏幕底部的消息菜单能离 160 多，上限给足
-                    else dy = gReuseMenuShiftApplied;
-                } else dy = gReuseMenuShiftApplied;
+                    else dy = gWCGMenuShiftApplied;
+                } else dy = gWCGMenuShiftApplied;
             }
             // 挪 frame 不用 transform：transform 挪完第二排按钮的点击落点对不上，
             // 点了没反应还把菜单关掉。frame 挪了点击区域跟着走。
             if (!CGAffineTransformIsIdentity(contentView.transform)) contentView.transform = CGAffineTransformIdentity;
-            CGFloat delta = dy - gReuseMenuShiftApplied;
+            CGFloat delta = dy - gWCGMenuShiftApplied;
             if (fabs(delta) > 0.5 && contentView.superview) {
                 CGRect f = contentView.frame;
                 f.origin.y += delta;
                 contentView.frame = f;
-                gReuseMenuShiftApplied = dy;
+                gWCGMenuShiftApplied = dy;
             }
             // 菜单窗口自己记着一份 menuFrame 做点击判定，不同步的话第二排
             // 落在原 frame 外面，点了被当成点外面把菜单关掉（第一排还在里面所以没事）。
@@ -364,7 +364,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
             }
         } @catch (__unused NSException *e) {}
         // v52：记下现场图标真正的显示色——复用/小丑图标的染法要用这个
-        // （见 ReuseMatchedSymbolIcon）。读第一个可见菜单项的图标 tint，
+        // （见 WCGMatchedSymbolIcon）。读第一个可见菜单项的图标 tint，
         // 没有就读它的文字色；读到就缓存，下次长按图标就用这个色。
         @try {
             NSArray *menuViews = nil;
@@ -380,7 +380,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                     id lab = [(MMMenuItemView *)iv textLabel];
                     if ([lab isKindOfClass:[UILabel class]]) t = ((UILabel *)lab).textColor;
                 }
-                if (t) { gReuseMenuIconColor = t; break; }
+                if (t) { gWCGMenuIconColor = t; break; }
             }
         } @catch (__unused NSException *e) {}
     } @catch (__unused NSException *e) {}
@@ -388,20 +388,20 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
 
 %hook MMMenuContentView
 - (id)initWithFrame:(CGRect)frame {
-    @try { ReuseHookLog(@"MMMenuContentView initWithFrame"); } @catch (__unused NSException *e) {}   // 0.0-8 A8
+    @try { WCGHookLog(@"MMMenuContentView initWithFrame"); } @catch (__unused NSException *e) {}   // 0.0-8 A8
     return %orig;
 }
 - (void)layoutSubviews {
     %orig;
     // v45：每次排版都把磨砂和圆角贴回最新尺寸（菜单尺寸随内容变）。
-    @try { ReuseStyleMenuContentView(self); } @catch (__unused NSException *e) {}   // 0.0-8 A8
+    @try { WCGStyleMenuContentView(self); } @catch (__unused NSException *e) {}   // 0.0-8 A8
 }
 - (void)setMenuData:(id)data {
-    @try { ReuseHookLog([NSString stringWithFormat:@"setMenuData: %@", NSStringFromClass([data class])]); } @catch (__unused NSException *e) {}
+    @try { WCGHookLog([NSString stringWithFormat:@"setMenuData: %@", NSStringFromClass([data class])]); } @catch (__unused NSException *e) {}
     %orig;
 }
 - (void)makeItemsView {
-    @try { ReuseHookLog(@"makeItemsView"); } @catch (__unused NSException *e) {}
+    @try { WCGHookLog(@"makeItemsView"); } @catch (__unused NSException *e) {}
     %orig;
 }
 - (void)updateWithData:(id)data animated:(BOOL)animated {
@@ -410,7 +410,7 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         // 再把剩下的按每行 maxCountPerLine 重新排成紧凑的行（不留空行）。
         // （主过滤在 MMMenuItemData 的 init 里，数据出生时就已经是紧凑的；
         //  这里只是兜底，防数据不是走 init 建出来的情况。）
-        NSSet *hidden = ReuseHiddenMenuTitles();
+        NSSet *hidden = WCGHiddenMenuTitles();
         if (hidden.count) {
             NSArray *rows = nil;
             @try { rows = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
@@ -444,13 +444,13 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                 }
             }
         }
-        if (ReuseSwitchEnabled() || ReuseClownEnabled()) {
-            NSString *text = ReuseCurrentLongPressedText();
+        if (WCGSwitchEnabled() || WCGClownEnabled()) {
+            NSString *text = WCGCurrentLongPressedText();
             NSArray *itemRows = nil;
             @try { itemRows = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
-            ReuseHookLog([NSString stringWithFormat:@"updateWithData: data=%@ rows=%lu textLen=%lu switch=ON", NSStringFromClass([data class]), (unsigned long)itemRows.count, (unsigned long)text.length]);
+            WCGHookLog([NSString stringWithFormat:@"updateWithData: data=%@ rows=%lu textLen=%lu switch=ON", NSStringFromClass([data class]), (unsigned long)itemRows.count, (unsigned long)text.length]);
             if (text.length) {
-                if (ReuseSwitchEnabled()) gReusePendingText = [text copy];
+                if (WCGSwitchEnabled()) gWCGPendingText = [text copy];
                 id firstItem = nil;
                 for (NSArray *row in itemRows) { if (row.count) { firstItem = row[0]; break; } }
                 BOOL hasReuse = NO;
@@ -459,8 +459,8 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                     @try { t = [it valueForKey:@"title"]; } @catch (__unused NSException *e) {}
                     if ([t isEqualToString:@"复用"]) hasReuse = YES;
                 }
-                ReuseHookLog([NSString stringWithFormat:@"  firstItem=%@ hasReuse=%d", NSStringFromClass([firstItem class]), hasReuse]);
-                if (ReuseSwitchEnabled() && firstItem && !hasReuse && ![hidden containsObject:@"复用"]) {
+                WCGHookLog([NSString stringWithFormat:@"  firstItem=%@ hasReuse=%d", NSStringFromClass([firstItem class]), hasReuse]);
+                if (WCGSwitchEnabled() && firstItem && !hasReuse && ![hidden containsObject:@"复用"]) {
                     // v10 头文件：MMMenuItem 有 initWithTitle:，点按走 actionBlock。
                     MMMenuItem *newItem = [[%c(MMMenuItem) alloc] initWithTitle:@"复用"];
                     if (!newItem) {
@@ -468,16 +468,16 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                         @try { [newItem setValue:@"复用" forKey:@"title"]; } @catch (__unused NSException *e) {}
                     }
                     // 图标：SF Symbol 上下双箭头，拿不到再复用第一项（复制）的图标。
-                    UIImage *reuseIcon = ReuseReuseMenuIcon(firstItem);
-                    if (reuseIcon) [newItem setValue:reuseIcon forKey:@"iconImage"];
-                    NSString *reuseText = [text copy];
+                    UIImage *wcgIcon = WCGReuseMenuIcon(firstItem);
+                    if (wcgIcon) [newItem setValue:wcgIcon forKey:@"iconImage"];
+                    NSString *wcgText = [text copy];
                     [newItem setActionBlock:^(id item) {
-                        ReuseHideMenu();
-                        ReuseFillInputBox(reuseText);
+                        WCGHideMenu();
+                        WCGFillInputBox(wcgText);
                     }];
                     NSString *nt = nil;
                     @try { nt = [newItem valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-                    ReuseHookLog([NSString stringWithFormat:@"  newItem=%@ title=%@", NSStringFromClass([newItem class]), nt ?: @"(nil)"]);
+                    WCGHookLog([NSString stringWithFormat:@"  newItem=%@ title=%@", NSStringFromClass([newItem class]), nt ?: @"(nil)"]);
                     NSMutableArray *newRows = [itemRows mutableCopy];
                     NSMutableArray *lastRow = nil;
                     if (newRows.count) lastRow = [[newRows lastObject] mutableCopy];
@@ -494,13 +494,13 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                         @try { rowsAfter = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
                         NSUInteger total = 0;
                         for (NSArray *r in rowsAfter) total += r.count;
-                        ReuseHookLog([NSString stringWithFormat:@"  appended 复用 to last row, rowsAfter=%lu totalItems=%lu", (unsigned long)rowsAfter.count, (unsigned long)total]);
+                        WCGHookLog([NSString stringWithFormat:@"  appended 复用 to last row, rowsAfter=%lu totalItems=%lu", (unsigned long)rowsAfter.count, (unsigned long)total]);
                     } else {
-                        ReuseHookLog(@"  setItemRows NOT FOUND");
+                        WCGHookLog(@"  setItemRows NOT FOUND");
                     }
                 }
                 // 「小丑」兜底：跟「复用」同一路，点按走 actionBlock / onItemButtonClick。
-                if (ReuseClownEnabled() && firstItem && ![hidden containsObject:@"小丑"]) {
+                if (WCGClownEnabled() && firstItem && ![hidden containsObject:@"小丑"]) {
                     BOOL hasClown = NO;
                     NSArray *rowsNow = nil;
                     @try { rowsNow = [data valueForKey:@"itemRows"]; } @catch (__unused NSException *e) {}
@@ -516,14 +516,14 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                             clownItem = [[[firstItem class] alloc] init];
                             @try { [clownItem setValue:@"小丑" forKey:@"title"]; } @catch (__unused NSException *e) {}
                         }
-                        UIImage *clownIcon = ReuseClownMenuIcon(firstItem);
+                        UIImage *clownIcon = WCGClownMenuIcon(firstItem);
                         if (clownIcon) [clownItem setValue:clownIcon forKey:@"iconImage"];
-                        CMessageWrap *clownWrap = ReuseCurrentLongPressedWrap();
+                        CMessageWrap *clownWrap = WCGCurrentLongPressedWrap();
                         NSString *clownText = [text copy];
-                        if (clownWrap) gReuseClownWrap = clownWrap;
+                        if (clownWrap) gWCGClownWrap = clownWrap;
                         [clownItem setActionBlock:^(id item) {
-                            ReuseHideMenu();
-                            if (clownWrap) ReuseShowClownEdit(clownWrap, clownText, ReuseRichTextViewOfLongPressedMessage());
+                            WCGHideMenu();
+                            if (clownWrap) WCGShowClownEdit(clownWrap, clownText, WCGRichTextViewOfLongPressedMessage());
                         }];
                         // 追加到最后一行；满了（>= maxCountPerLine）就另起一行。
                         long long maxPerLine = 5;
@@ -544,21 +544,21 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
                         if ([data respondsToSelector:@selector(setItemRows:)]) {
                             [data performSelector:@selector(setItemRows:) withObject:newRows2];
                         }
-                        ReuseHookLog(@"updateWithData: appended 小丑 (fallback)");
+                        WCGHookLog(@"updateWithData: appended 小丑 (fallback)");
                     }
                 }
             } else {
-                gReusePendingText = nil;
+                gWCGPendingText = nil;
             }
         } else {
-            ReuseHookLog(@"updateWithData: switch=OFF");
+            WCGHookLog(@"updateWithData: switch=OFF");
         }
     } @catch (__unused NSException *e) {
-        ReuseHookLog([NSString stringWithFormat:@"updateWithData EXCEPTION: %@", e]);
+        WCGHookLog([NSString stringWithFormat:@"updateWithData EXCEPTION: %@", e]);
     }
     %orig;
     // v45：菜单搭好后立刻贴磨砂和圆角（排版时 layoutSubviews 还会再贴一次）。
-    ReuseStyleMenuContentView(self);
+    WCGStyleMenuContentView(self);
 }
 %end
 
@@ -566,20 +566,20 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
 - (void)onItemButtonClick:(id)sender {
     NSString *title = nil;
     @try { title = [[self valueForKey:@"menuItem"] valueForKey:@"title"]; } @catch (__unused NSException *e) {}
-    ReuseHookLog([NSString stringWithFormat:@"onItemButtonClick: title=%@", title ?: @"(nil)"]);
+    WCGHookLog([NSString stringWithFormat:@"onItemButtonClick: title=%@", title ?: @"(nil)"]);
     if ([title isEqualToString:@"复用"]) {
-        // v11：不要只依赖 gReusePendingText——v10 点按到了这里却没反应，
+        // v11：不要只依赖 gWCGPendingText——v10 点按到了这里却没反应，
         // 很可能就是它在点按时是空的（或关菜单/填框悄悄失败）。
         // 没有就现算，再没有才交给 %orig（让 actionBlock 再试一次）。
-        NSString *text = gReusePendingText;
-        gReusePendingText = nil;
-        if (!text.length) text = ReuseCurrentLongPressedText();
+        NSString *text = gWCGPendingText;
+        gWCGPendingText = nil;
+        if (!text.length) text = WCGCurrentLongPressedText();
         if (text.length) {
-            ReuseHookLog([NSString stringWithFormat:@"onItemButtonClick 复用: fill len=%lu", (unsigned long)text.length]);
-            ReuseHideMenu();
-            ReuseFillInputBox(text);
+            WCGHookLog([NSString stringWithFormat:@"onItemButtonClick 复用: fill len=%lu", (unsigned long)text.length]);
+            WCGHideMenu();
+            WCGFillInputBox(text);
         } else {
-            ReuseHookLog(@"onItemButtonClick 复用: NO TEXT, fall back to %orig");
+            WCGHookLog(@"onItemButtonClick 复用: NO TEXT, fall back to %orig");
             %orig;
         }
         return;
@@ -587,17 +587,17 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
     if ([title isEqualToString:@"小丑"]) {
         // 同复用一路：先用建菜单时存的 wrap，拿不到就现算；
         // 再没有才交给 %orig（让 actionBlock 再试一次）。
-        CMessageWrap *wrap = gReuseClownWrap;
-        gReuseClownWrap = nil;
-        if (!wrap) wrap = ReuseCurrentLongPressedWrap();
-        NSString *text = wrap ? ReuseTextFromWrap(wrap) : nil;
-        if (!text.length) text = ReuseCurrentLongPressedText();
+        CMessageWrap *wrap = gWCGClownWrap;
+        gWCGClownWrap = nil;
+        if (!wrap) wrap = WCGCurrentLongPressedWrap();
+        NSString *text = wrap ? WCGTextFromWrap(wrap) : nil;
+        if (!text.length) text = WCGCurrentLongPressedText();
         if (wrap && text.length) {
-            ReuseHookLog(@"onItemButtonClick 小丑: show edit");
-            ReuseHideMenu();
-            ReuseShowClownEdit(wrap, text, ReuseRichTextViewOfLongPressedMessage());
+            WCGHookLog(@"onItemButtonClick 小丑: show edit");
+            WCGHideMenu();
+            WCGShowClownEdit(wrap, text, WCGRichTextViewOfLongPressedMessage());
         } else {
-            ReuseHookLog(@"onItemButtonClick 小丑: NO WRAP/TEXT, fall back to %orig");
+            WCGHookLog(@"onItemButtonClick 小丑: NO WRAP/TEXT, fall back to %orig");
             %orig;
         }
         return;
@@ -616,22 +616,22 @@ static void ReuseStyleMenuContentView(MMMenuContentView *contentView) {
         int depth = 0;
         for (UIView *x = v; x && depth < 8; x = x.superview, depth++) {
             if ([x isKindOfClass:[UITableView class]]) break;
-            cleaned += ReuseSortCleanStaleShift(x);
+            cleaned += WCGSortCleanStaleShift(x);
             if ([x isKindOfClass:[UITableViewCell class]]) {
-                cleaned += ReuseSortCleanStaleShift(((UITableViewCell *)x).contentView);
+                cleaned += WCGSortCleanStaleShift(((UITableViewCell *)x).contentView);
                 break;
             }
         }
         if (v && v.window) {
-            gReuseMenuTargetWin = [v convertRect:rect toView:nil];
-            gReuseMenuTargetAt = [NSDate timeIntervalSinceReferenceDate];
+            gWCGMenuTargetWin = [v convertRect:rect toView:nil];
+            gWCGMenuTargetAt = [NSDate timeIntervalSinceReferenceDate];
         }
-        gReuseMenuShiftApplied = 0;
-        NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:kReuseSortDiagKey] ?: @"";
+        gWCGMenuShiftApplied = 0;
+        NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGSortDiagKey] ?: @"";
         NSString *line = [NSString stringWithFormat:@"menu target=%@ in=%@ cleaned=%ld\n", NSStringFromCGRect(rect), NSStringFromClass([view class]), (long)cleaned];
         NSString *all = [old stringByAppendingString:line];
         if (all.length > 4000) all = [all substringFromIndex:all.length - 4000];
-        ReuseSetPref(kReuseSortDiagKey, all);
+        WCGSetPref(kWCGSortDiagKey, all);
     } @catch (__unused NSException *e) {}
     %orig;
 }

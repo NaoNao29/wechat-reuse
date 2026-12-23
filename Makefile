@@ -3,10 +3,10 @@ ARCHS = arm64 arm64e
 TARGET := iphone:clang:latest:14.0
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = WeChatReuse
-WeChatReuse_FILES = Tweak.xm $(wildcard src/*.xm)
-WeChatReuse_CFLAGS = -fobjc-arc
-WeChatReuse_FRAMEWORKS = UIKit Foundation
+TWEAK_NAME = WCGlow
+WCGlow_FILES = Tweak.xm $(wildcard src/*.xm)
+WCGlow_CFLAGS = -fobjc-arc
+WCGlow_FRAMEWORKS = UIKit Foundation
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

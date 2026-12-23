@@ -1,4 +1,4 @@
-name: Build WeChatReuse dylib
+name: Build WCGlow dylib
 
 # 目标：微信 iOS 8.0.79
 # 触发：推到 main/master，或在 Actions 页手动 Run workflow
@@ -36,14 +36,14 @@ jobs:
       - name: Collect dylib
         run: |
           mkdir -p dist
-          cp $(find .theos -name "WeChatReuse.dylib" | head -n 1) dist/WeChatReuse.dylib
+          cp $(find .theos -name "WCGlow.dylib" | head -n 1) dist/WCGlow.dylib
           cp *.deb dist/ 2>/dev/null || true
-          lipo -info dist/WeChatReuse.dylib
+          lipo -info dist/WCGlow.dylib
           ls -lh dist/
 
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: WeChatReuse-dylib-8.0.79
+          name: WCGlow-dylib-8.0.79
           path: dist/
           retention-days: 30

@@ -1,4 +1,4 @@
-// WeChatHeaders.h - WeChatReuse 0.0-8
+// WeChatHeaders.h - WCGlow 0.0-8
 // 微信类的声明（按 8.0.80 头文件，只写插件用到的成员），从 Tweak.xm 原样搬出来（0.0-8 A6）。
 // 只有声明，没有定义；每个 .xm 都可以 #import。不要在这里放插件自己的类。
 #pragma once
@@ -16,7 +16,7 @@
 
 // 聊天页 VC，8.x 常见名：BaseMsgContentViewController / CMessageContentViewController
 // v14 起不再 hook 长按入口（8.0.79 的长按根本不走 onLongPress:），
-// 只用 ReuseFindVC 按名在 VC 树里找聊天页。
+// 只用 WCGFindVC 按名在 VC 树里找聊天页。
 // 注意：BaseMsgContentViewController.h（8.0.80）里根本没有 onLongPress:，
 // v19 用它当手势动作是错的，已在 v20 删掉。
 @interface BaseMsgContentViewController : UIViewController
@@ -50,7 +50,7 @@
 - (NSString *)getTextString;
 - (id)getRichTextView;
 - (id)operationMenuItems;
-- (void)onReuseMenuItem:(id)sender;
+- (void)onWCGMenuItem:(id)sender;
 - (void)onClownMenuItem:(id)sender;
 @end
 
@@ -180,7 +180,7 @@
 // 推二级页；复用开关和隐藏菜单按钮都收在二级页里。
 @interface NewSettingViewController : UIViewController
 - (void)reloadTableData;
-- (void)onReuseSettingsEdit:(id)sender;
+- (void)onWCGSettingsEdit:(id)sender;
 @end
 
 @interface WCTableViewManager : NSObject
