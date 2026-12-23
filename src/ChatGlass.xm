@@ -14,6 +14,7 @@
 // 表格 / 导航栏里的视图类名都是运行时按几何 / 类型认的，没有调用猜的微信方法。
 // 0.1-1：顶部改成藏掉微信的 WCCustomNavigationBar + 聊天页上我们自己的浮层（见下面「顶部（0.1-1 重做）」）；底部门槛给出原因、
 //        聊天页布局时自己找输入栏装玻璃（0.1-0 设备上 glassOn=0）。
+// 0.1-2b：浮层下面残留的整宽细线藏掉（WCGCGHairApply）；标题胶囊铺满 ‹ 和右边按钮之间、字号最小缩到 75%、还放不下就名字跑马灯、人数固定在右边。
 
 #import "WCG.h"
 #import <substrate.h>
@@ -347,6 +348,10 @@ static void WCGCGBarTreeDump(UIView *bar, UIViewController *vc) {
 @property (nonatomic, strong) UILabel *titleLabel, *subLabel;
 @property (nonatomic, strong) NSTimer *titleTimer;
 @property (nonatomic, copy) NSString *titleSig;
+@property (nonatomic, strong) UIView *nameClip;            // 0.1-2b：名字的剪裁框（跑马灯在里面移动）
+@property (nonatomic, strong) UILabel *nameLabel, *tailLabel;   // 0.1-2b：名字 / 人数「(22)」（人数固定在右边）
+@property (nonatomic, assign) BOOL marquee;                // 0.1-2b：名字放不下、正在跑马灯
+@property (nonatomic, assign) CGFloat marqueeDist;
 @end
 static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov);
 @implementation WCGCGOverlay
@@ -518,19 +523,6 @@ static void WCGCGTitleTexts(UIViewController *vc, NSString **line1, NSString **l
         *head = [t1 substringToIndex:t1.length - last.text.length];
     } else { *head = t1; *tail = @""; }
 }
-// 名字太长：截名字、保留人数
-static NSString *WCGCGFitTitle(NSString *head, NSString *tail, UIFont *f, CGFloat maxW) {
-    NSString *s = [head stringByAppendingString:tail];
-    if ([s sizeWithAttributes:@{NSFontAttributeName: f}].width <= maxW || head.length < 2) return s;
-    NSString *h = head;
-    while (h.length > 1) {
-        NSRange r = [h rangeOfComposedCharacterSequenceAtIndex:h.length - 1];
-        h = [h substringToIndex:r.location];
-        NSString *c = [NSString stringWithFormat:@"%@…%@", h, tail];
-        if ([c sizeWithAttributes:@{NSFontAttributeName: f}].width <= maxW) return c;
-    }
-    return [NSString stringWithFormat:@"%@…%@", h, tail];
-}
 static UIButton *WCGCGCircle(NSString *sym, SEL act) {
     UIButton *b = WCGSearchGlassButton(sym, kWCGTagChatOverlay);
     b.frame = CGRectMake(0, 0, 44, 44);
@@ -554,6 +546,25 @@ static void WCGCGOverlayLayout(WCGCGOverlay *ov) {
     WCGSetFrameIfNeeded(ov.search, CGRectMake(W - 12 - side - 8 - side, rowY, side, side));
     WCGCGOverlayRefreshTitle(ov);
 }
+// 0.1-2b 第 2 项：标题胶囊铺满 ‹ 和右边按钮（🔍 / …）之间（放得下时仍居中）；字号 16 往下缩，最小 12（75%）；
+// 还放不下：名字在剪裁框里跑马灯（停 1.5 秒 → 每秒 25pt 滚到末尾 → 停 1.5 秒 → 滚回），「(22)」人数固定在右边一直看得见。
+static NSString *const kWCGCGMarqueeKey = @"wcgMarquee";
+static void WCGCGMarqueeEnsure(WCGCGOverlay *ov) {
+    CALayer *l = ov.nameLabel.layer;
+    if (!ov.marquee || ov.marqueeDist < 1) { if ([l animationForKey:kWCGCGMarqueeKey]) [l removeAnimationForKey:kWCGCGMarqueeKey]; return; }
+    if ([l animationForKey:kWCGCGMarqueeKey]) return;   // 还在跑（离开窗口 / 进后台会被拿掉，每秒刷新时补上）
+    CGFloat d = ov.marqueeDist, pause = 1.5, run = MAX(1.0, d / 25.0);
+    CGFloat T = pause * 2 + run * 2;
+    CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+    a.values = @[@0, @0, @(-d), @(-d), @0];
+    a.keyTimes = @[@0, @(pause / T), @((pause + run) / T), @((pause * 2 + run) / T), @1];
+    a.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear], [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
+                          [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear], [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
+    a.duration = T;
+    a.repeatCount = HUGE_VALF;
+    a.removedOnCompletion = NO;
+    [l addAnimation:a forKey:kWCGCGMarqueeKey];
+}
 static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov) {
     UIViewController *vc = ov.chat;
     if (!vc) return;
@@ -562,30 +573,53 @@ static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov) {
     CGFloat W = ov.bounds.size.width;
     CGFloat leftEdge = CGRectGetMaxX(ov.back.frame) + 8;
     CGFloat rightEdge = (ov.search.hidden ? ov.more.frame.origin.x : ov.search.frame.origin.x) - 8;
-    CGFloat half = MIN(W / 2.0 - leftEdge, rightEdge - W / 2.0);   // 尽量居中：两边留同样的空
-    CGFloat maxW = MAX(60, half * 2);
-    NSString *sig = [NSString stringWithFormat:@"%@\x1f%@\x1f%.0f", l1, l2, maxW];
-    if ([sig isEqualToString:ov.titleSig ?: @""]) return;
+    CGFloat maxW = MAX(60, rightEdge - leftEdge);                              // 0.1-2b：可以铺满 ‹ 和右边按钮之间
+    CGFloat symW = MAX(60, MIN(W / 2.0 - leftEdge, rightEdge - W / 2.0) * 2);  // 放得下时居中
+    NSString *sig = [NSString stringWithFormat:@"%@\x1f%@\x1f%.0f\x1f%.0f", l1, l2, maxW, symW];
+    if ([sig isEqualToString:ov.titleSig ?: @""]) { WCGCGMarqueeEnsure(ov); return; }
     ov.titleSig = sig;
-    UIFont *f1 = ov.titleLabel.font;
-    CGFloat pad = 16;
-    NSString *t1 = WCGCGFitTitle(head ?: l1, tail ?: @"", f1, maxW - pad * 2);
-    ov.titleLabel.text = t1;
+    NSString *name = head ?: l1, *cnt = tail ?: @"";
+    CGFloat pad = 16, inner = maxW - pad * 2;
+    // 字号：16 → 12，每次 0.5
+    CGFloat fs = 16;
+    UIFont *f = [UIFont systemFontOfSize:fs weight:UIFontWeightSemibold];
+    CGFloat wn = ceil([name sizeWithAttributes:@{NSFontAttributeName: f}].width), wt = cnt.length ? ceil([cnt sizeWithAttributes:@{NSFontAttributeName: f}].width) : 0;
+    while (wn + wt > inner && fs > 12) {
+        fs = MAX(12, fs - 0.5);
+        f = [UIFont systemFontOfSize:fs weight:UIFontWeightSemibold];
+        wn = ceil([name sizeWithAttributes:@{NSFontAttributeName: f}].width);
+        wt = cnt.length ? ceil([cnt sizeWithAttributes:@{NSFontAttributeName: f}].width) : 0;
+    }
+    BOOL marquee = (wn + wt > inner);
+    ov.titleLabel.text = [name stringByAppendingString:cnt];   // 只给诊断用（不显示）
+    ov.titleLabel.hidden = YES;
+    ov.nameLabel.font = f; ov.tailLabel.font = f;
+    ov.nameLabel.text = name; ov.tailLabel.text = cnt;
+    ov.tailLabel.hidden = !cnt.length;
     ov.subLabel.text = l2;
     ov.subLabel.hidden = !l2.length;
-    CGFloat w1 = ceil([t1 sizeWithAttributes:@{NSFontAttributeName: f1}].width);
     CGFloat w2 = l2.length ? ceil([l2 sizeWithAttributes:@{NSFontAttributeName: ov.subLabel.font}].width) : 0;
-    CGFloat pw = MIN(maxW, MAX(w1, w2) + pad * 2);
-    pw = MAX(pw, 88);
+    CGFloat pw = MAX(88, MIN(maxW, MAX(wn + wt, w2) + pad * 2));
+    CGFloat px = pw <= symW ? round(W / 2.0 - pw / 2.0) : round(leftEdge + (maxW - pw) / 2.0);
     CGFloat h = 44;
-    CGRect pr = CGRectMake(round(W / 2.0 - pw / 2.0), ov.back.frame.origin.y, pw, h);
-    WCGSetFrameIfNeeded(ov.titlePill, pr);
+    WCGSetFrameIfNeeded(ov.titlePill, CGRectMake(px, ov.back.frame.origin.y, pw, h));
     ov.titleGlass.frame = ov.titlePill.bounds;
     ov.titleGlass.layer.cornerRadius = h / 2.0;
-    if (l2.length) {
-        ov.titleLabel.frame = CGRectMake(pad, 4, pw - pad * 2, 21);
-        ov.subLabel.frame = CGRectMake(pad, 24, pw - pad * 2, 15);
-    } else ov.titleLabel.frame = CGRectMake(pad, 0, pw - pad * 2, h);
+    CGFloat inW = pw - pad * 2;
+    CGFloat lineY = l2.length ? 4 : 0, lineH = l2.length ? 21 : h;
+    CGFloat clipW, x0;
+    if (marquee) { clipW = MAX(20, inW - wt - (wt > 0 ? 2 : 0)); x0 = pad; }
+    else { clipW = wn; x0 = pad + MAX(0, (inW - wn - wt) / 2.0); }
+    ov.nameClip.frame = CGRectMake(x0, lineY, clipW, lineH);
+    ov.nameLabel.frame = CGRectMake(0, 0, wn, lineH);
+    ov.tailLabel.frame = CGRectMake(marquee ? pad + inW - wt : x0 + wn, lineY, wt, lineH);
+    if (l2.length) ov.subLabel.frame = CGRectMake(pad, 24, inW, 15);
+    ov.marquee = marquee;
+    ov.marqueeDist = marquee ? wn - clipW : 0;
+    [ov.nameLabel.layer removeAnimationForKey:kWCGCGMarqueeKey];   // 文字 / 宽度变了：从头开始
+    WCGCGMarqueeEnsure(ov);
+    static int mqLogN = 0;
+    if (marquee && mqLogN < 4) { mqLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass title marquee fs=%.1f name=%.0f tail=%.0f clip=%.0f pill=%.0f", fs, wn, wt, clipW, pw]); }
 }
 static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     for (UIView *s in vc.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) return (WCGCGOverlay *)s;
@@ -623,6 +657,17 @@ static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     s2.lineBreakMode = NSLineBreakByTruncatingTail;
     s2.userInteractionEnabled = NO;
     [pill addSubview:s2];
+    // 0.1-2b：名字（剪裁框里，可跑马灯）+ 人数（固定在右边）
+    UIView *clip = [UIView new];
+    clip.clipsToBounds = YES; clip.userInteractionEnabled = NO;
+    UILabel *nm = [UILabel new];
+    nm.textColor = [UIColor labelColor]; nm.lineBreakMode = NSLineBreakByClipping; nm.userInteractionEnabled = NO;
+    [clip addSubview:nm];
+    [pill addSubview:clip];
+    UILabel *tl = [UILabel new];
+    tl.textColor = [UIColor labelColor]; tl.textAlignment = NSTextAlignmentRight; tl.lineBreakMode = NSLineBreakByClipping; tl.userInteractionEnabled = NO;
+    [pill addSubview:tl];
+    ov.nameClip = clip; ov.nameLabel = nm; ov.tailLabel = tl;
     ov.titlePill = pill; ov.titleGlass = g; ov.titleLabel = t; ov.subLabel = s2;
     for (UIView *x in @[ov.back, pill, ov.search, ov.more]) [ov addSubview:x];
     [vc.view addSubview:ov];
@@ -677,6 +722,7 @@ static void WCGCGBarsRestore(NSMutableDictionary *sv, id<UIViewControllerTransit
     } else put();
     [saved removeAllObjects];
 }
+static void WCGCGHairApply(UIViewController *vc, NSMutableDictionary *sv);   // 0.1-2b
 static void WCGCGNavApply(UIViewController *vc) {
     UINavigationController *nav = vc.navigationController;
     if (!nav || nav.topViewController != vc) return;
@@ -694,6 +740,7 @@ static void WCGCGNavApply(UIViewController *vc) {
     WCGCGOverlayLayout(ov);
     // 浮层底边（窗口坐标）：表格的 contentInset.top 按它算
     sv[@"ovB"] = @([ov convertPoint:CGPointMake(0, CGRectGetMaxY(ov.bounds)) toView:nil].y);
+    @try { WCGCGHairApply(vc, sv); } @catch (__unused NSException *e) {}   // 0.1-2b 第 1 项
     if (!sv[@"ovLogged"]) {
         sv[@"ovLogged"] = @YES;
         UIBarButtonItem *more = nil;
@@ -703,6 +750,94 @@ static void WCGCGNavApply(UIViewController *vc) {
             vc.navigationItem.leftBarButtonItems.count ? WCGCGItemDesc(vc.navigationItem.leftBarButtonItems.firstObject) : @"(bar ctl / pop)",
             more ? WCGCGItemDesc(more) : @"(bar btn)", !ov.search.hidden, ov.titleLabel.text ?: @""]);
     }
+}
+// ================= 0.1-2b 第 1 项：浮层下面那条整宽细线 =================
+// 0.1-2b：设备截图上浮层正下方还有一条 1px 整宽的线（导航栏已 alpha 0，线不在栏里）。在导航控制器视图（≤ 7 层，不进滚动视图 / 我们的浮层 / 已藏的栏）
+// 和聊天页视图里找：看得见、高 ≤ 1.5pt、宽 ≥ 90% 屏宽、窗口 y 在 [0, 浮层底边 + 60] 的视图和纯图层（两层），hidden = YES（原值记在聊天页上）；
+// 系统导航栏的 shadowImage / standardAppearance.shadowColor 也清掉（原值记着）。关掉 / 离开聊天页换回。每个聊天页记一次 `chat glass hairline`。
+static BOOL WCGCGHairGeom(CGRect wr, CGFloat W, CGFloat maxY) {
+    return wr.size.height > 0 && wr.size.height <= 1.5 && wr.size.width >= W * 0.9 && CGRectGetMinY(wr) >= -1 && CGRectGetMinY(wr) <= maxY;
+}
+static void WCGCGHairApply(UIViewController *vc, NSMutableDictionary *sv) {
+    UINavigationController *nav = vc.navigationController;
+    UIView *root = nav ? nav.view : vc.view;
+    UIWindow *win = vc.view.window;
+    if (!root || !win) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - [sv[@"hairAt"] doubleValue] < 0.5) return;   // 布局很频繁：0.5 秒最多扫一次
+    sv[@"hairAt"] = @(now);
+    CGFloat W = win.bounds.size.width;
+    CGFloat maxY = [sv[@"ovB"] doubleValue] + 60;
+    NSMapTable *saved = sv[@"hair"];
+    if (!saved) { saved = [NSMapTable weakToStrongObjectsMapTable]; sv[@"hair"] = saved; }
+    NSMutableArray *found = [NSMutableArray array];
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[root, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 900) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != root && (x.hidden || x.alpha < 0.01)) continue;
+        if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]] || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagChatOverlay)) continue;
+        if (x != root && WCGCGHairGeom([x convertRect:x.bounds toView:nil], W, maxY)) {
+            if (![saved objectForKey:x]) [saved setObject:@[@(x.hidden), @"v"] forKey:x];
+            x.hidden = YES;
+            [found addObject:[NSString stringWithFormat:@"%@%@", NSStringFromClass([x class]), NSStringFromCGRect([x convertRect:x.bounds toView:nil])]];
+            continue;
+        }
+        // 这个视图自己的纯图层（两层）
+        NSMutableArray *ls = [NSMutableArray arrayWithArray:x.layer.sublayers ?: @[]];
+        for (NSUInteger j = 0; j < ls.count && j < 80; j++) {
+            CALayer *l = ls[j];
+            if ([l.delegate isKindOfClass:[UIView class]] || l.hidden) continue;
+            CGRect wr = [l convertRect:l.bounds toLayer:win.layer];
+            if (WCGCGHairGeom(wr, W, maxY)) {
+                if (![saved objectForKey:l]) [saved setObject:@[@NO, @"l"] forKey:l];
+                l.hidden = YES;
+                [found addObject:[NSString stringWithFormat:@"L %@%@", NSStringFromClass([l class]), NSStringFromCGRect(wr)]];
+                continue;
+            }
+            if (l.superlayer == x.layer) [ls addObjectsFromArray:l.sublayers ?: @[]];
+        }
+        if (d < 7) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    // 系统导航栏的阴影线（微信的栏多半不是系统外观，清了也没坏处；原值记着）
+    UINavigationBar *nb = nav.navigationBar;
+    if (nb && !sv[@"navShadow"]) {
+        NSMutableDictionary *o = [NSMutableDictionary dictionary];
+        if (nb.shadowImage) o[@"img"] = nb.shadowImage;
+        if (@available(iOS 13.0, *)) { if (nb.standardAppearance) o[@"std"] = nb.standardAppearance; }
+        sv[@"navShadow"] = o;
+        @try {
+            nb.shadowImage = [UIImage new];
+            if (@available(iOS 13.0, *)) {
+                UINavigationBarAppearance *a = [nb.standardAppearance copy];
+                if (a) { a.shadowColor = [UIColor clearColor]; a.shadowImage = nil; nb.standardAppearance = a; }
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    static int hairLogN = 0;
+    if (!sv[@"hairLogged"] && hairLogN < 8) {
+        sv[@"hairLogged"] = @YES; hairLogN++;
+        WCGDiagLog([NSString stringWithFormat:@"chat glass hairline hid=%lu maxY=%.0f root=%@ %@", (unsigned long)found.count, maxY, NSStringFromClass([root class]), [found componentsJoinedByString:@" "]]);
+    }
+}
+static void WCGCGHairRestore(NSMutableDictionary *sv, UIViewController *vc) {
+    NSMapTable *saved = sv[@"hair"];
+    for (id o in [[saved keyEnumerator] allObjects]) {
+        NSArray *v = [saved objectForKey:o];
+        if ([v[1] isEqualToString:@"v"]) ((UIView *)o).hidden = [v[0] boolValue];
+        else ((CALayer *)o).hidden = [v[0] boolValue];
+    }
+    [saved removeAllObjects];
+    NSDictionary *ns = sv[@"navShadow"];
+    UINavigationBar *nb = vc.navigationController.navigationBar;
+    if (ns && nb) {
+        @try {
+            nb.shadowImage = ns[@"img"];
+            if (@available(iOS 13.0, *)) { if (ns[@"std"]) nb.standardAppearance = ns[@"std"]; }
+        } @catch (__unused NSException *e) {}
+    }
+    [sv removeObjectForKey:@"navShadow"];
 }
 static void WCGCGOverlayRemove(UIViewController *vc) {
     WCGCGOverlay *ov = vc.isViewLoaded ? WCGCGOverlayOf(vc, NO) : nil;
@@ -736,6 +871,7 @@ static void WCGCGVCRestore(UIViewController *vc) {
     if (!sv) return;
     WCGCGBarsRestore(sv, nil, nil);
     for (UIView *x in [(NSHashTable *)sv[@"band"] allObjects]) x.hidden = NO;
+    WCGCGHairRestore(sv, vc);   // 0.1-2b 第 1 项
     WCGCGOverlayRemove(vc);
     UITableView *tv = WCGCGTableOf(vc);
     if (tv) WCGCGTableRestore(tv);
@@ -812,7 +948,7 @@ static void WCGCGHookWillDisappear(UIViewController *self, SEL _cmd, BOOL animat
     // 0.1-1：导航栏是共用的：离开聊天页（返回 / 推下一页）时跟着转场把 alpha 换回去
     @try {
         NSMutableDictionary *sv = objc_getAssociatedObject(self, &kWCGCGVCSavedKey);
-        if (sv) WCGCGBarsRestore(sv, self.transitionCoordinator, self);
+        if (sv) { WCGCGBarsRestore(sv, self.transitionCoordinator, self); WCGCGHairRestore(sv, self); [sv removeObjectForKey:@"hairAt"]; }   // 0.1-2b：细线 / 栏阴影也换回（导航控制器视图是共用的）
     } @catch (__unused NSException *e) {}
 }
 void WCGChatGlassInstall(void) {

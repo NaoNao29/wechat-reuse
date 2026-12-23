@@ -39,7 +39,7 @@ void WCGSetPref(NSString *key, id value) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     if (value) [ud setObject:value forKey:key]; else [ud removeObjectForKey:key];
     WCGPrefsInvalidate();
-    if ([key isEqualToString:kWCGKeyNewMsgPillGlass] || [key isEqualToString:kWCGKeyNoSeparator] || [key isEqualToString:kWCGKeyLeaveMonitor] || [key isEqualToString:kWCGKeyHideAIEmoji] || [key isEqualToString:kWCGKeyNoScreenshotAI] || [key isEqualToString:kWCGKeyChatGlass]) WCGLazyHooksCheck();   // 0.1-0：隐藏 AI找表情 也按需装   // 0.0-9：退群监控也按需装   // 0.0-8 B6：开关刚打开就装钩子
+    if ([key isEqualToString:kWCGKeyNewMsgPillGlass] || [key isEqualToString:kWCGKeyNoSeparator] || [key isEqualToString:kWCGKeyLeaveMonitor] || [key isEqualToString:kWCGKeyHideAIEmoji] || [key isEqualToString:kWCGKeyNoScreenshotAI] || [key isEqualToString:kWCGKeyChatGlass] || [key isEqualToString:kWCGKeyTabGlass]) WCGLazyHooksCheck();   // 0.1-2b：tab 悬浮玻璃   // 0.1-0：隐藏 AI找表情 也按需装   // 0.0-9：退群监控也按需装   // 0.0-8 B6：开关刚打开就装钩子
 }
 // 0.0-8 B6：按需装的钩子（胶囊玻璃、移除分割线）：开关开着才装，各自只装一次（启动时 %ctor 调一次，WCGSetPref 写这两个键时再调）
 void WCGLazyHooksCheck(void) {
@@ -49,6 +49,7 @@ void WCGLazyHooksCheck(void) {
     if (WCGHideAIEmojiEnabled()) WCGEmojiAIHooksInstallLearned();   // 0.1-0：上次认到的表情搜索页类
     if (WCGNoScreenshotAIEnabled()) WCGShotAIInstall();   // 0.1-0：截图通知 + 认到的「AI处理」浮窗类
     if (WCGChatGlassEnabled()) WCGChatGlassInstall();   // 0.1-0：聊天页液态玻璃的聊天页钩子
+    if (WCGTabGlassEnabled()) WCGTabGlassInstall();     // 0.1-2b：tab 悬浮玻璃的 UITabBar setSelectedItem: 钩子
 }
 void WCGPrefsSetup(void) {
     static dispatch_once_t once;

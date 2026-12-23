@@ -55,6 +55,9 @@ enum {
     kWCGTagNavGlass           = 9481,   // 0.1-0：聊天页液态玻璃：导航栏按钮 / 标题后面的玻璃（在所有跳过区间之外）；0.1-1 起不再创建（导航栏整个藏掉）
     kWCGTagChatOverlay        = 9482,   // 0.1-1：聊天页液态玻璃：聊天页顶上我们的浮层（‹ / 标题胶囊 / 🔍 / …）
     kWCGTagLeaveOverlay       = 9483,   // 0.1-1：退群提示：系统消息 cell 里盖的我们的标签
+    kWCGTagBubbleGlass        = 9484,   // 0.1-2b：气泡液态玻璃：文字气泡后面的玻璃
+    kWCGTagTabGlass           = 9485,   // 0.1-2b：底部 tab 悬浮玻璃：tab 栏里的胶囊玻璃
+    kWCGTagTabPill            = 9486,   // 0.1-2b：底部 tab 悬浮玻璃：选中按钮后面的浅色胶囊
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

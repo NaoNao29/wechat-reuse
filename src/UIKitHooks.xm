@@ -449,6 +449,7 @@ char kWCGResTblKey, kWCGResPendKey, kWCGResDoneKey;
     } else if (gWCGTabSnapImg && (!WCGEdgeBackEnabled() || WCGEdgeBackNativeEnabled())) {
         gWCGTabSnapImg = nil;   // 0.0-8 B7：老路径的右边缘返回没开（关着或用系统过渡）就不留底栏缓存图
     } } @catch (__unused NSException *e) {}
+    if (WCGTabGlassEnabled() || gWCGTabGlassTouchedN) { @try { WCGTabGlassLayout(self); } @catch (__unused NSException *e) {} }   // 0.1-2b：tab 悬浮玻璃（开关开着 / 改过才进）
     if (!WCGNoSeparatorEnabled()) return;
     @try {
         if (self.standardAppearance.shadowColor) {

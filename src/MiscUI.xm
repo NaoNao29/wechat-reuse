@@ -176,6 +176,14 @@ static void WCGMediaXClearBg(UIView *cellView, CALayer *l) {
     if (!o[@"bgSet"]) { o[@"bgSet"] = @YES; if (l.backgroundColor) o[@"bg"] = (__bridge id)l.backgroundColor; }
     l.backgroundColor = [UIColor clearColor].CGColor;
 }
+// 0.1-2b 第 7 项：缩略图父视图的描边（0.1-2 设备：父视图 bg=FFFFFF + border 0.3/10% 黑，白角就是它）：borderWidth 设 0，原值记着
+static void WCGMediaXClearBorder(UIView *cellView, CALayer *l) {
+    if (l.borderWidth <= 0) return;
+    WCGMediaXRemember(cellView, l);
+    NSMutableDictionary *o = objc_getAssociatedObject(l, &kWCGMediaXOrigKey);
+    if (!o[@"bwSet"]) { o[@"bwSet"] = @YES; o[@"bw"] = @(l.borderWidth); }
+    l.borderWidth = 0;
+}
 // 有遮罩（不是我们的）→ 换成圆角矩形；是我们的 → 跟着大小 / 半径更新。rect = 缩略图在这一层里的位置
 static int WCGMediaXMask(UIView *cellView, CALayer *l, CGRect rect, CGFloat r) {
     CALayer *m = l.mask;
@@ -210,6 +218,7 @@ static void WCGMediaXRestore(UIView *cellView) {
             l.cornerCurve = o[@"cc"];
         }
         if ([o[@"bgSet"] boolValue]) l.backgroundColor = (__bridge CGColorRef)o[@"bg"];
+        if ([o[@"bwSet"] boolValue]) l.borderWidth = [o[@"bw"] doubleValue];   // 0.1-2b
         if (l.mask && objc_getAssociatedObject(l.mask, &kWCGMediaXMaskKey)) l.mask = o[@"mask"];
         objc_setAssociatedObject(l, &kWCGMediaXOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -219,7 +228,7 @@ static void WCGMediaXApply(UIView *cellView, UIView *thumb, CGFloat r) {
     CGRect tf = [thumb convertRect:thumb.bounds toView:cellView];
     if (tf.size.width < 1 || tf.size.height < 1) return;
     if (!gWCGMediaXTreeLogged) { gWCGMediaXTreeLogged = YES; WCGMediaXTreeDump(cellView, thumb); }
-    int chain = 0, sib = 0, masks = 0;
+    int chain = 0, sib = 0, masks = 0, pfix = 0;
     // 3) 缩略图自己的遮罩
     masks += WCGMediaXMask(cellView, thumb.layer, thumb.layer.bounds, r);
     // 1) 父视图链
@@ -231,6 +240,10 @@ static void WCGMediaXApply(UIView *cellView, UIView *thumb, CGFloat r) {
         CGRect pf = [p convertRect:p.bounds toView:cellView];
         BOOL near = WCGMediaXNear(pf, tf);
         if (first || near) masks += WCGMediaXMask(cellView, p.layer, [thumb convertRect:thumb.bounds toView:p], r);   // 直接父视图的遮罩不论大小都换
+        // 0.1-2b：直接父视图（大小差 ≤ 6pt）或对得上的链上视图：清白底、去描边、圆角 = 滑杆、剪裁
+        BOOL nearish = near || (first && fabs(pf.size.width - tf.size.width) <= 6 && fabs(pf.size.height - tf.size.height) <= 6);
+        if (nearish) { WCGMediaXClearBg(cellView, p.layer); WCGMediaXClearBorder(cellView, p.layer); pfix++; }
+        if (!near && nearish) { WCGMediaXRound(cellView, p.layer, r); chain++; }
         if (!near) break;
         WCGMediaXRound(cellView, p.layer, r);
         chain++;
@@ -272,12 +285,12 @@ static void WCGMediaXApply(UIView *cellView, UIView *thumb, CGFloat r) {
     }
     static int logN = 0;
     if (logN < 6) {
-        NSString *sig = [NSString stringWithFormat:@"%d/%d/%d", chain, sib, masks];
+        NSString *sig = [NSString stringWithFormat:@"%d/%d/%d/%d", chain, sib, masks, pfix];
         NSString *last = objc_getAssociatedObject(cellView, &kWCGMediaXLogKey);
         if (![last isEqualToString:sig]) {
             objc_setAssociatedObject(cellView, &kWCGMediaXLogKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             logN++;
-            WCGDiagLog([NSString stringWithFormat:@"media corner image extras chain=%d sib=%d masks=%d r=%.0f thumb=%@", chain, sib, masks, r, NSStringFromCGRect(tf)]);
+            WCGDiagLog([NSString stringWithFormat:@"media corner image extras chain=%d sib=%d masks=%d pfix=%d r=%.0f thumb=%@", chain, sib, masks, pfix, r, NSStringFromCGRect(tf)]);
         }
     }
 }

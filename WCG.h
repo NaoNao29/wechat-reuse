@@ -300,6 +300,7 @@ NSString *WCGHiddenMenuSummary(void);
 id WCGSelfContact(void);
 UIColor *WCGAccentColor(void);
 BOOL WCGRoundBubbleEnabled(void);
+BOOL WCGBubbleGlassEnabled(void);   // 0.1-2b：tag 63
 CGFloat WCGBubbleCornerRadius(void);
 NSArray<NSString *> *WCGBubbleColorNames(void);
 NSArray<NSString *> *WCGBubbleDarkColorNames(void);
@@ -542,6 +543,7 @@ NSString *WCGLeaveTimePattern(void);
 NSString *WCGLeaveColorKey(NSInteger part, BOOL dark);
 void WCGLeaveTipCellApply(UITableViewCell *cell);
 void WCGLeaveTipRefreshVisible(void);
+void WCGLeaveResetRecord(void);   // 0.1-2b：清空退群监控的持久基线 + 已报名单
 
 // 0.1-0：聊天页液态玻璃（src/ChatGlass.xm；开关 tag 62）
 extern NSUInteger gWCGChatGlassTouchedN;
@@ -550,3 +552,10 @@ BOOL WCGChatGlassWantsTool(UIView *tool);
 void WCGChatGlassBarHook(UIView *tool);
 void WCGChatGlassTableTick(UITableView *tv);
 void WCGChatGlassInstall(void);
+
+// 0.1-2b：底部 tab 悬浮玻璃（src/TabGlass.xm；开关 tag 64）
+extern NSUInteger gWCGTabGlassTouchedN;
+BOOL WCGTabGlassEnabled(void);
+void WCGTabGlassLayout(UITabBar *bar);
+void WCGTabGlassInstall(void);
+void WCGTabGlassRefresh(void);

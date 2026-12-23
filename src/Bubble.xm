@@ -1,6 +1,7 @@
 // WCGlow · Bubble
 // 圆角气泡 + 气泡颜色
 // 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
+// 0.1-2b：新开关 tag 63「气泡液态玻璃」（WCGBubbleGlassEnabled / WCGBubbleGlassPlace），挂在同一个 WCGBubbleApplyEx 里，玻璃优先于圆角色块。
 
 #import "WCG.h"
 
@@ -22,6 +23,9 @@ static CGFloat WCGBubbleCornerRadiusRead(void) {
     return MIN(MAX(r, 0), 20);
 }
 CGFloat WCGBubbleCornerRadius(void) { WCG_PREF_CACHED(CGFloat, WCGBubbleCornerRadiusRead()); }   // 0.0-8：缓存，WCGSetPref / 偏好变化通知时失效
+// 0.1-2b：气泡液态玻璃（tag 63，默认关）
+static BOOL WCGBubbleGlassEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyBubbleGlass]; }
+BOOL WCGBubbleGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGBubbleGlassEnabledRead()); }
 // 0.0-2：颜色分浅色/深色两套。浅色：默认（跟随微信）/预设/自定义；
 // 深色：自动（浅色选了预设就用它的深色版，自定义就自动压暗，默认就跟随微信）
 // /深色预设/自定义。存法：预设名，或 "#RRGGBB"。
@@ -111,6 +115,11 @@ static UIColor *WCGImageCenterColor(UIImage *img) {
 // 再按这些块的并集画「一整块」圆角底，放在最底下那块的下面一层。
 static char kWCGBubbleFillKey;
 static char kWCGBubbleHiddenKey;
+static char kWCGBubbleGlassKey;   // 0.1-2b cell 上：我们的气泡玻璃（UIVisualEffectView）
+static void WCGBubbleGlassRemove(UIView *cell) {
+    UIView *g = objc_getAssociatedObject(cell, &kWCGBubbleGlassKey);
+    if (g) { [g removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGBubbleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+}
 static NSHashTable *WCGBubbleHiddenSet(UIView *cell) {
     NSHashTable *t = objc_getAssociatedObject(cell, &kWCGBubbleHiddenKey);
     if (!t) {
@@ -120,6 +129,7 @@ static NSHashTable *WCGBubbleHiddenSet(UIView *cell) {
     return t;
 }
 static void WCGBubbleRestore(UIView *cell) {
+    WCGBubbleGlassRemove(cell);   // 0.1-2b
     CALayer *fill = objc_getAssociatedObject(cell, &kWCGBubbleFillKey);
     if (fill) {
         [fill removeFromSuperlayer];
@@ -177,12 +187,74 @@ static NSInteger WCGBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger *o
     return -1;
 }
 
+// ---------- 0.1-2b：气泡液态玻璃 ----------
+// 文字 / 引用文字气泡：照圆角气泡一样找出同一个气泡的所有图片块并 alpha 0 藏掉（同一份记录，关掉 / 复用换回），在最底下那块图下面插一块玻璃
+// （iOS 26+ UIGlassEffect，类和 effectWithStyle: / setTintColor: 都运行时核对；没有就 UIBlurEffect systemThinMaterial），去掉尖角那侧、
+// 圆角 = 「气泡圆角」，长消息分段的接缝处不圆。我的气泡染「我的气泡」颜色（没设 = 微信绿 #95EC69 / 深色 #3EB575）约 35%，对方的不染色。
+// 文字颜色不动（微信的黑 / 白）。图片 / 视频 / 文件 / 表情 cell 不进这里（只认文字 cell 类）。
+static UIColor *WCGBubbleGlassTint(BOOL isSelf, BOOL dark) {
+    if (!isSelf) return nil;
+    UIColor *c = WCGBubbleCustomColor(YES, dark) ?: WCGHexColor(dark ? @"#3EB575" : @"#95EC69");
+    return [c colorWithAlphaComponent:dark ? 0.42 : 0.35];
+}
+static UIVisualEffectView *WCGBubbleGlassMake(UIColor *tint, NSString **via) {
+    UIVisualEffect *eff = nil;
+    Class gc = NSClassFromString(@"UIGlassEffect");
+    SEL es = NSSelectorFromString(@"effectWithStyle:");
+    if (gc && [gc respondsToSelector:es]) {
+        @try {
+            id e = ((id (*)(id, SEL, NSInteger))objc_msgSend)(gc, es, 0);
+            if ([e isKindOfClass:[UIVisualEffect class]]) {
+                SEL ts = NSSelectorFromString(@"setTintColor:");
+                if (tint && [e respondsToSelector:ts]) ((void (*)(id, SEL, id))objc_msgSend)(e, ts, tint);
+                eff = e;
+                if (via) *via = tint && [e respondsToSelector:ts] ? @"glass+tint" : @"glass";
+            }
+        } @catch (__unused NSException *ex) { eff = nil; }
+    }
+    if (!eff) { eff = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]; if (via) *via = @"blur"; }
+    UIVisualEffectView *v = [[UIVisualEffectView alloc] initWithEffect:eff];
+    v.tag = kWCGTagBubbleGlass;
+    v.userInteractionEnabled = NO;
+    v.clipsToBounds = YES;
+    v.layer.cornerCurve = kCACornerCurveContinuous;
+    // 没有 tint 接口（模糊兜底 / 旧系统）：在 contentView 上铺一层同样的颜色
+    if (tint && ![*via isEqualToString:@"glass+tint"]) v.contentView.backgroundColor = tint;
+    return v;
+}
+static void WCGBubbleGlassPlace(UIView *cell, UIView *host, CALayer *lowest, CGRect drawR, CGFloat rad, CACornerMask corners, BOOL isSender, BOOL dark) {
+    UIColor *tint = WCGBubbleGlassTint(isSender, dark);
+    NSString *sig = [NSString stringWithFormat:@"%d|%d|%lld", isSender, dark, gWCGPrefGen];
+    UIVisualEffectView *g = objc_getAssociatedObject(cell, &kWCGBubbleGlassKey);
+    if (g && (g.superview != host || ![g.accessibilityIdentifier isEqualToString:sig])) { [g removeFromSuperview]; g = nil; }
+    NSString *via = nil;
+    if (!g) {
+        g = WCGBubbleGlassMake(tint, &via);
+        g.accessibilityIdentifier = sig;
+        objc_setAssociatedObject(cell, &kWCGBubbleGlassKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        static int logN = 0;
+        if (logN < 4) { logN++; WCGDiagLog([NSString stringWithFormat:@"bubble glass cell=%@ via=%@ self=%d r=%.0f", NSStringFromClass([cell class]), via, isSender, rad]); }
+    }
+    // 放在同层最底下那块气泡图的下面（文字在上面）
+    if (g.superview != host) [host insertSubview:g atIndex:0];
+    UIView *lowV = [lowest.delegate isKindOfClass:[UIView class]] ? (UIView *)lowest.delegate : nil;
+    if (lowV.superview == host) {
+        NSUInteger gi = [host.subviews indexOfObject:g], li = [host.subviews indexOfObject:lowV];
+        if (gi != NSNotFound && li != NSNotFound && gi > li) [host insertSubview:g belowSubview:lowV];
+    }
+    WCGSetFrameIfNeeded(g, [cell convertRect:drawR toView:host]);
+    CACornerMask all = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    CGFloat cr = corners ? rad : 0;
+    if (fabs(g.layer.cornerRadius - cr) > 0.01) g.layer.cornerRadius = cr;
+    if (g.layer.maskedCorners != (corners ?: all)) g.layer.maskedCorners = corners ?: all;
+}
 void WCGBubbleApply(UIView *cell) { WCGBubbleApplyEx(cell, YES); }
 static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     static Class textCls = nil;
     if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
     if (!textCls || ![cell isKindOfClass:textCls]) return;
-    if (!WCGRoundBubbleEnabled()) { WCGBubbleRestore(cell); return; }
+    BOOL glass = WCGBubbleGlassEnabled();   // 0.1-2b：玻璃优先于圆角色块
+    if (!WCGRoundBubbleEnabled() && !glass) { WCGBubbleRestore(cell); return; }
     UIImageView *bg = nil;
     @try { bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused id e) { return; }
     if (![bg isKindOfClass:[UIImageView class]] || !bg.superview || CGRectIsEmpty(bg.bounds)) return;
@@ -230,7 +302,7 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     } @catch (__unused id e) {}
     BOOL dark = (cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     UIColor *color = WCGBubbleCustomColor(isSender, dark) ?: WCGImageCenterColor(bgImage);
-    if (!color) return;
+    if (!color && !glass) return;
     CGRect r = isSender ? CGRectMake(u.origin.x, u.origin.y, u.size.width - kWCGBubbleTail, u.size.height)
                         : CGRectMake(u.origin.x + kWCGBubbleTail, u.origin.y, u.size.width - kWCGBubbleTail, u.size.height);
     NSInteger sIdx = -1, sCount = 0, sRaw = -1;
@@ -248,6 +320,25 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     [CATransaction setDisableActions:YES];
     CALayer *fill = objc_getAssociatedObject(cell, &kWCGBubbleFillKey);
     UIView *host = bg.superview;
+    if (glass) {
+        // 0.1-2b：玻璃：拿掉圆角色块，插玻璃
+        if (fill) { [fill removeFromSuperlayer]; objc_setAssociatedObject(cell, &kWCGBubbleFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        CALayer *low = bg.layer;
+        NSUInteger lowI = [host.layer.sublayers indexOfObject:bg.layer];
+        for (UIImageView *p in pieces) {
+            if (p.superview != host) continue;
+            NSUInteger idx = [host.layer.sublayers indexOfObject:p.layer];
+            if (idx < lowI) { lowI = idx; low = p.layer; }
+        }
+        @try { WCGBubbleGlassPlace(cell, host, low, drawR, rad, corners, isSender, dark); } @catch (__unused NSException *e) {}
+        [CATransaction commit];
+        NSHashTable *hid = WCGBubbleHiddenSet(cell);
+        for (UIView *v in hid.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;
+        [hid removeAllObjects];
+        for (UIImageView *p in pieces) { if (p.alpha > 0.001) p.alpha = 0; [hid addObject:p]; }
+        return;
+    }
+    WCGBubbleGlassRemove(cell);   // 0.1-2b：只开圆角气泡
     if (!fill || fill.superlayer != host.layer) {
         [fill removeFromSuperlayer];
         fill = [CALayer layer];

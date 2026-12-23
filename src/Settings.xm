@@ -327,7 +327,7 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     BOOL (^antiOn)(void) = ^BOOL { return WCGAntiRecallEnabled(); };
     BOOL (^clownOn)(void) = ^BOOL { return WCGClownEnabled(); };
     BOOL (^cursorOn)(void) = ^BOOL { return WCGSmoothCursorEnabled(); };
-    BOOL (^bubbleOn)(void) = ^BOOL { return WCGRoundBubbleEnabled(); };
+    BOOL (^bubbleOn)(void) = ^BOOL { return WCGRoundBubbleEnabled() || WCGBubbleGlassEnabled(); };   // 0.1-2b：气泡玻璃也用圆角 / 颜色
     void (^antiRefresh)(void) = ^{ WCGAntiRecallRefreshVisibleLabels(); };
     void (^bubbleRefresh)(void) = ^{ WCGBubbleRefreshVisible(); };
     // 0.0-7 r3：精简成 7 组（设置键、开关 tag 不变）
@@ -382,6 +382,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
         ]},
         @{@"h": @"气泡与头像", @"f": @"圆角气泡去掉小尖角，只对文字消息生效。浅色模式文字是黑的，选浅一点的颜色；深色模式文字是白的，选深一点的。深色选「自动」会跟着浅色的选择自动配深色版。", @"rows": @[
             @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30, @"key": kWCGKeyRoundBubbleEnabled, @"on": ^BOOL { return WCGRoundBubbleEnabled(); }},
+            // 0.1-2b：文字 / 引用文字气泡换成液态玻璃（圆角 = 气泡圆角；我的气泡带一点「我的气泡」颜色，对方的不带色），默认关
+            @{@"k": @"sw", @"t": @"气泡液态玻璃", @"i": @"bubble.left.fill", @"c": teal, @"tag": @63, @"key": kWCGKeyBubbleGlass, @"on": ^BOOL { return WCGBubbleGlassEnabled(); }},
             @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
               @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
             @{@"k": @"nav", @"t": @"我的气泡 · 浅色", @"i": @"sun.max", @"c": teal, @"sel": @"wcgShowSelfLightBubbleColorPicker",
@@ -423,6 +425,7 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"笔记原生显示", @"i": @"note.text", @"c": teal, @"tag": @54, @"key": kWCGKeySearchNoteNative, @"on": ^BOOL { return WCGNoteNativeEnabled(); },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled() && [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchPanel]; }},
             @{@"k": @"sw", @"t": @"聊天页液态玻璃", @"i": @"drop", @"c": teal, @"tag": @62, @"key": kWCGKeyChatGlass, @"on": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-0，默认关
+            @{@"k": @"sw", @"t": @"底部tab悬浮玻璃", @"i": @"dock.rectangle", @"c": teal, @"tag": @64, @"key": kWCGKeyTabGlass, @"on": ^BOOL { return WCGTabGlassEnabled(); }},   // 0.1-2b，默认关
             @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
             @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"eye.slash", @"c": teal, @"tag": @41, @"key": kWCGKeyHideScreenshotForward, @"on": ^BOOL { return WCGHideScreenshotForwardEnabled(); }},
             @{@"k": @"sw", @"t": @"移除截图AI处理", @"i": @"wand.and.stars", @"c": teal, @"tag": @61, @"key": kWCGKeyNoScreenshotAI, @"on": ^BOOL { return WCGNoScreenshotAIEnabled(); }},   // 0.1-0，默认关
@@ -482,6 +485,9 @@ static NSArray<NSDictionary *> *WCGLeaveSections(void) {
               @"detail": ^NSString * { return WCGLeaveColorDetail(2, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"nav", @"t": @"其他文字颜色 · 深色", @"i": @"moon", @"c": accent, @"sel": @"wcgShowLeaveTextDarkColor",
               @"detail": ^NSString * { return WCGLeaveColorDetail(2, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            // 0.1-2b：清空每个群的成员基线和已提示过的退群人（之后第一次见到的群只记基线、不提示）
+            @{@"k": @"nav", @"t": @"重新开始记录", @"i": @"arrow.counterclockwise", @"c": accent, @"sel": @"wcgLeaveResetRecordConfirm",
+              @"detail": ^NSString * { return @""; }},
         ]},
     ];
     return secs;
@@ -974,6 +980,16 @@ static void WCGAttachDiagLongPress(UIView *v) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+// 0.1-2b：退群监控「重新开始记录」（先确认）
+- (void)wcgLeaveResetRecordConfirm {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重新开始记录？" message:@"清空所有群的成员记录和已提示过的退群人。之后每个群第一次更新成员时只重新记录，不会提示。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"重新开始" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+        WCGLeaveResetRecord();
+        WCGShowToast(@"已清空退群记录");
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 // 0.0-9：退群监控白名单（简单菜单：添加当前群聊 / 逐个移除）
 static NSString *WCGLeaveGroupTitle(NSString *g) {
     id c = nil;
@@ -1160,7 +1176,8 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         }
         if (ips.count) [ss.tableView reloadRowsAtIndexPaths:ips withRowAnimation:UITableViewRowAnimationNone];
     });
-    if (sw.tag == 30) WCGBubbleRefreshVisible();
+    if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
+    if (sw.tag == 64) WCGTabGlassRefresh();   // 0.1-2b：tab 悬浮玻璃（开 / 关都让 tab 栏重新布局）
     // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。
     if (sw.tag == 19) WCGAntiRecallRefreshVisibleLabels();
     // 平滑光标开关：切了立刻生效，不用等下次进聊天页。
@@ -1885,7 +1902,7 @@ static NSArray<NSDictionary *> *WCGHomeGroups(void) {
     static NSArray *g = nil;
     if (!g) g = @[
         @{@"h": @"聊天增强", @"rows": @[
-            @{@"sec": @"消息", @"i": @"bubble.left.and.text.bubble.right", @"s": @"左右滑动作、定位引用、拖动排序、防撤回、退群监控、小丑"},
+            @{@"sec": @"消息", @"i": @"bubble.left.fill", @"s": @"左右滑动作、定位引用、拖动排序、防撤回、退群监控、小丑"},
             @{@"sec": @"长按菜单", @"i": @"hand.tap", @"s": @"隐藏按钮、菜单圆角、背景深浅与颜色"},
             @{@"sec": @"输入框与光标", @"i": @"keyboard", @"s": @"清空与粘贴手势、表情搜索、输入框圆角、平滑光标"},
         ]},

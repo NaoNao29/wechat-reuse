@@ -81,3 +81,5 @@
 #define kWCGKeyLeaveProfileLearn            @"WCGlowLeaveProfileLearn"      // 0.1-1：学到的微信「点头像打开资料」路：「类|方法|参数种类」
 #define kWCGKeyEmojiDirectLearn             @"WCGlowEmojiDirectLearn"       // 0.1-1：学到的表情搜索页弹出方式（根 / 导航 / 容器类、现场变量、常量），直接弹用
 #define kWCGKeyChatGlass                    @"WCGlowChatGlass"              // 0.1-0：tag 62，聊天页液态玻璃，默认关
+#define kWCGKeyBubbleGlass                  @"WCGlowBubbleGlass"            // 0.1-2b：tag 63，气泡液态玻璃，默认关
+#define kWCGKeyTabGlass                     @"WCGlowTabGlass"               // 0.1-2b：tag 64，底部 tab 悬浮玻璃，默认关

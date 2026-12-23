@@ -14,13 +14,13 @@
 // 0.1-1：提示显示改成认系统消息 cell（wrap type 10000 + 内容是我们的提示）：不是 UILabel 画的就藏原文字视图、盖我们的 UILabel 上色 / 点名字；
 //        多行模板（真换行或字面 \n，换成真换行写进内容）；旧提示按群成员把名字对回用户名；点名字先走学到的微信「点头像」路
 //        （记录钩子只装在名字像 head/avatar+click/tap 的方法上，只记不改），再走 0.1-0 的资料页尝试。设置挪进二级页「退群监控」（Settings.xm）。
+// 0.1-2b：比对改成持久基线（leave_members.plist）+ 已报名单 + 挂起 3 秒确认，去掉启动时缓存列表→服务器列表造成的重复提示；系统消息的 RichTextView 直接认作文字视图（藏它），灰底胶囊按我们的字定大小、标签放进胶囊里。
 
 #import "WCG.h"
 #import <substrate.h>
 
 static os_unfair_lock gWCGLeaveLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary<NSString *, NSValue *> *gWCGLeaveOrig = nil;      // 「类名|方法」→ 原 IMP
-static NSMutableDictionary<NSString *, NSArray *> *gWCGLeaveCache = nil;     // 群ID → 上次见到的成员（旧列表拿不到时用）
 static NSMutableDictionary<NSString *, NSNumber *> *gWCGLeaveSeen = nil;     // 去重键 → 时间
 static int gWCGLeaveLogN = 0;
 static __thread int gWCGLeaveDepth = 0;   // 本线程正在我们的钩子里（读成员时触发了别的被钩 setter 就不再处理，防重入）
@@ -241,29 +241,97 @@ static void WCGLeaveInsertTip(NSString *group, NSArray<NSString *> *leavers) {
     } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"leave tip EXC %@", e.reason]); }
 }
 
-// ---------- 比对 ----------
-static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> *oldL, NSArray<NSString *> *newL) {
-    if (!group.length) return;
-    NSArray *cached = nil;
-    os_unfair_lock_lock(&gWCGLeaveLock);
-    if (!gWCGLeaveCache) gWCGLeaveCache = [NSMutableDictionary dictionary];
-    cached = gWCGLeaveCache[group];
-    if (newL.count) gWCGLeaveCache[group] = newL;
-    os_unfair_lock_unlock(&gWCGLeaveLock);
-    if (!oldL.count) oldL = cached;   // 旧对象上没有（新建的联系人对象）：用上次见到的
-    if (!(oldL.count > newL.count && newL.count > 0)) return;
-    if (!WCGLeaveScopeAllows(group)) return;
-    NSMutableOrderedSet *left = [NSMutableOrderedSet orderedSetWithArray:oldL];
-    [left minusSet:[NSSet setWithArray:newL]];
-    NSString *me = WCGLeaveSelfName();
-    if (me) [left removeObject:me];
-    if (!left.count) return;
-    if (left.count > 10 && left.count * 2 > oldL.count) {
-        WCGDiagLog([NSString stringWithFormat:@"leave skip partial src=%@ group=%@ old=%lu new=%lu left=%lu", src, group, (unsigned long)oldL.count, (unsigned long)newL.count, (unsigned long)left.count]);
-        return;
+// ---------- 比对（0.1-2b 重写：持久基线 + 已报名单 + 延迟确认）----------
+// 0.1-2 设备诊断：每次启动同样的退群提示又来一遍（471→470、500→498 left=16……），同一批人还重复提示：微信启动时先给缓存里的旧成员列表、
+// 再给服务器的新列表，进程内比对把这当成退群。0.1-2b：
+//   - 每个群的成员基线 + 已报过的退群人持久化在 Library/Caches/WCGlow/leave_members.plist（群 → {m: 用户名, r: 已报, t0: 建基线时间}），
+//     重新注入 / 重签后不再重放旧的退群。
+//   - 第一次见到一个群（装上之后 / 刚进监控范围）：只记基线，不提示；建基线后 60 秒内的减少也只更新基线（启动时缓存列表 → 服务器列表）。
+//   - 只有「在持久基线里、新列表里没有、还没报过」的人才算；一次少 >10 且 >50% 视为半份列表，跳过且不动基线。
+//   - 刚出现（不在基线里）不到 60 秒又不见了 = 缓存列表的瞬时状态，不算。已报过的人重新出现：要连续在列表里 60 秒才从已报名单拿掉
+//     （60 秒内又不见了 = 瞬时，不再提示）。
+//   - 算出来的人先挂起 3 秒（主线程），到时还不在最新列表里才插提示并记进已报名单；期间回来的取消。
+//   - 基线 = 处理完之后的最新列表。设置页「重新开始记录」清空全部基线和已报名单（WCGLeaveResetRecord）。
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *gWCGLeaveStore = nil;   // 群 → {m: NSMutableSet, r: NSMutableSet, t0: NSNumber(epoch)}
+static NSMutableDictionary<NSString *, NSNumber *> *gWCGLeaveAdded = nil;   // 「群|用户」→ 刚加进基线的时间（单调钟）
+static NSMutableDictionary<NSString *, NSNumber *> *gWCGLeaveBack = nil;    // 「群|用户」→ 已报的人重新出现的时间（单调钟）
+static NSMutableDictionary<NSString *, NSMutableSet *> *gWCGLeavePend = nil; // 群 → 挂起待确认的人
+static BOOL gWCGLeaveStoreSaving = NO;
+static NSString *WCGLeaveStorePath(void) { return [[WCGDiagFilePath() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"leave_members.plist"]; }
+// 锁里调
+static void WCGLeaveStoreLoadLocked(void) {
+    if (gWCGLeaveStore) return;
+    gWCGLeaveStore = [NSMutableDictionary dictionary];
+    gWCGLeaveAdded = [NSMutableDictionary dictionary];
+    gWCGLeaveBack = [NSMutableDictionary dictionary];
+    gWCGLeavePend = [NSMutableDictionary dictionary];
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:WCGLeaveStorePath()];
+    if (![d isKindOfClass:[NSDictionary class]]) return;
+    for (NSString *g in d) {
+        NSDictionary *e = d[g];
+        if (![g isKindOfClass:[NSString class]] || ![e isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *m = [e[@"m"] isKindOfClass:[NSArray class]] ? e[@"m"] : @[], *r = [e[@"r"] isKindOfClass:[NSArray class]] ? e[@"r"] : @[];
+        gWCGLeaveStore[g] = [@{@"m": [NSMutableSet setWithArray:m], @"r": [NSMutableSet setWithArray:r], @"t0": [e[@"t0"] isKindOfClass:[NSNumber class]] ? e[@"t0"] : @0} mutableCopy];
     }
-    NSArray *sorted = [left.array sortedArrayUsingSelector:@selector(compare:)];
-    NSString *key = [NSString stringWithFormat:@"%@|%@", group, [sorted componentsJoinedByString:@","]];
+}
+// 脏了 2 秒后写一次（后台队列，快照在锁里拍）
+static void WCGLeaveStoreSaveSoon(void) {
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    BOOL schedule = !gWCGLeaveStoreSaving;
+    gWCGLeaveStoreSaving = YES;
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    if (!schedule) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSMutableDictionary *snap = [NSMutableDictionary dictionary];
+        os_unfair_lock_lock(&gWCGLeaveLock);
+        for (NSString *g in gWCGLeaveStore) {
+            NSDictionary *e = gWCGLeaveStore[g];
+            snap[g] = @{@"m": [(NSSet *)e[@"m"] allObjects], @"r": [(NSSet *)e[@"r"] allObjects], @"t0": e[@"t0"] ?: @0};
+        }
+        gWCGLeaveStoreSaving = NO;
+        os_unfair_lock_unlock(&gWCGLeaveLock);
+        NSString *path = WCGLeaveStorePath();
+        [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![snap writeToFile:path atomically:YES]) WCGDiagLog(@"leave members save failed");
+    });
+}
+// 设置页「重新开始记录」
+void WCGLeaveResetRecord(void) {
+    NSUInteger n = 0;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    WCGLeaveStoreLoadLocked();
+    n = gWCGLeaveStore.count;
+    [gWCGLeaveStore removeAllObjects];
+    [gWCGLeaveAdded removeAllObjects];
+    [gWCGLeaveBack removeAllObjects];
+    [gWCGLeavePend removeAllObjects];
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    [[NSFileManager defaultManager] removeItemAtPath:WCGLeaveStorePath() error:nil];
+    WCGLeaveStoreSaveSoon();
+    WCGDiagLog([NSString stringWithFormat:@"leave record reset groups=%lu", (unsigned long)n]);
+}
+// 挂起 3 秒后（主线程）：还不在最新列表里、没报过的才提示
+static void WCGLeaveFlush(NSString *group) {
+    NSArray *leavers = nil;
+    NSUInteger cancelled = 0;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    NSMutableSet *pend = gWCGLeavePend[group];
+    [gWCGLeavePend removeObjectForKey:group];
+    NSMutableDictionary *e = gWCGLeaveStore[group];
+    if (pend.count && e) {
+        NSMutableSet *l = [pend mutableCopy];
+        [l minusSet:e[@"m"]];
+        [l minusSet:e[@"r"]];
+        cancelled = pend.count - l.count;
+        [(NSMutableSet *)e[@"r"] unionSet:l];
+        leavers = [l.allObjects sortedArrayUsingSelector:@selector(compare:)];
+    }
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    if (cancelled) WCGDiagLog([NSString stringWithFormat:@"leave transient cancelled group=%@ n=%lu", group, (unsigned long)cancelled]);
+    if (!leavers.count) return;
+    WCGLeaveStoreSaveSoon();
+    // 进程内 2 秒去重（保留 0.0-9 的保护）
+    NSString *key = [NSString stringWithFormat:@"%@|%@", group, [leavers componentsJoinedByString:@","]];
     CFTimeInterval now = CACurrentMediaTime();
     BOOL dup = NO;
     os_unfair_lock_lock(&gWCGLeaveLock);
@@ -272,10 +340,83 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
     if (gWCGLeaveSeen[key]) dup = YES;
     else if (gWCGLeaveSeen.count < 64) gWCGLeaveSeen[key] = @(now);
     os_unfair_lock_unlock(&gWCGLeaveLock);
-    WCGDiagLog([NSString stringWithFormat:@"leave hit src=%@ group=%@ old=%lu new=%lu left=%lu dup=%d", src, group, (unsigned long)oldL.count, (unsigned long)newL.count, (unsigned long)left.count, dup]);
-    if (dup) return;
-    NSArray *leavers = left.array;
-    dispatch_async(dispatch_get_main_queue(), ^{ WCGLeaveInsertTip(group, leavers); });
+    WCGDiagLog([NSString stringWithFormat:@"leave confirm group=%@ n=%lu dup=%d", group, (unsigned long)leavers.count, dup]);
+    if (!dup) WCGLeaveInsertTip(group, leavers);
+}
+static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> *oldL, NSArray<NSString *> *newL) {
+    if (!group.length || !newL.count) return;
+    if (!WCGLeaveScopeAllows(group)) return;   // 0.1-2b：只给监控范围里的群记基线
+    NSString *me = WCGLeaveSelfName();         // 锁外读（会调微信）
+    NSSet *newSet = [NSSet setWithArray:newL];
+    CFTimeInterval mono = CACurrentMediaTime();
+    NSTimeInterval epoch = [[NSDate date] timeIntervalSince1970];
+    NSString *logLine = nil;
+    BOOL isBaseLog = NO;
+    NSUInteger candN = 0;
+    BOOL dirty = NO;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    WCGLeaveStoreLoadLocked();
+    NSMutableDictionary *e = gWCGLeaveStore[group];
+    if (!e) {
+        gWCGLeaveStore[group] = [@{@"m": [newSet mutableCopy], @"r": [NSMutableSet set], @"t0": @(epoch)} mutableCopy];
+        dirty = YES;
+        logLine = [NSString stringWithFormat:@"leave baseline group=%@ n=%lu src=%@", group, (unsigned long)newSet.count, src];
+        isBaseLog = YES;
+    } else {
+        NSMutableSet *base = e[@"m"], *rep = e[@"r"];
+        NSMutableSet *left = [base mutableCopy];
+        [left minusSet:newSet];
+        if (me) [left removeObject:me];
+        if (left.count > 10 && left.count * 2 > base.count) {
+            logLine = [NSString stringWithFormat:@"leave skip partial src=%@ group=%@ base=%lu new=%lu left=%lu", src, group, (unsigned long)base.count, (unsigned long)newSet.count, (unsigned long)left.count];
+        } else {
+            // 新加进来的人记时间（60 秒内又不见了 = 瞬时）
+            NSMutableSet *added = [newSet mutableCopy];
+            [added minusSet:base];
+            for (NSString *u in added) gWCGLeaveAdded[[NSString stringWithFormat:@"%@|%@", group, u]] = @(mono);
+            for (NSString *k in [gWCGLeaveAdded allKeys]) if (mono - gWCGLeaveAdded[k].doubleValue > 60) [gWCGLeaveAdded removeObjectForKey:k];
+            // 已报的人：重新出现要连续 60 秒才从已报名单拿掉；又不见了就当瞬时
+            for (NSString *u in [rep allObjects]) {
+                NSString *k = [NSString stringWithFormat:@"%@|%@", group, u];
+                if ([newSet containsObject:u]) {
+                    NSNumber *t = gWCGLeaveBack[k];
+                    if (!t) gWCGLeaveBack[k] = @(mono);
+                    else if (mono - t.doubleValue >= 60) { [rep removeObject:u]; [gWCGLeaveBack removeObjectForKey:k]; dirty = YES; }
+                } else [gWCGLeaveBack removeObjectForKey:k];
+            }
+            NSMutableSet *cands = [left mutableCopy];
+            [cands minusSet:rep];
+            NSUInteger repN = left.count - cands.count;   // 已报过、这次又不在的
+            NSUInteger transient = 0;
+            for (NSString *u in [cands allObjects]) {
+                NSNumber *t = gWCGLeaveAdded[[NSString stringWithFormat:@"%@|%@", group, u]];
+                if (t && mono - t.doubleValue < 60) { [cands removeObject:u]; transient++; }
+            }
+            BOOL settle = epoch - [e[@"t0"] doubleValue] < 60;
+            if (![base isEqualToSet:newSet]) { [base setSet:newSet]; dirty = YES; }   // 基线 = 最新列表
+            if (settle && cands.count) {
+                logLine = [NSString stringWithFormat:@"leave settle group=%@ absorbed=%lu (baseline <60s)", group, (unsigned long)cands.count];
+                [cands removeAllObjects];
+            }
+            if (cands.count) {
+                NSMutableSet *pend = gWCGLeavePend[group];
+                if (!pend) { pend = [NSMutableSet set]; gWCGLeavePend[group] = pend; }
+                [pend unionSet:cands];
+                candN = cands.count;
+            }
+            if (left.count || transient)
+                logLine = logLine ?: [NSString stringWithFormat:@"leave hit src=%@ group=%@ old=%lu base=%lu new=%lu left=%lu reported=%lu transient=%lu pend=%lu", src, group, (unsigned long)oldL.count,
+                    (unsigned long)(base.count - added.count + left.count), (unsigned long)newSet.count, (unsigned long)left.count, (unsigned long)repN, (unsigned long)transient, (unsigned long)candN];
+        }
+    }
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    static int baseLogN = 0, hitLogN = 0;   // 第一次装上时每个群都建基线：只记前 12 个
+    if (logLine && (isBaseLog ? baseLogN++ < 12 : hitLogN++ < 300)) WCGDiagLog(logLine);
+    if (dirty) WCGLeaveStoreSaveSoon();
+    if (candN) {
+        NSString *g = group;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { WCGLeaveFlush(g); } @catch (__unused NSException *ex) {} });
+    }
 }
 
 // ---------- 通用钩子（1 个对象参数，返回 void / BOOL）----------
@@ -691,13 +832,14 @@ static UIView *WCGLeaveFindTextView(UIView *mv, NSString *content, NSString **vi
     UIView *c0 = box.view;
     if (c0 && [c0 isDescendantOfView:mv]) { if (via) *via = @"cached"; return c0; }
     NSString *probe = content.length > 6 ? [content substringToIndex:6] : content;
-    UIView *match = nil, *texty = nil; CGFloat texA = 0;
+    UIView *match = nil, *texty = nil, *rich = nil; CGFloat texA = 0;
     NSMutableArray *q = [NSMutableArray arrayWithObject:@[mv, @0]];
     NSUInteger i = 0;
     while (i < q.count && i < 250) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
         if (x.tag == kWCGTagLeaveOverlay || (x != mv && x.hidden)) continue;
+        if (x != mv && !rich && [NSStringFromClass([x class]) containsString:@"RichText"]) rich = x;   // 0.1-2b：设备上提示的字是 RichTextView 画的（读不到 text）
         if (x != mv) {
             NSString *t = WCGLeaveViewText(x, NULL);
             if (t.length && ([t containsString:probe] || [content containsString:t])) {
@@ -711,12 +853,14 @@ static UIView *WCGLeaveFindTextView(UIView *mv, NSString *content, NSString **vi
         }
         if (d < 6) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
     }
-    UIView *r = match ?: texty;
-    if (via) *via = match ? @"text" : (texty ? @"cls" : @"none");
+    // 0.1-2b：UILabel 对得上 → 它；否则 RichTextView → 再按字 / 类名
+    UIView *r = [match isKindOfClass:[UILabel class]] ? match : (rich ?: (match ?: texty));
+    if (via) *via = r == rich && rich ? @"richtext" : (match ? @"text" : (texty ? @"cls" : @"none"));
     if (r) { WCGWeakBox *nb = [WCGWeakBox new]; nb.view = r; objc_setAssociatedObject(mv, &kWCGLeaveTextViewKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     return r;
 }
 static char kWCGLeaveHiddenAllKey;     // 0.1-2 cell 上：整块藏起来的原子视图 / 图层 [@[对象, 原值, 种类]]
+static char kWCGLeavePillKey;          // 0.1-2b cell 上：@{v: 弱引用盒子(灰底胶囊), orig: 原 frame, set: 我们设的 frame}
 static char kWCGLeaveLaterKey;         // 0.1-2 cell 上：布局前推迟重看的次数
 static void WCGLeaveSysUnstyle(UITableViewCell *cell) {
     UILabel *ov = objc_getAssociatedObject(cell, &kWCGLeaveOverlayKey);
@@ -735,6 +879,11 @@ static void WCGLeaveSysUnstyle(UITableViewCell *cell) {
         else ((CALayer *)o).hidden = [e[1] boolValue];
     }
     if (all) objc_setAssociatedObject(cell, &kWCGLeaveHiddenAllKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 0.1-2b：灰底胶囊的 frame 换回
+    NSDictionary *pd = objc_getAssociatedObject(cell, &kWCGLeavePillKey);
+    UIView *pv = [(WCGWeakBox *)pd[@"v"] view];
+    if (pv && CGRectEqualToRect(pv.frame, [pd[@"set"] CGRectValue])) pv.frame = [pd[@"orig"] CGRectValue];
+    if (pd) objc_setAssociatedObject(cell, &kWCGLeavePillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 // 原文字视图的字体 / 颜色（font / textColor 核对后读，再看 attributedText 第一个字的属性）
 static void WCGLeaveTextStyle(UIView *tv, UIFont **font, UIColor **color) {
@@ -832,6 +981,52 @@ static void WCGLeaveSysLater(UITableViewCell *cell) {
         if (c.window) { @try { WCGLeaveTipCellApply(c); } @catch (__unused NSException *e) {} }
     });
 }
+// 0.1-2b 第 6 项：RichTextView 的灰底胶囊：同一个父视图里、看得见、frame 包住文字视图（容差 1pt）的兄弟视图里面积最小的
+static UIView *WCGLeavePillFor(UITableViewCell *cell, UIView *tv) {
+    // 上次认到的（我们改过大小后可能比文字视图窄，不再「包住」它）
+    UIView *prev = [(WCGWeakBox *)[(NSDictionary *)objc_getAssociatedObject(cell, &kWCGLeavePillKey) objectForKey:@"v"] view];
+    if (prev && prev.superview == tv.superview && !prev.hidden) return prev;
+    UIView *best = nil; CGFloat bestA = CGFLOAT_MAX;
+    CGRect tf = tv.frame;
+    for (UIView *x in tv.superview.subviews) {
+        if (x == tv || x.hidden || x.alpha < 0.01 || x.tag == kWCGTagLeaveOverlay) continue;
+        if (!CGRectContainsRect(CGRectInset(x.frame, -1, -1), tf)) continue;
+        CGFloat a = x.bounds.size.width * x.bounds.size.height;
+        if (a < bestA) { bestA = a; best = x; }
+    }
+    return best;
+}
+// 按我们的文字给胶囊定大小（多行可以；不超出 cell），返回标签该放的位置（contentView 坐标）；胶囊原 frame 记在 cell 上
+static CGRect WCGLeavePillLayout(UITableViewCell *cell, UIView *tv, UIView *pill, NSString *content, UIFont *font) {
+    NSMutableDictionary *pd = [objc_getAssociatedObject(cell, &kWCGLeavePillKey) mutableCopy];
+    if (pd && [(WCGWeakBox *)pd[@"v"] view] != pill) { UIView *old = [(WCGWeakBox *)pd[@"v"] view]; if (old && CGRectEqualToRect(old.frame, [pd[@"set"] CGRectValue])) old.frame = [pd[@"orig"] CGRectValue]; pd = nil; }
+    if (!pd) { pd = [NSMutableDictionary dictionary]; WCGWeakBox *b = [WCGWeakBox new]; b.view = pill; pd[@"v"] = b; }
+    // 胶囊现在的 frame 不是我们设的 = 微信重新排过：它就是原 frame
+    if (!pd[@"set"] || !CGRectEqualToRect(pill.frame, [pd[@"set"] CGRectValue])) pd[@"orig"] = [NSValue valueWithCGRect:pill.frame];
+    CGRect po = [pd[@"orig"] CGRectValue], tf = tv.frame;
+    CGFloat padX = MAX(4, tf.origin.x - po.origin.x), padY = MAX(1, tf.origin.y - po.origin.y);
+    UIView *sup = pill.superview;
+    CGFloat SW = sup.bounds.size.width;
+    CGFloat maxTW = MAX(40, SW - 32 - padX * 2);
+    CGRect tr = [content boundingRectWithSize:CGSizeMake(maxTW, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName: font} context:nil];
+    CGFloat tw = ceil(tr.size.width) + 1, th = ceil(tr.size.height);
+    CGFloat pw = MIN(SW - 32, tw + padX * 2), ph = MAX(po.size.height, th + padY * 2);
+    CGFloat px = round(CGRectGetMidX(po) - pw / 2.0);
+    px = MAX(16, MIN(px, SW - 16 - pw));
+    CGFloat py = po.origin.y;
+    // 不超出 cell：换到 contentView 坐标量
+    UIView *cv = cell.contentView;
+    CGRect inCV = [sup convertRect:CGRectMake(px, py, pw, ph) toView:cv];
+    CGFloat CH = cv.bounds.size.height;
+    if (ph > CH) { ph = CH; inCV.size.height = CH; }
+    if (CGRectGetMaxY(inCV) > CH) { CGFloat dy = CGRectGetMaxY(inCV) - CH; py -= dy; inCV.origin.y -= dy; }
+    if (inCV.origin.y < 0) { py -= inCV.origin.y; inCV.origin.y = 0; }
+    CGRect nf = CGRectMake(px, py, pw, ph);
+    if (!CGRectEqualToRect(pill.frame, nf)) pill.frame = nf;
+    pd[@"set"] = [NSValue valueWithCGRect:nf];
+    objc_setAssociatedObject(cell, &kWCGLeavePillKey, pd, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return CGRectInset(inCV, padX, padY);
+}
 static void WCGLeaveSysStyle(UITableViewCell *cell, UIView *mv, NSString *content, NSString *group) {
     // 0.1-2：0.1-1 在 UITableViewCell layoutSubviews 里看时消息视图还是 {0,0}（没布局）——推迟，等 SystemMessageCellView 自己的布局钩子 / 下一轮
     if (mv.bounds.size.width < 1 || mv.bounds.size.height < 1) { WCGLeaveSysLater(cell); return; }
@@ -843,6 +1038,8 @@ static void WCGLeaveSysStyle(UITableViewCell *cell, UIView *mv, NSString *conten
     UIFont *font = nil; UIColor *color = nil;
     CGRect fr;
     int hidN = 0;
+    UIView *pill = nil;      // 0.1-2b
+    BOOL pillMode = NO;      // 0.1-2b：标签在灰底胶囊里，不再放宽 / 撑高
     UILabel *ov = objc_getAssociatedObject(cell, &kWCGLeaveOverlayKey);
     if (tv) {
         // 带文字的别的视图：藏它自己，盖我们的标签（0.1-1）
@@ -857,6 +1054,13 @@ static void WCGLeaveSysStyle(UITableViewCell *cell, UIView *mv, NSString *conten
         if (tv.alpha > 0.001) tv.alpha = 0;
         WCGLeaveTextStyle(tv, &font, &color);
         fr = [tv convertRect:tv.bounds toView:cell.contentView];
+        // 0.1-2b：RichTextView：灰底胶囊按我们的字定大小，标签放进胶囊里（按胶囊的坐标算，再换到 contentView）
+        if ([NSStringFromClass([tv class]) containsString:@"RichText"]) {
+            pill = WCGLeavePillFor(cell, tv);
+            if (pill) {
+                @try { fr = WCGLeavePillLayout(cell, tv, pill, content, font); pillMode = YES; } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"leave tip sys EXC stage=pill %@", e.reason]); }
+            }
+        }
     } else {
         // 0.1-2：没有能读字的视图（字画在图层里 / 自绘）：消息视图的子视图和图层全藏，盖我们的标签（区域 = 原内容并集）
         if (objc_getAssociatedObject(cell, &kWCGLeaveHiddenViewKey)) { WCGLeaveSysUnstyle(cell); ov = nil; }
@@ -880,11 +1084,13 @@ static void WCGLeaveSysStyle(UITableViewCell *cell, UIView *mv, NSString *conten
     if (font && ![ov.font isEqual:font]) ov.font = font;
     if (color && ![ov.textColor isEqual:color]) ov.textColor = color;
     // 原视图比文字窄时（自绘视图常按文字大小），左右放宽到 contentView 两边留 16，居中不变
+    if (!pillMode) {
     CGFloat W = cell.contentView.bounds.size.width, mid = CGRectGetMidX(fr);
     CGFloat half = MIN(mid - 16, W - 16 - mid);
     if (half * 2 > fr.size.width) fr = CGRectMake(mid - half, fr.origin.y, half * 2, fr.size.height);
     CGFloat need = ceil([content boundingRectWithSize:CGSizeMake(fr.size.width, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName: ov.font} context:nil].size.height);
     if (need > fr.size.height) fr = CGRectMake(fr.origin.x, CGRectGetMidY(fr) - need / 2.0, fr.size.width, need);   // 微信给的高不够（多行）：往上下撑开，居中
+    }
     WCGSetFrameIfNeeded(ov, fr);
     if (![ov.attributedText.string isEqualToString:content]) {
         WCGLeaveTipClear(ov);
@@ -892,7 +1098,8 @@ static void WCGLeaveSysStyle(UITableViewCell *cell, UIView *mv, NSString *conten
     }
     WCGLeaveTipApplyLabel(ov, cell.contentView, group);
     static int nLog = 0;
-    if (nLog < 4) { nLog++; WCGDiagLog([NSString stringWithFormat:@"leave tip sys overlay tv=%@ via=%@ hid=%d frame=%@ font=%.1f", tv ? NSStringFromClass([tv class]) : @"-", via, hidN, NSStringFromCGRect(fr), ov.font.pointSize]); }
+    if (nLog < 6) { nLog++; WCGDiagLog([NSString stringWithFormat:@"leave tip sys overlay tv=%@ via=%@ hid=%d frame=%@ font=%.1f pill=%@", tv ? NSStringFromClass([tv class]) : @"-", via, hidN, NSStringFromCGRect(fr), ov.font.pointSize,
+        pill ? [NSString stringWithFormat:@"%@%@", NSStringFromClass([pill class]), NSStringFromCGRect(pill.frame)] : @"-"]); }
 }
 static void WCGLeaveAvHookClass(Class c);
 // cell 里的消息视图和它的 wrap（contentView 下 ≤ 3 层，responds viewModel → messageWrap，都核对）
@@ -994,7 +1201,9 @@ void WCGLeaveTipCellApply(UITableViewCell *cell) {
         if (type == 10000) WCGLeaveSysHookClass([mv class]);   // 0.1-2：系统消息视图类自己的布局钩子（每类一次）
         NSArray *nr = nil, *us = nil; NSString *g = nil; NSValue *tr = nil;
         if ([content isKindOfClass:[NSString class]] && WCGLeaveTipInfo(content, &nr, &us, &g, &tr)) {
-            WCGLeaveSysStyle(cell, mv, content, g.length ? g : ([from isKindOfClass:[NSString class]] && [from hasSuffix:@"@chatroom"] ? from : nil));
+            // 0.1-2b：0.1-2 设备上树记完之后什么也没记（多半是中途抛了异常被外层吞掉）：这里接住并记下来
+            @try { WCGLeaveSysStyle(cell, mv, content, g.length ? g : ([from isKindOfClass:[NSString class]] && [from hasSuffix:@"@chatroom"] ? from : nil)); }
+            @catch (NSException *e) { static int ne = 0; if (ne++ < 4) WCGDiagLog([NSString stringWithFormat:@"leave tip sys EXC stage=style %@: %@", e.name, e.reason]); }
             return;
         }
         WCGLeaveSysUnstyle(cell);
