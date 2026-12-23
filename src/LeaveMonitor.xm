@@ -11,6 +11,9 @@
 //   7) 插一条本地系统消息（type 10000、status 4、from = to = 群ID），只用本地插入接口
 //      （CMessageMgr AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify: → AddLocalMsg:MsgWrap:，都先核对签名），
 //      绝不用 AddMsg:MsgWrap:（那是发送路径，会把提示发到群里）。全部 @try，放到主线程异步做，不挡原流程。
+// 0.1-1：提示显示改成认系统消息 cell（wrap type 10000 + 内容是我们的提示）：不是 UILabel 画的就藏原文字视图、盖我们的 UILabel 上色 / 点名字；
+//        多行模板（真换行或字面 \n，换成真换行写进内容）；旧提示按群成员把名字对回用户名；点名字先走学到的微信「点头像」路
+//        （记录钩子只装在名字像 head/avatar+click/tap 的方法上，只记不改），再走 0.1-0 的资料页尝试。设置挪进二级页「退群监控」（Settings.xm）。
 
 #import "WCG.h"
 #import <substrate.h>
@@ -131,7 +134,9 @@ static NSString *WCGLeaveDisplayName(NSString *usr) {
 NSString * const kWCGLeaveDefaultTemplate = @"{name} 退出了群聊 {time}";
 static NSString *WCGLeaveTemplate(void) {
     NSString *t = WCGPrefCachedObject(kWCGKeyLeaveTemplate);
-    return [t isKindOfClass:[NSString class]] && t.length ? t : kWCGLeaveDefaultTemplate;
+    if (![t isKindOfClass:[NSString class]] || !t.length) return kWCGLeaveDefaultTemplate;
+    // 0.1-1：多行模板：编辑器里的真换行原样保留，也认字面的「\\n」（换成真换行写进消息内容，微信按内容自己算行高）
+    return [t stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
 }
 NSString *WCGLeaveTimePattern(void) {
     NSInteger i = [WCGPrefCachedObject(kWCGKeyLeaveTimeFormat) integerValue];
@@ -333,6 +338,7 @@ static signed char WCGLeaveHookBool(id self, SEL _cmd, id arg) {
     if (g) { gWCGLeaveDepth++; WCGLeaveAfter(self, _cmd, g, oldL, contact); gWCGLeaveDepth--; }
     return r;
 }
+static void WCGLeaveAvHooksInstall(void);
 // 开关打开时装一次（WCGLazyHooksCheck 调）。名字都是猜的，逐个核对类 / 方法 / 签名
 void WCGLeaveHooksInstall(void) {
     static dispatch_once_t once;
@@ -368,6 +374,7 @@ void WCGLeaveHooksInstall(void) {
             }
         }
         if (gWCGLeaveLogN++ < 2) WCGDiagLog([NSString stringWithFormat:@"leave hooks installed: %@", done.count ? [done componentsJoinedByString:@","] : @"none"]);
+        dispatch_async(dispatch_get_main_queue(), ^{ WCGLeaveAvHooksInstall(); });   // 0.1-1：记录微信点头像打开资料的路
     });
 }
 
@@ -487,11 +494,14 @@ static NSArray<NSValue *> *WCGLeaveGlyphRects(UILabel *lb, NSAttributedString *a
 + (instancetype)shared;
 - (void)tap:(UIButton *)b;
 @end
-static void WCGLeaveTipApplyLabel(UILabel *lb, UIView *cellView) {
+static void WCGLeaveResolveRanges(NSString *text, NSString *group, NSArray **nameRanges, NSArray **users);
+static void WCGLeaveTipApplyLabel(UILabel *lb, UIView *cellView, NSString *groupHint) {
     NSAttributedString *orig = objc_getAssociatedObject(lb, &kWCGLeaveTipOrigKey);
     NSString *text = lb.attributedText.string ?: lb.text;
     NSArray *nameRanges = nil, *users = nil; NSString *group = nil; NSValue *timeRange = nil;
     if (!WCGLeaveTipInfo(text, &nameRanges, &users, &group, &timeRange)) { if (objc_getAssociatedObject(lb, &kWCGLeaveTipBtnKey) || orig) WCGLeaveTipClear(lb); return; }
+    // 0.1-1：0.1-0 插的提示没记用户名（按模板认出来的）：有群号就按群成员的备注 / 昵称把名字对回用户名（多人按「、」拆开）
+    if (!users.count && groupHint.length) { group = groupHint; WCGLeaveResolveRanges(text, groupHint, &nameRanges, &users); }
     BOOL dark = lb.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     NSString *sig = [NSString stringWithFormat:@"%@|%d|%lld|%.0fx%.0f", text, dark, gWCGPrefGen, lb.bounds.size.width, lb.bounds.size.height];
     if ([objc_getAssociatedObject(lb, &kWCGLeaveTipSigKey) isEqualToString:sig]) return;
@@ -531,22 +541,283 @@ static void WCGLeaveTipApplyLabel(UILabel *lb, UIView *cellView) {
         for (UIView *x = lb; x && x != cellView.superview && chain.count < 8; x = x.superview) [chain addObject:NSStringFromClass([x class])];
         BOOL touchable = YES;
         for (UIView *x = lb.superview; x && x != cellView; x = x.superview) if (!x.userInteractionEnabled) { touchable = NO; break; }
-        WCGDiagLog([NSString stringWithFormat:@"leave tip cell styled map=%d names=%lu btns=%lu touchable=%d chain=%@", users != nil, (unsigned long)nameRanges.count, (unsigned long)btns.count, touchable, [chain componentsJoinedByString:@"<"]]);
+        WCGDiagLog([NSString stringWithFormat:@"leave tip cell styled map=%d names=%lu btns=%lu touchable=%d overlay=%d chain=%@", users != nil, (unsigned long)nameRanges.count, (unsigned long)btns.count, touchable, lb.tag == kWCGTagLeaveOverlay, [chain componentsJoinedByString:@"<"]]);
     }
 }
-// UITableViewCell layoutSubviews 调（退群监控开着才进来）：cell 里找文字是我们提示的 UILabel（≤ 6 层）
+// ---------- 0.1-1：名字对回用户名（0.1-0 插的旧提示没记用户名）----------
+static NSMutableDictionary<NSString *, NSString *> *gWCGLeaveNameCache = nil;   // 「群|名字」→ 用户名（找不到记 @""）
+static NSString *WCGLeaveResolveName(NSString *group, NSString *name) {
+    if (!group.length || !name.length) return nil;
+    if (!gWCGLeaveNameCache) gWCGLeaveNameCache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%@|%@", group, name];
+    NSString *hit = gWCGLeaveNameCache[key];
+    if (hit) return hit.length ? hit : nil;
+    NSString *found = nil;
+    @try {
+        id mgr = WCGLeaveContactMgr();
+        id gc = [mgr respondsToSelector:@selector(getContactByName:)] ? [mgr getContactByName:group] : nil;
+        NSArray *mem = WCGLeaveMembersOfContact(gc);
+        NSUInteger n = 0;
+        for (NSString *u in mem) {
+            if (n++ > 800) break;
+            id c = [mgr getContactByName:u];
+            if (!c) continue;
+            NSString *rm = WCGLeaveStrKey(c, @[@"m_nsRemark"]), *nk = WCGLeaveStrKey(c, @[@"m_nsNickName"]);
+            if ([rm isEqualToString:name] || [nk isEqualToString:name]) { found = u; break; }
+        }
+    } @catch (__unused NSException *e) { found = nil; }
+    if (gWCGLeaveNameCache.count > 300) [gWCGLeaveNameCache removeAllObjects];
+    gWCGLeaveNameCache[key] = found ?: @"";
+    return found;
+}
+// 名字整段按「、」拆开，逐个对回用户名（找不到的照样上色、不能点：用户名记 @""）
+static void WCGLeaveResolveRanges(NSString *text, NSString *group, NSArray **nameRanges, NSArray **users) {
+    NSMutableArray *rs = [NSMutableArray array], *us = [NSMutableArray array];
+    NSUInteger ok = 0;
+    for (NSValue *v in *nameRanges) {
+        NSRange r = v.rangeValue;
+        if (NSMaxRange(r) > text.length) continue;
+        NSString *seg = [text substringWithRange:r];
+        NSUInteger off = 0;
+        for (NSString *part in [seg componentsSeparatedByString:@"、"]) {
+            NSRange pr = NSMakeRange(r.location + off, part.length);
+            off += part.length + 1;
+            if (!part.length) continue;
+            NSString *u = WCGLeaveResolveName(group, part);
+            if (u) ok++;
+            [rs addObject:[NSValue valueWithRange:pr]];
+            [us addObject:u ?: @""];
+        }
+    }
+    *nameRanges = rs; *users = us;
+    static int nLog = 0;
+    if (nLog < 4) { nLog++; WCGDiagLog([NSString stringWithFormat:@"leave tip resolve names=%lu ok=%lu group=%@", (unsigned long)rs.count, (unsigned long)ok, group]); }
+}
+
+// ---------- 0.1-1：系统消息 cell（type 10000）----------
+// 0.1-0 设备上从没出现「leave tip cell styled」：提示文字不是 UILabel 画的。0.1-1：在 UITableViewCell layoutSubviews 里先找 cell 里的消息视图
+// （contentView 下 ≤ 3 层、responds viewModel 且 viewModel responds messageWrap），wrap 的 m_uiMessageType == 10000 且内容是我们的提示（记录 / 模板）才处理：
+//   每个消息视图类第一次：诊断记它的类名 + 整棵子树（类、frame、text / attributedText，都是 respondsToSelector 核对后 KVC 读）；
+//   找带文字的视图：UILabel → 直接上色（0.1-0 那套）；别的（富文本 / 自绘）→ 把它 alpha 设 0（原值记着），在 contentView 里同一位置盖我们的
+//   UILabel（tag kWCGTagLeaveOverlay，居中、多行），字体 / 颜色取原视图的 font / textColor / attributedText，再按颜色设置上色、名字上盖按钮。
+//   cell 被复用成别的消息：拿掉盖的标签、原视图 alpha 换回。type 不是 10000 的消息 cell 直接跳过（不再逐个扫 UILabel）。
+static char kWCGLeaveOverlayKey;       // cell 上：我们盖的标签
+static char kWCGLeaveHiddenViewKey;    // cell 上：藏起来的原文字视图（弱引用盒子）
+static char kWCGLeaveHiddenAlphaKey;   // 原文字视图上：原 alpha
+static char kWCGLeaveTextViewKey;      // 消息视图上：认到的文字视图（弱引用盒子）
+static NSMutableSet<NSString *> *gWCGLeaveTreeLogged = nil;
+static BOOL WCGLeaveClsTexty(UIView *x) {
+    NSString *cn = NSStringFromClass([x class]);
+    for (NSString *k in @[@"Label", @"Text", @"Rich", @"CoreText"]) if ([cn rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+// 视图上的文字（UILabel / UITextView 直接读；其它类名像文字视图的才 respondsToSelector 核对后读 text / attributedText）
+static NSString *WCGLeaveViewText(UIView *x, BOOL *attr) {
+    if (attr) *attr = NO;
+    if ([x isKindOfClass:[UILabel class]]) return ((UILabel *)x).text ?: ((UILabel *)x).attributedText.string;
+    if ([x isKindOfClass:[UITextView class]]) return ((UITextView *)x).text;
+    if (!WCGLeaveClsTexty(x)) return nil;
+    @try {
+        if ([x respondsToSelector:@selector(attributedText)]) {
+            id a = [x valueForKey:@"attributedText"];
+            if ([a isKindOfClass:[NSAttributedString class]] && [(NSAttributedString *)a length]) { if (attr) *attr = YES; return [(NSAttributedString *)a string]; }
+        }
+        if ([x respondsToSelector:@selector(text)]) {
+            id t = [x valueForKey:@"text"];
+            if ([t isKindOfClass:[NSString class]] && [(NSString *)t length]) return t;
+            if ([t isKindOfClass:[NSAttributedString class]] && [(NSAttributedString *)t length]) { if (attr) *attr = YES; return [(NSAttributedString *)t string]; }
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+static void WCGLeaveTreeDump(UIView *mv, NSString *content) {
+    NSString *cn = NSStringFromClass([mv class]);
+    if (!gWCGLeaveTreeLogged) gWCGLeaveTreeLogged = [NSMutableSet set];
+    if ([gWCGLeaveTreeLogged containsObject:cn] || gWCGLeaveTreeLogged.count > 6) return;
+    [gWCGLeaveTreeLogged addObject:cn];
+    NSMutableArray *sup = [NSMutableArray array];
+    for (Class c = class_getSuperclass([mv class]); c && sup.count < 4; c = class_getSuperclass(c)) [sup addObject:NSStringFromClass(c)];
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"leave tip sys cell cls=%@ super=%@ frame=%@ content=%@:", cn, [sup componentsJoinedByString:@"<"], NSStringFromCGRect(mv.frame),
+        content.length > 40 ? [[content substringToIndex:40] stringByAppendingString:@"…"] : content];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[mv, @0]];
+    int n = 0, gd = 0;
+    while (st.count && n < 50 && gd++ < 600 && ms.length < 4000) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != mv) {
+            n++;
+            BOOL attr = NO;
+            NSString *t = WCGLeaveViewText(x, &attr);
+            if (t.length > 30) t = [[t substringToIndex:30] stringByAppendingString:@"…"];
+            [ms appendFormat:@"\n  %*s%@%@%@%@%@", d * 2, "", NSStringFromClass([x class]), NSStringFromCGRect([x convertRect:x.bounds toView:mv]),
+                x.hidden ? @" H" : @"", x.alpha < 0.01 ? @" A0" : @"", t.length ? [NSString stringWithFormat:@" %@\"%@\"", attr ? @"attr" : @"text", t] : @""];
+        }
+        if (d < 7) for (UIView *c in [x.subviews reverseObjectEnumerator]) [st addObject:@[c, @(d + 1)]];
+    }
+    WCGDiagLog(ms);
+}
+// 消息视图里带提示文字的视图：文字和内容对得上的（UILabel 优先）→ 否则类名像文字视图、看得见、面积最大的
+static UIView *WCGLeaveFindTextView(UIView *mv, NSString *content, NSString **via) {
+    WCGWeakBox *box = objc_getAssociatedObject(mv, &kWCGLeaveTextViewKey);
+    UIView *c0 = box.view;
+    if (c0 && [c0 isDescendantOfView:mv]) { if (via) *via = @"cached"; return c0; }
+    NSString *probe = content.length > 6 ? [content substringToIndex:6] : content;
+    UIView *match = nil, *texty = nil; CGFloat texA = 0;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[mv, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 250) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x.tag == kWCGTagLeaveOverlay || (x != mv && x.hidden)) continue;
+        if (x != mv) {
+            NSString *t = WCGLeaveViewText(x, NULL);
+            if (t.length && ([t containsString:probe] || [content containsString:t])) {
+                if (!match || ([x isKindOfClass:[UILabel class]] && ![match isKindOfClass:[UILabel class]])) match = x;
+                if ([x isKindOfClass:[UILabel class]]) break;
+            }
+            if (!t.length && WCGLeaveClsTexty(x) && ![x isKindOfClass:[UIImageView class]]) {
+                CGFloat a = x.bounds.size.width * x.bounds.size.height;
+                if (a > texA) { texA = a; texty = x; }
+            }
+        }
+        if (d < 6) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    UIView *r = match ?: texty;
+    if (via) *via = match ? @"text" : (texty ? @"cls" : @"none");
+    if (r) { WCGWeakBox *nb = [WCGWeakBox new]; nb.view = r; objc_setAssociatedObject(mv, &kWCGLeaveTextViewKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    return r;
+}
+static void WCGLeaveSysUnstyle(UITableViewCell *cell) {
+    UILabel *ov = objc_getAssociatedObject(cell, &kWCGLeaveOverlayKey);
+    if (ov) { WCGLeaveTipClear(ov); [ov removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGLeaveOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    WCGWeakBox *hb = objc_getAssociatedObject(cell, &kWCGLeaveHiddenViewKey);
+    UIView *hv = hb.view;
+    NSNumber *a = hv ? objc_getAssociatedObject(hv, &kWCGLeaveHiddenAlphaKey) : nil;
+    if (hv && a) { hv.alpha = a.doubleValue; objc_setAssociatedObject(hv, &kWCGLeaveHiddenAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (hb) objc_setAssociatedObject(cell, &kWCGLeaveHiddenViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// 原文字视图的字体 / 颜色（font / textColor 核对后读，再看 attributedText 第一个字的属性）
+static void WCGLeaveTextStyle(UIView *tv, UIFont **font, UIColor **color) {
+    UIFont *f = nil; UIColor *c = nil;
+    @try {
+        if ([tv respondsToSelector:@selector(font)]) { id v = [tv valueForKey:@"font"]; if ([v isKindOfClass:[UIFont class]]) f = v; }
+        if ([tv respondsToSelector:@selector(textColor)]) { id v = [tv valueForKey:@"textColor"]; if ([v isKindOfClass:[UIColor class]]) c = v; }
+        if ((!f || !c) && [tv respondsToSelector:@selector(attributedText)]) {
+            id a = [tv valueForKey:@"attributedText"];
+            if ([a isKindOfClass:[NSAttributedString class]] && [(NSAttributedString *)a length]) {
+                NSDictionary *at = [(NSAttributedString *)a attributesAtIndex:0 effectiveRange:NULL];
+                if (!f && [at[NSFontAttributeName] isKindOfClass:[UIFont class]]) f = at[NSFontAttributeName];
+                if (!c && [at[NSForegroundColorAttributeName] isKindOfClass:[UIColor class]]) c = at[NSForegroundColorAttributeName];
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    *font = f ?: [UIFont systemFontOfSize:12];
+    *color = c ?: [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) { return t.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:0.5 alpha:1] : [UIColor colorWithWhite:0.6 alpha:1]; }];
+}
+static void WCGLeaveSysStyle(UITableViewCell *cell, UIView *mv, NSString *content, NSString *group) {
+    WCGLeaveTreeDump(mv, content);
+    NSString *via = nil;
+    UIView *tv = WCGLeaveFindTextView(mv, content, &via);
+    if (!tv) {
+        static NSMutableSet *noTV = nil;
+        if (!noTV) noTV = [NSMutableSet set];
+        NSString *cn = NSStringFromClass([mv class]);
+        if (![noTV containsObject:cn] && noTV.count < 4) { [noTV addObject:cn]; WCGDiagLog([NSString stringWithFormat:@"leave tip sys cell no text view cls=%@", cn]); }
+        return;
+    }
+    if ([tv isKindOfClass:[UILabel class]]) { WCGLeaveSysUnstyle(cell); WCGLeaveTipApplyLabel((UILabel *)tv, cell.contentView, group); return; }
+    // 不是 UILabel：藏原视图，盖我们的标签
+    WCGWeakBox *hb = objc_getAssociatedObject(cell, &kWCGLeaveHiddenViewKey);
+    if (hb.view && hb.view != tv) WCGLeaveSysUnstyle(cell);
+    UIFont *font = nil; UIColor *color = nil;
+    NSNumber *savedA = objc_getAssociatedObject(tv, &kWCGLeaveHiddenAlphaKey);
+    if (!savedA) {
+        WCGLeaveTextStyle(tv, &font, &color);
+        objc_setAssociatedObject(tv, &kWCGLeaveHiddenAlphaKey, @(tv.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGWeakBox *nb = [WCGWeakBox new]; nb.view = tv;
+        objc_setAssociatedObject(cell, &kWCGLeaveHiddenViewKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (tv.alpha > 0.001) tv.alpha = 0;
+    UILabel *ov = objc_getAssociatedObject(cell, &kWCGLeaveOverlayKey);
+    if (!ov || ov.superview != cell.contentView) {
+        [ov removeFromSuperview];
+        ov = [UILabel new];
+        ov.tag = kWCGTagLeaveOverlay;
+        ov.numberOfLines = 0;
+        ov.textAlignment = NSTextAlignmentCenter;
+        ov.backgroundColor = [UIColor clearColor];
+        [cell.contentView addSubview:ov];
+        objc_setAssociatedObject(cell, &kWCGLeaveOverlayKey, ov, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!font) WCGLeaveTextStyle(tv, &font, &color);
+    }
+    if (font) { ov.font = font; ov.textColor = color; }
+    CGRect fr = [tv convertRect:tv.bounds toView:cell.contentView];
+    // 原视图比文字窄时（自绘视图常按文字大小），左右放宽到 contentView 两边留 16，居中不变
+    CGFloat W = cell.contentView.bounds.size.width, mid = CGRectGetMidX(fr);
+    CGFloat half = MIN(mid - 16, W - 16 - mid);
+    if (half * 2 > fr.size.width) fr = CGRectMake(mid - half, fr.origin.y, half * 2, fr.size.height);
+    CGFloat need = ceil([content boundingRectWithSize:CGSizeMake(fr.size.width, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName: ov.font} context:nil].size.height);
+    if (need > fr.size.height) fr = CGRectMake(fr.origin.x, CGRectGetMidY(fr) - need / 2.0, fr.size.width, need);   // 微信给的高不够（多行）：往上下撑开，居中
+    WCGSetFrameIfNeeded(ov, fr);
+    if (![ov.attributedText.string isEqualToString:content]) {
+        WCGLeaveTipClear(ov);
+        ov.attributedText = [[NSAttributedString alloc] initWithString:content attributes:@{NSFontAttributeName: ov.font, NSForegroundColorAttributeName: ov.textColor ?: [UIColor grayColor]}];
+    }
+    WCGLeaveTipApplyLabel(ov, cell.contentView, group);
+    static int nLog = 0;
+    if (nLog < 4) { nLog++; WCGDiagLog([NSString stringWithFormat:@"leave tip sys overlay tv=%@ via=%@ frame=%@ font=%.1f", NSStringFromClass([tv class]), via, NSStringFromCGRect(fr), ov.font.pointSize]); }
+}
+static void WCGLeaveAvHookClass(Class c);
+// cell 里的消息视图和它的 wrap（contentView 下 ≤ 3 层，responds viewModel → messageWrap，都核对）
+static UIView *WCGLeaveMsgViewOf(UITableViewCell *cell, id *wrapOut) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[cell.contentView, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 40) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != cell.contentView && [x respondsToSelector:@selector(viewModel)]) {
+            id vm = nil, w = nil;
+            @try { vm = [x valueForKey:@"viewModel"]; if ([vm respondsToSelector:@selector(messageWrap)]) w = [vm valueForKey:@"messageWrap"]; } @catch (__unused NSException *ex) { w = nil; }
+            if (w) { *wrapOut = w; return x; }
+        }
+        if (d < 3) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    return nil;
+}
+// UITableViewCell layoutSubviews 调（退群监控开着才进来）
 void WCGLeaveTipCellApply(UITableViewCell *cell) {
     if (!WCGLeaveMonitorEnabled() || !cell.window) return;
     Class cc = NSClassFromString(@"BaseMsgContentViewController");
     UIViewController *vc = nil;
     for (UIResponder *r = cell.nextResponder; r && !vc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) vc = (UIViewController *)r;
     if (!cc || ![vc isKindOfClass:cc]) return;   // 只管聊天页
+    id wrap = nil;
+    UIView *mv = WCGLeaveMsgViewOf(cell, &wrap);
+    if (mv) {
+        // 0.1-1：学微信点头像打开资料的路：消息视图的 delegate 类也装记录钩子（每个类一次）
+        @try { if ([mv respondsToSelector:@selector(delegate)]) { id dg = [mv valueForKey:@"delegate"]; if (dg) WCGLeaveAvHookClass([dg class]); } } @catch (__unused NSException *e) {}
+        unsigned int type = 0;
+        NSString *content = nil, *from = nil;
+        @try {
+            if ([wrap respondsToSelector:@selector(m_uiMessageType)]) type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue];
+            if (type == 10000) { content = [wrap valueForKey:@"m_nsContent"]; from = [wrap valueForKey:@"m_nsFromUsr"]; }
+        } @catch (__unused NSException *e) { content = nil; }
+        NSArray *nr = nil, *us = nil; NSString *g = nil; NSValue *tr = nil;
+        if ([content isKindOfClass:[NSString class]] && WCGLeaveTipInfo(content, &nr, &us, &g, &tr)) {
+            WCGLeaveSysStyle(cell, mv, content, g.length ? g : ([from isKindOfClass:[NSString class]] && [from hasSuffix:@"@chatroom"] ? from : nil));
+            return;
+        }
+        WCGLeaveSysUnstyle(cell);
+        if (type != 10000) return;   // 普通消息 cell：不再逐个扫 UILabel
+    }
+    // 认不出消息视图：照 0.1-0 扫 UILabel
     NSMutableArray *q = [NSMutableArray arrayWithObject:@[cell.contentView, @0]];
     NSUInteger i = 0;
     while (i < q.count && i < 120) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if ([x isKindOfClass:[UILabel class]]) { if (((UILabel *)x).text.length >= 2) WCGLeaveTipApplyLabel((UILabel *)x, cell.contentView); continue; }
+        if (x.tag == kWCGTagLeaveOverlay) continue;
+        if ([x isKindOfClass:[UILabel class]]) { if (((UILabel *)x).text.length >= 2) WCGLeaveTipApplyLabel((UILabel *)x, cell.contentView, nil); continue; }
         if (d < 6) for (UIView *c in x.subviews) if (![c isKindOfClass:[UIButton class]]) [q addObject:@[c, @(d + 1)]];
     }
 }
@@ -587,6 +858,187 @@ static id WCGLeaveContactFor(NSString *usr, NSString *group, NSString **via) {
     } @catch (__unused NSException *e) {}
     return c;
 }
+// ---------- 0.1-1：学微信自己「点头像打开资料」的路 ----------
+// 退群监控开着时，给 CommonMessageCellView、BaseMsgContentViewController、以及消息视图的 delegate 类（cell 钩子里第一次见到时）
+// 运行时装记录钩子：只挑这个类自己的方法里名字同时含 head/avatar 和 click/tap/touch/press、不含 long、返回 void、0～2 个对象参数的
+// （每类最多 12 个；同名方法已装在它的父类 / 子类上就跳过，免得原 IMP 查表转圈）。钩子只记诊断 `leave learn avatar fire cls= sel= args= usr=` 再调原方法，
+// 不改任何参数。触发者不是视图（控制器 / delegate）、1 个参数且是 CContact / CMessageWrap / NSString 时，把「类|方法|参数种类」记进 kWCGKeyLeaveProfileLearn，
+// 点退群提示里的名字时先走它（目标：聊天页本身，或聊天页实例变量 / 可见消息视图的 delegate 里是这个类的对象；参数按种类现造），失败再走 0.1-0 的资料页尝试。
+static NSMutableDictionary<NSString *, NSValue *> *gWCGLeaveAvOrig = nil;      // 「类|方法」→ 原 IMP
+static NSMutableDictionary<NSString *, NSMutableArray *> *gWCGLeaveAvSelCls = nil;   // 方法 → 装过的类
+static NSMutableSet<NSString *> *gWCGLeaveAvClsDone = nil;
+static int gWCGLeaveAvLogN = 0;
+static IMP WCGLeaveAvOrigFor(id self, SEL _cmd, Class *hitCls) {
+    IMP imp = NULL;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    for (Class c = object_getClass(self); c && !imp; c = class_getSuperclass(c)) {
+        NSValue *v = gWCGLeaveAvOrig[[NSString stringWithFormat:@"%s|%s", class_getName(c), sel_getName(_cmd)]];
+        if (v) { imp = (IMP)v.pointerValue; if (hitCls) *hitCls = c; }
+    }
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    return imp;
+}
+static NSString *WCGLeaveArgKind(id a) {
+    if (!a) return @"nil";
+    Class cc = NSClassFromString(@"CContact"), wc = NSClassFromString(@"CMessageWrap");
+    if (cc && [a isKindOfClass:cc]) return @"CContact";
+    if (wc && [a isKindOfClass:wc]) return @"CMessageWrap";
+    if ([a isKindOfClass:[NSString class]]) return @"NSString";
+    return NSStringFromClass([a class]);
+}
+static void WCGLeaveAvSeen(id self, SEL _cmd, Class hit, NSArray *args) {
+    if (!WCGLeaveMonitorEnabled()) return;
+    @try {
+        NSMutableArray *kinds = [NSMutableArray array];
+        NSString *usr = nil;
+        for (id a in args) {
+            [kinds addObject:WCGLeaveArgKind(a)];
+            if (!usr && a != [NSNull null]) usr = WCGLeaveStrKey(a, @[@"m_nsRealChatUsr", @"m_nsUsrName"]);
+        }
+        if (gWCGLeaveAvLogN < 20) {
+            gWCGLeaveAvLogN++;
+            WCGDiagLog([NSString stringWithFormat:@"leave learn avatar fire cls=%@ hooked=%@ sel=%s args=%@ usr=%@", NSStringFromClass([self class]), NSStringFromClass(hit), sel_getName(_cmd),
+                kinds.count ? [kinds componentsJoinedByString:@","] : @"-", usr ?: @"-"]);
+        }
+        if (![self isKindOfClass:[UIView class]] && kinds.count == 1 && ([kinds[0] isEqualToString:@"CContact"] || [kinds[0] isEqualToString:@"CMessageWrap"] || [kinds[0] isEqualToString:@"NSString"])) {
+            NSString *v = [NSString stringWithFormat:@"%@|%s|%@", NSStringFromClass(hit), sel_getName(_cmd), kinds[0]];
+            if (![[[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveProfileLearn] isEqualToString:v]) {
+                WCGSetPref(kWCGKeyLeaveProfileLearn, v);
+                WCGDiagLog([NSString stringWithFormat:@"leave learn avatar saved %@", v]);
+            }
+        }
+    } @catch (__unused NSException *e) {}
+}
+static void WCGLeaveAvHook0(id self, SEL _cmd) {
+    Class hit = Nil;
+    IMP o = WCGLeaveAvOrigFor(self, _cmd, &hit);
+    WCGLeaveAvSeen(self, _cmd, hit, @[]);
+    if (o) ((void (*)(id, SEL))o)(self, _cmd);
+}
+static void WCGLeaveAvHook1(id self, SEL _cmd, id a) {
+    Class hit = Nil;
+    IMP o = WCGLeaveAvOrigFor(self, _cmd, &hit);
+    WCGLeaveAvSeen(self, _cmd, hit, @[a ?: [NSNull null]]);
+    if (o) ((void (*)(id, SEL, id))o)(self, _cmd, a);
+}
+static void WCGLeaveAvHook2(id self, SEL _cmd, id a, id b) {
+    Class hit = Nil;
+    IMP o = WCGLeaveAvOrigFor(self, _cmd, &hit);
+    WCGLeaveAvSeen(self, _cmd, hit, @[a ?: [NSNull null], b ?: [NSNull null]]);
+    if (o) ((void (*)(id, SEL, id, id))o)(self, _cmd, a, b);
+}
+static BOOL WCGLeaveAvNameOK(NSString *sn) {
+    NSString *l = sn.lowercaseString;
+    if ([l containsString:@"long"]) return NO;
+    BOOL who = [l containsString:@"head"] || [l containsString:@"avatar"];
+    BOOL act = [l containsString:@"click"] || [l containsString:@"tap"] || [l containsString:@"touch"] || [l containsString:@"press"];
+    return who && act;
+}
+// 主线程调；每个类一次
+static void WCGLeaveAvHookClass(Class c) {
+    if (!c || !WCGLeaveMonitorEnabled()) return;
+    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ WCGLeaveAvHookClass(c); }); return; }
+    NSString *cn = NSStringFromClass(c);
+    if (!gWCGLeaveAvClsDone) { gWCGLeaveAvClsDone = [NSMutableSet set]; gWCGLeaveAvOrig = [NSMutableDictionary dictionary]; gWCGLeaveAvSelCls = [NSMutableDictionary dictionary]; }
+    if ([gWCGLeaveAvClsDone containsObject:cn] || gWCGLeaveAvClsDone.count > 8) return;
+    [gWCGLeaveAvClsDone addObject:cn];
+    if ([cn hasPrefix:@"UI"] || [cn hasPrefix:@"NS"] || [cn hasPrefix:@"_"] || [cn hasPrefix:@"WCG"]) return;
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    NSMutableArray *done = [NSMutableArray array];
+    for (unsigned int i = 0; i < n && done.count < 12; i++) {
+        SEL sel = method_getName(ms[i]);
+        NSString *sn = NSStringFromSelector(sel);
+        if (!WCGLeaveAvNameOK(sn)) continue;
+        unsigned int na = method_getNumberOfArguments(ms[i]);
+        char rt[8] = {0};
+        method_getReturnType(ms[i], rt, sizeof(rt));
+        if (rt[0] != 'v' || na < 2 || na > 4) continue;
+        BOOL objs = YES;
+        for (unsigned int k = 2; k < na; k++) { char at[8] = {0}; method_getArgumentType(ms[i], k, at, sizeof(at)); if (at[0] != '@') objs = NO; }
+        if (!objs) continue;
+        BOOL clash = NO;
+        for (NSString *oc in gWCGLeaveAvSelCls[sn]) { Class o2 = NSClassFromString(oc); if (o2 && ([o2 isSubclassOfClass:c] || [c isSubclassOfClass:o2])) clash = YES; }
+        if (clash) continue;
+        IMP rep = na == 2 ? (IMP)WCGLeaveAvHook0 : (na == 3 ? (IMP)WCGLeaveAvHook1 : (IMP)WCGLeaveAvHook2);
+        IMP orig = NULL;
+        @try { MSHookMessageEx(c, sel, rep, &orig); } @catch (__unused NSException *e) { orig = NULL; }
+        if (!orig) continue;
+        os_unfair_lock_lock(&gWCGLeaveLock);
+        gWCGLeaveAvOrig[[NSString stringWithFormat:@"%@|%@", cn, sn]] = [NSValue valueWithPointer:(const void *)orig];
+        os_unfair_lock_unlock(&gWCGLeaveLock);
+        if (!gWCGLeaveAvSelCls[sn]) gWCGLeaveAvSelCls[sn] = [NSMutableArray array];
+        [gWCGLeaveAvSelCls[sn] addObject:cn];
+        [done addObject:sn];
+    }
+    free(ms);
+    WCGDiagLog([NSString stringWithFormat:@"leave learn avatar hooks cls=%@: %@", cn, done.count ? [done componentsJoinedByString:@","] : @"none"]);
+}
+// 退群监控开关打开后（WCGLeaveHooksInstall）：固定的两个类
+static void WCGLeaveAvHooksInstall(void) {
+    for (NSString *cn in @[@"CommonMessageCellView", @"BaseMsgContentViewController"]) WCGLeaveAvHookClass(NSClassFromString(cn));
+}
+// 用学到的路打开：返回用了什么（nil = 没用上）
+static NSString *WCGLeaveOpenViaLearned(NSString *usr, NSString *group, UIViewController *chat) {
+    NSString *L = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveProfileLearn];
+    NSArray *p = [L componentsSeparatedByString:@"|"];
+    if (p.count != 3 || !chat) return nil;
+    Class c = NSClassFromString(p[0]);
+    SEL sel = NSSelectorFromString(p[1]);
+    NSString *kind = p[2];
+    if (!c) return nil;
+    id target = [chat isKindOfClass:c] ? chat : nil;
+    // 聊天页的实例变量里找这个类的对象（只看对象类型的，一层）
+    for (Class k = [chat class]; !target && k && k != [UIViewController class]; k = class_getSuperclass(k)) {
+        unsigned int n = 0;
+        Ivar *iv = class_copyIvarList(k, &n);
+        for (unsigned int i = 0; i < n && !target; i++) {
+            const char *ty = ivar_getTypeEncoding(iv[i]);
+            if (!ty || ty[0] != '@') continue;
+            id o = nil;
+            @try { o = object_getIvar(chat, iv[i]); } @catch (__unused NSException *e) { o = nil; }
+            if ([o isKindOfClass:c]) target = o;
+        }
+        free(iv);
+    }
+    // 可见消息视图的 delegate
+    if (!target && chat.isViewLoaded) {
+        UITableView *tv = WCGFindTableView(chat.view);
+        for (UITableViewCell *cell in tv.visibleCells) {
+            id w = nil;
+            UIView *mv = WCGLeaveMsgViewOf(cell, &w);
+            id dg = nil;
+            @try { if ([mv respondsToSelector:@selector(delegate)]) dg = [mv valueForKey:@"delegate"]; } @catch (__unused NSException *e) { dg = nil; }
+            if ([dg isKindOfClass:c]) { target = dg; break; }
+        }
+    }
+    if (!target || ![target respondsToSelector:sel]) return nil;
+    Method m = class_getInstanceMethod([target class], sel);
+    char rt[8] = {0}, at[8] = {0};
+    if (m) { method_getReturnType(m, rt, sizeof(rt)); if (method_getNumberOfArguments(m) == 3) method_getArgumentType(m, 2, at, sizeof(at)); }
+    if (!m || rt[0] != 'v' || at[0] != '@') return nil;
+    id arg = nil;
+    NSString *v2 = nil;
+    if ([kind isEqualToString:@"NSString"]) arg = usr;
+    else if ([kind isEqualToString:@"CContact"]) arg = WCGLeaveContactFor(usr, group, &v2);
+    else if ([kind isEqualToString:@"CMessageWrap"]) {
+        Class wc = NSClassFromString(@"CMessageWrap");
+        SEL initT = NSSelectorFromString(@"initWithMsgType:");
+        if (wc && [wc instancesRespondToSelector:initT]) {
+            id w = ((id (*)(id, SEL, int))objc_msgSend)([wc alloc], initT, 1);
+            @try {
+                [w setValue:group ?: usr forKey:@"m_nsFromUsr"];
+                NSString *me = WCGLeaveSelfName();
+                if (me) [w setValue:me forKey:@"m_nsToUsr"];
+                [w setValue:usr forKey:@"m_nsRealChatUsr"];
+                arg = w;
+            } @catch (__unused NSException *e) { arg = nil; }
+        }
+    }
+    if (!arg) return nil;
+    ((void (*)(id, SEL, id))objc_msgSend)(target, sel, arg);
+    return [NSString stringWithFormat:@"learned:%@.%@(%@)", NSStringFromClass([target class]), p[1], kind];
+}
 static void WCGLeaveOpenProfile(NSString *usr, NSString *group, UIView *from) {
     NSString *via = @"none";
     id contact = WCGLeaveContactFor(usr, group, &via);
@@ -594,7 +1046,8 @@ static void WCGLeaveOpenProfile(NSString *usr, NSString *group, UIView *from) {
     for (UIResponder *r = from; r; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) { chat = (UIViewController *)r; break; }
     UINavigationController *nav = chat.navigationController;
     NSString *how = nil;
-    @try {
+    @try { how = WCGLeaveOpenViaLearned(usr, group, chat); } @catch (NSException *e) { how = nil; WCGDiagLog([NSString stringWithFormat:@"leave profile learned EXC %@", e.reason]); }   // 0.1-1：先走学到的微信自己的路
+    if (!how) @try {
         Class vcCls = NSClassFromString(@"ContactInfoViewController");   // 猜的
         if (contact && vcCls && nav) {
             UIViewController *vc = nil;
@@ -616,7 +1069,8 @@ static void WCGLeaveOpenProfile(NSString *usr, NSString *group, UIView *from) {
             if ([vc isKindOfClass:[UIViewController class]]) [nav pushViewController:vc animated:YES]; else how = nil;
         }
     } @catch (NSException *e) { how = nil; WCGDiagLog([NSString stringWithFormat:@"leave profile EXC %@", e.reason]); }
-    WCGDiagLog([NSString stringWithFormat:@"leave profile usr=%@ contact=%@ via=%@ open=%@ nav=%d", usr, contact ? NSStringFromClass([contact class]) : @"nil", via, how ?: @"failed", nav != nil]);
+    WCGDiagLog([NSString stringWithFormat:@"leave profile usr=%@ contact=%@ via=%@ open=%@ nav=%d learned=%@", usr, contact ? NSStringFromClass([contact class]) : @"nil", via, how ?: @"failed", nav != nil,
+        [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveProfileLearn] ?: @"-"]);
     if (!how) WCGShowToast(@"打不开资料页，回传「功能诊断」给我");
 }
 @implementation WCGLeaveTipTapTarget

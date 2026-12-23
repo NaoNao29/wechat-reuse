@@ -12,6 +12,8 @@
 // 开关关着：钩子不装（运行时 MSHookMessageEx：BaseMsgContentViewController viewDidLayoutSubviews / viewWillAppear: / viewDidDisappear:，先核对签名）；
 // 装过之后关掉：每个钩子 / 布局点把改过的全部换回，表格 frame / inset 退回微信设的值。
 // 表格 / 导航栏里的视图类名都是运行时按几何 / 类型认的，没有调用猜的微信方法。
+// 0.1-1：顶部改成藏掉微信的 WCCustomNavigationBar + 聊天页上我们自己的浮层（见下面「顶部（0.1-1 重做）」）；底部门槛给出原因、
+//        聊天页布局时自己找输入栏装玻璃（0.1-0 设备上 glassOn=0）。
 
 #import "WCG.h"
 #import <substrate.h>
@@ -37,11 +39,39 @@ static UIViewController *WCGCGChatOfTool(UIView *tool) {
     return nil;
 }
 // 输入栏在普通聊天页里（不在查找面板的卡片里）
-BOOL WCGChatGlassWantsTool(UIView *tool) {
-    if (!WCGChatGlassEnabled() || !tool.window || tool.hidden) return NO;
-    if (WCGSearchEmbedChatHostFor(tool) || WCGChatInputLiveEmbed(tool)) return NO;
+// 0.1-1：0.1-0 设备上底部玻璃一次都没装上（input audit glassOn=0），这里不说原因。改成按条件逐个给出「为什么不」（诊断里每种原因记一次），
+// 聊天页还可以用 0.1-1 聊天页布局时记在输入栏上的那个（kWCGCGToolChatKey，不只靠输入栏的 baseMsgContentViewController / 响应链）。
+static char kWCGCGToolChatKey;   // 输入栏上：0.1-1 聊天页布局时找到它的那个聊天页视图（弱引用盒子）
+static NSString *WCGChatGlassToolWhyNot(UIView *tool) {
+    if (!WCGChatGlassEnabled()) return @"off";
+    if (!tool.window) return @"noWindow";
+    if (tool.hidden) return @"hidden";
+    if (WCGSearchEmbedChatHostFor(tool)) return @"embedHost";
+    if (WCGChatInputLiveEmbed(tool)) return @"liveEmbed";
+    WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGCGToolChatKey);
+    UIView *mv = box.view;
+    if (mv.window && [tool isDescendantOfView:mv]) {
+        UIViewController *mvc = nil;
+        for (UIResponder *r = mv; r && !mvc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) mvc = (UIViewController *)r;
+        if ([mvc.parentViewController isKindOfClass:[WCGSearchCardHost class]]) return @"cardHost";
+        return nil;
+    }
     UIViewController *vc = WCGCGChatOfTool(tool);
-    return vc && vc.isViewLoaded && [tool isDescendantOfView:vc.view];
+    if (!vc) return @"noChatVC";
+    if (!vc.isViewLoaded) return @"notLoaded";
+    if (![tool isDescendantOfView:vc.view]) return [NSString stringWithFormat:@"notInVC(%@)", NSStringFromClass([vc class])];
+    if ([vc.parentViewController isKindOfClass:[WCGSearchCardHost class]]) return @"cardHost";
+    return nil;
+}
+BOOL WCGChatGlassWantsTool(UIView *tool) {
+    NSString *why = WCGChatGlassToolWhyNot(tool);
+    if (why && ![why isEqualToString:@"off"]) {
+        static NSMutableSet *logged = nil;
+        if (!logged) logged = [NSMutableSet set];
+        NSString *k = [why hasPrefix:@"notInVC"] ? @"notInVC" : why;
+        if (![logged containsObject:k] && logged.count < 10) { [logged addObject:k]; WCGDiagLog([NSString stringWithFormat:@"chat glass gate no why=%@ tool=%@", why, NSStringFromClass([tool class])]); }
+    }
+    return why == nil;
 }
 
 // ================= 底部：输入栏灰底 =================
@@ -82,8 +112,8 @@ void WCGChatGlassBarHook(UIView *tool) {
         return;
     }
     if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(tool, &kWCGCGBarSavedKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); gWCGChatGlassTouchedN++; }
-    UIViewController *vc = WCGCGChatOfTool(tool);
-    UIView *iv = vc.view;
+    WCGWeakBox *cbox = objc_getAssociatedObject(tool, &kWCGCGToolChatKey);   // 0.1-1：聊天页布局时记的优先
+    UIView *iv = (cbox.view && [tool isDescendantOfView:cbox.view]) ? cbox.view : WCGCGChatOfTool(tool).view;
     CGFloat TW = tool.bounds.size.width;
     NSUInteger n = 0;
     if (WCGColorVisible(tool.backgroundColor)) { WCGCGSave(m, tool); tool.backgroundColor = [UIColor clearColor]; n++; }
@@ -205,6 +235,14 @@ static void WCGCGTableApply(UITableView *tv, UIViewController *vc) {
     UIEdgeInsets wantIn = baseIn;
     wantIn.top = baseIn.top + sys0.top + et - sysNow.top;
     wantIn.bottom = baseIn.bottom + sys0.bottom + eb - sysNow.bottom;
+    // 0.1-1：我们的浮层在的时候，可见区从浮层底边开始（消息滚上去从玻璃后面透出来）
+    NSDictionary *vsv = objc_getAssociatedObject(vc, &kWCGCGVCSavedKey);
+    NSNumber *ovB = vsv[@"ovB"];
+    if (ovB && et > 0) {
+        CGFloat ovBSup = [sup convertPoint:CGPointMake(0, ovB.doubleValue) fromView:nil].y;
+        CGFloat adjTop = ovBSup - want.origin.y;
+        if (adjTop > 0 && adjTop < 200) wantIn.top = adjTop - sysNow.top;
+    }
     st[@"base"] = [NSValue valueWithCGRect:base];
     st[@"baseInset"] = [NSValue valueWithUIEdgeInsets:baseIn];
     BOOL changed = NO;
@@ -235,112 +273,441 @@ void WCGChatGlassTableTick(UITableView *tv) {
     @try { WCGCGTableApply(tv, vc); } @catch (__unused NSException *e) {}
 }
 
-// ================= 顶部：透明导航栏 + 按钮后面的玻璃 + 顶部灰条 =================
-static UINavigationBarAppearance *WCGCGClearAppearance(void) {
-    UINavigationBarAppearance *a = [UINavigationBarAppearance new];
-    [a configureWithTransparentBackground];
-    a.shadowColor = [UIColor clearColor];
-    return a;
-}
 static NSMutableDictionary *WCGCGVCSaved(UIViewController *vc, BOOL create) {
     NSMutableDictionary *d = objc_getAssociatedObject(vc, &kWCGCGVCSavedKey);
     if (!d && create) { d = [NSMutableDictionary dictionary]; objc_setAssociatedObject(vc, &kWCGCGVCSavedKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC); gWCGChatGlassTouchedN++; }
     return d;
 }
-static UIVisualEffectView *WCGCGGlassIn(UIView *host, CGRect fr, CGFloat r) {
-    UIVisualEffectView *g = nil;
-    for (UIView *s in host.subviews) if (s.tag == kWCGTagNavGlass && [s isKindOfClass:[UIVisualEffectView class]]) { g = (UIVisualEffectView *)s; break; }
-    if (!g) {
-        g = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
-        g.tag = kWCGTagNavGlass; g.userInteractionEnabled = NO; g.clipsToBounds = YES;
-        g.layer.cornerCurve = kCACornerCurveContinuous;
-        g.layer.borderWidth = 0.5;
-        [host insertSubview:g atIndex:0];
-    } else if (host.subviews.firstObject != g) [host sendSubviewToBack:g];
-    g.layer.borderColor = [WCGSearchTileBorder() resolvedColorWithTraitCollection:host.traitCollection].CGColor;
-    WCGSetFrameIfNeeded(g, fr);
-    if (fabs(g.layer.cornerRadius - r) > 0.1) g.layer.cornerRadius = r;
-    return g;
-}
-static NSUInteger WCGCGStripNavGlass(UIView *root) {
-    NSUInteger n = 0;
-    NSMutableArray *q = [NSMutableArray arrayWithObject:root];
-    NSUInteger i = 0;
-    while (i < q.count && i < 600) {
-        UIView *x = q[i++];
-        for (UIView *s in [x.subviews copy]) { if (s.tag == kWCGTagNavGlass) { [s removeFromSuperview]; n++; } else [q addObject:s]; }
+// ================= 顶部（0.1-1 重做）：藏掉微信自己的导航栏，聊天页上盖我们的浮层 =================
+// 0.1-0 设备诊断：微信用的是自己的 WCCustomNavigationBar（nav.navigationBar 的类），透明外观不起作用，栏里也找不到 UIControl（ctrls=-），
+// 按钮后面垫玻璃全落空；表格又伸到了栏下面，消息在原来的标题 / 返回 / 搜索 / … 后面透出来，看着像坏了。
+// 0.1-1：开关开着、聊天页是导航栈顶时：
+//   1) 导航栏（nav.navigationBar，和聊天页视图 3 层内顶边 ≤ 4、类名含 NavigationBar 的整宽视图）alpha 设 0（原值记着；alpha 0 不接触摸），
+//      viewWillDisappear: 时跟着转场换回原值（取消的右滑返回在 completion 里再藏），关掉开关 / 进查找面板卡片也换回。
+//   2) 聊天页视图最上面加我们的浮层（tag kWCGTagChatOverlay，点空白处穿透到下面的表格）：顶部安全区下面一排
+//      左 ‹ 玻璃圆 → 原来的返回（leftBarButtonItems 里第一个有动作的 → 栏里最左的有 target 的控件 → popViewControllerAnimated:）；
+//      中间玻璃胶囊：MMTitleView 里看得见的标签（大字一行 = 群名 + 「(22)」人数，名字过长截掉保留人数；小字一行 = 副标题），
+//      点 → 原 titleView 是控件就 sendActions，有点按手势就调它的 target/action，都没有就不动；
+//      右边 🔍 玻璃圆（聊天页搜索按钮开关开着才有）→ 我们的聊天页搜索（WCGFeatureHelper onChatSearchTap:，和装的搜索按钮同一个动作）；
+//      … 玻璃圆 → rightBarButtonItems 里不是我们搜索按钮的第一个（WCGSearchItemFire）→ 栏里最右的 UIButton sendActions。
+//      标题每秒看一次（「对方正在输入」之类会变）。右滑返回是导航控制器自己的手势，不受影响。
+//   3) 消息表格照 0.1-0 伸到窗口顶，但 contentInset.top 改成让可见区从浮层底边开始（消息滚上去从玻璃后面透出来）。
+//   诊断：每次启动第一次进聊天页记一次导航栏子树（类、frame、按钮的 target/action、手势数）+ 左右 item（`chat glass bar tree`），
+//   `chat glass overlay on bar= ovB= back= more= search=`、`chat glass tap back/title/search/more via=`。
+// 没有调用猜的微信方法：返回 / … 走的是导航项里微信自己的 target/action 或控件的 sendActions。
+static BOOL gWCGCGBarTreeLogged = NO;
+static NSString *WCGCGActionsOf(UIView *x) {
+    NSMutableString *s = [NSMutableString string];
+    if ([x isKindOfClass:[UIControl class]]) {
+        UIControl *c = (UIControl *)x;
+        for (id t in c.allTargets) {
+            NSArray *acts = [c actionsForTarget:t forControlEvent:UIControlEventTouchUpInside];
+            [s appendFormat:@" tgt=%@:%@", NSStringFromClass([t class]), acts.count ? [acts componentsJoinedByString:@","] : @"-"];
+        }
     }
-    return n;
+    if (x.gestureRecognizers.count) [s appendFormat:@" gr=%lu", (unsigned long)x.gestureRecognizers.count];
+    return s;
 }
-// 一个按钮 / 标题后面的玻璃：窄的圆（≥36），宽的胶囊；按钮自己剪裁时放到它父视图里、它的下面
-static BOOL WCGCGGlassBehind(UIView *v, CGRect content) {
-    if (!v.window || v.hidden || v.alpha < 0.01 || content.size.width < 4) return NO;
-    CGFloat h = MAX(36, MIN(content.size.height + 8, 40));
-    CGFloat w = content.size.width <= 40 ? h : content.size.width + 20;
-    CGRect fr = CGRectMake(CGRectGetMidX(content) - w / 2.0, CGRectGetMidY(content) - h / 2.0, w, h);
-    if (!v.clipsToBounds) { WCGCGGlassIn(v, fr, h / 2.0); return YES; }
-    UIView *sup = v.superview;
-    if (!sup) return NO;
-    WCGCGGlassIn(sup, [v convertRect:fr toView:sup], h / 2.0);
-    UIView *g = nil;
-    for (UIView *s in sup.subviews) if (s.tag == kWCGTagNavGlass) g = s;
-    if (g && [sup.subviews indexOfObject:g] > [sup.subviews indexOfObject:v]) [sup insertSubview:g belowSubview:v];
-    return YES;
+static NSString *WCGCGItemDesc(UIBarButtonItem *it) {
+    return [NSString stringWithFormat:@"{tag=%ld title=%@ tgt=%@ act=%@ cv=%@}", (long)it.tag, it.title ?: @"-", it.target ? NSStringFromClass([it.target class]) : @"-",
+        it.action ? NSStringFromSelector(it.action) : @"-", it.customView ? NSStringFromClass([it.customView class]) : @"-"];
 }
-// 标题：titleView 里看得见的标签的并集
-static CGRect WCGCGTitleContent(UIView *tv) {
-    CGRect u = CGRectNull;
-    NSMutableArray *q = [NSMutableArray arrayWithObject:tv];
+// 一次性诊断：导航栏子树（成功也记，每次启动一次）
+static void WCGCGBarTreeDump(UIView *bar, UIViewController *vc) {
+    if (gWCGCGBarTreeLogged || !bar) return;
+    gWCGCGBarTreeLogged = YES;
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"chat glass bar tree %@%@:", NSStringFromClass([bar class]), NSStringFromCGRect(bar.frame)];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[bar, @0]];
+    int n = 0, gd = 0;
+    while (st.count && n < 70 && gd++ < 1500 && ms.length < 5000) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != bar) {
+            n++;
+            NSString *txt = [x isKindOfClass:[UILabel class]] ? ((UILabel *)x).text : ([x isKindOfClass:[UIButton class]] ? [(UIButton *)x currentTitle] : nil);
+            [ms appendFormat:@"\n  %*s%@%@%@%@%@%@", d * 2, "", NSStringFromClass([x class]), NSStringFromCGRect([x convertRect:x.bounds toView:bar]),
+                x.hidden ? @" H" : @"", x.alpha < 0.01 ? @" A0" : @"", txt.length ? [NSString stringWithFormat:@" \"%@\"", txt] : @"", WCGCGActionsOf(x)];
+        }
+        if (d < 8) for (UIView *c in [x.subviews reverseObjectEnumerator]) [st addObject:@[c, @(d + 1)]];
+    }
+    UINavigationItem *it = vc.navigationItem;
+    [ms appendString:@"\n  left:"];
+    for (UIBarButtonItem *b in it.leftBarButtonItems) [ms appendFormat:@" %@", WCGCGItemDesc(b)];
+    [ms appendString:@"\n  right:"];
+    for (UIBarButtonItem *b in it.rightBarButtonItems) [ms appendFormat:@" %@", WCGCGItemDesc(b)];
+    [ms appendFormat:@"\n  titleView=%@ hidesBack=%d", it.titleView ? NSStringFromClass([it.titleView class]) : @"nil", it.hidesBackButton];
+    WCGDiagLog(ms);
+}
+// 浮层：点到它自己（按钮之间的空白）就穿透到下面
+@interface WCGCGOverlay : UIView
+@property (nonatomic, weak) UIViewController *chat;
+@property (nonatomic, strong) UIButton *back, *search, *more;
+@property (nonatomic, strong) UIControl *titlePill;
+@property (nonatomic, strong) UIVisualEffectView *titleGlass;
+@property (nonatomic, strong) UILabel *titleLabel, *subLabel;
+@property (nonatomic, strong) NSTimer *titleTimer;
+@property (nonatomic, copy) NSString *titleSig;
+@end
+static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov);
+@implementation WCGCGOverlay
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    UIView *h = [super hitTest:p withEvent:e];
+    return h == self ? nil : h;
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self.titleTimer invalidate];
+    self.titleTimer = nil;
+    if (!self.window) return;
+    __weak WCGCGOverlay *ws = self;
+    self.titleTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+        WCGCGOverlay *s = ws;
+        if (!s || !s.window) { [t invalidate]; return; }
+        @try { WCGCGOverlayRefreshTitle(s); } @catch (__unused NSException *e) {}
+    }];
+}
+@end
+static UIView *WCGCGFindBar(UIViewController *vc) {
+    UINavigationController *nav = vc.navigationController;
+    if (nav && !nav.navigationBarHidden) return nav.navigationBar;
+    return nil;
+}
+// 点按手势的 target/action（私有 _targets，@try）
+static BOOL WCGCGFireTapGR(UIView *v) {
+    for (UIGestureRecognizer *g in v.gestureRecognizers) {
+        if (![g isKindOfClass:[UITapGestureRecognizer class]] || !g.enabled) continue;
+        @try {
+            NSArray *ts = [g valueForKey:@"_targets"];
+            for (id t in ts) {
+                Ivar it = class_getInstanceVariable([t class], "_target"), ia = class_getInstanceVariable([t class], "_action");
+                if (!it || !ia) continue;
+                id target = object_getIvar(t, it);
+                SEL action = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(ia));
+                if (target && action && [target respondsToSelector:action]) { ((void (*)(id, SEL, id))objc_msgSend)(target, action, g); return YES; }
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    return NO;
+}
+// 栏里按水平位置找控件：left = 最左 / 否则最右；只要有 target 或手势的
+static UIControl *WCGCGBarControl(UIView *bar, BOOL left) {
+    if (!bar) return nil;
+    UIControl *best = nil; CGFloat bx = left ? CGFLOAT_MAX : -CGFLOAT_MAX;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:bar];
     NSUInteger i = 0;
-    while (i < q.count && i < 80) {
+    CGFloat W = bar.bounds.size.width;
+    while (i < q.count && i < 800) {
         UIView *x = q[i++];
-        if (x.hidden || x.alpha < 0.01 || x.tag == kWCGTagNavGlass) continue;
-        if ([x isKindOfClass:[UILabel class]] && ((UILabel *)x).text.length) { u = CGRectUnion(u, [x convertRect:x.bounds toView:tv]); continue; }
-        if ([x isKindOfClass:[UIImageView class]] && x != tv && x.bounds.size.width <= 24) { u = CGRectUnion(u, [x convertRect:x.bounds toView:tv]); continue; }   // 免打扰等小图标
+        if (x != bar && x.hidden) continue;
+        if ([x isKindOfClass:[UIControl class]] && x != bar && (((UIControl *)x).allTargets.count || x.gestureRecognizers.count)) {
+            CGRect r = [x convertRect:x.bounds toView:bar];
+            CGFloat mx = CGRectGetMidX(r);
+            if (r.size.width <= W * 0.45 && ((left && mx < W * 0.4 && mx < bx) || (!left && mx > W * 0.6 && mx > bx))) { bx = mx; best = (UIControl *)x; }
+        }
         [q addObjectsFromArray:x.subviews];
     }
-    return CGRectIsNull(u) ? CGRectZero : CGRectIntersection(u, CGRectInset(tv.bounds, -8, -8));
+    return best;
+}
+@interface WCGCGActions : NSObject
++ (instancetype)shared;
+- (void)back:(UIButton *)b;
+- (void)title:(UIControl *)b;
+- (void)search:(UIButton *)b;
+- (void)more:(UIButton *)b;
+@end
+static UIViewController *WCGCGChatOfOverlayCtl(UIView *b) {
+    for (UIView *x = b; x; x = x.superview) if ([x isKindOfClass:[WCGCGOverlay class]]) return ((WCGCGOverlay *)x).chat;
+    return nil;
+}
+@implementation WCGCGActions
++ (instancetype)shared { static WCGCGActions *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGCGActions new]; }); return s; }
+- (void)back:(UIButton *)b {
+    UIViewController *vc = WCGCGChatOfOverlayCtl(b);
+    if (!vc) return;
+    NSString *via = nil;
+    @try {
+        for (UIBarButtonItem *it in vc.navigationItem.leftBarButtonItems) if (WCGSearchItemHasAction(it, nil)) { WCGSearchItemFire(it); via = @"leftItem"; break; }
+        if (!via) {
+            UIControl *c = WCGCGBarControl(WCGCGFindBar(vc), YES);
+            if (c.allTargets.count) { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; via = [NSString stringWithFormat:@"barCtl:%@", NSStringFromClass([c class])]; }
+            else if (c && WCGCGFireTapGR(c)) via = [NSString stringWithFormat:@"barGR:%@", NSStringFromClass([c class])];
+        }
+        if (!via && vc.navigationController.viewControllers.count > 1) { [vc.navigationController popViewControllerAnimated:YES]; via = @"pop"; }
+    } @catch (NSException *e) { via = [NSString stringWithFormat:@"EXC %@", e.reason]; }
+    WCGDiagLog([NSString stringWithFormat:@"chat glass tap back via=%@", via ?: @"none"]);
+}
+- (void)title:(UIControl *)b {
+    UIViewController *vc = WCGCGChatOfOverlayCtl(b);
+    UIView *tv = vc.navigationItem.titleView;
+    NSString *via = nil;
+    @try {
+        if ([tv isKindOfClass:[UIControl class]] && ((UIControl *)tv).allTargets.count) { [(UIControl *)tv sendActionsForControlEvents:UIControlEventTouchUpInside]; via = @"control"; }
+        if (!via && tv) {
+            NSMutableArray *q = [NSMutableArray arrayWithObject:@[tv, @0]];
+            NSUInteger i = 0;
+            while (i < q.count && i < 60 && !via) {
+                NSArray *e = q[i++];
+                UIView *x = e[0]; int d = [e[1] intValue];
+                if (x != tv && [x isKindOfClass:[UIControl class]] && ((UIControl *)x).allTargets.count) { [(UIControl *)x sendActionsForControlEvents:UIControlEventTouchUpInside]; via = [NSString stringWithFormat:@"subctl:%@", NSStringFromClass([x class])]; break; }
+                if (WCGCGFireTapGR(x)) { via = [NSString stringWithFormat:@"gr:%@", NSStringFromClass([x class])]; break; }
+                if (d < 2) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+            }
+        }
+    } @catch (NSException *e) { via = [NSString stringWithFormat:@"EXC %@", e.reason]; }
+    WCGDiagLog([NSString stringWithFormat:@"chat glass tap title via=%@ tv=%@", via ?: @"none(no action)", tv ? NSStringFromClass([tv class]) : @"nil"]);
+}
+- (void)search:(UIButton *)b {
+    UIViewController *vc = WCGCGChatOfOverlayCtl(b);
+    if (!vc) return;
+    gWCGSearchVC = vc;
+    WCGDiagLog(@"chat glass tap search via=onChatSearchTap");
+    [[WCGFeatureHelper shared] onChatSearchTap:nil];
+}
+- (void)more:(UIButton *)b {
+    UIViewController *vc = WCGCGChatOfOverlayCtl(b);
+    if (!vc) return;
+    NSString *via = nil;
+    @try {
+        for (UIBarButtonItem *it in vc.navigationItem.rightBarButtonItems) {
+            if (it.tag == kWCGTagChatSearchBtn || !WCGSearchItemHasAction(it, nil)) continue;
+            WCGSearchItemFire(it); via = [NSString stringWithFormat:@"rightItem:%@", it.action ? NSStringFromSelector(it.action) : @"cv"]; break;
+        }
+        if (!via) {
+            UIControl *c = WCGCGBarControl(WCGCGFindBar(vc), NO);
+            if ([c isKindOfClass:[UIButton class]] && c.allTargets.count) { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; via = [NSString stringWithFormat:@"barBtn:%@", NSStringFromClass([c class])]; }
+            else if (c && WCGCGFireTapGR(c)) via = [NSString stringWithFormat:@"barGR:%@", NSStringFromClass([c class])];
+        }
+    } @catch (NSException *e) { via = [NSString stringWithFormat:@"EXC %@", e.reason]; }
+    WCGDiagLog([NSString stringWithFormat:@"chat glass tap more via=%@", via ?: @"none"]);
+    if (!via) WCGShowToast(@"没找到原来的「…」，回传「功能诊断」给我");
+}
+@end
+// 标题：titleView 里看得见的标签：大字（≥ 最大字号 − 1）按 x 连成一行，其余（小字）一行
+static void WCGCGTitleTexts(UIViewController *vc, NSString **line1, NSString **line2, NSString **head, NSString **tail) {
+    UIView *tv = vc.navigationItem.titleView;
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    if (tv) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:tv];
+        NSUInteger i = 0;
+        while (i < q.count && i < 80) {
+            UIView *x = q[i++];
+            if (x.hidden || x.alpha < 0.01) continue;
+            if ([x isKindOfClass:[UILabel class]]) { if (((UILabel *)x).text.length) [labels addObject:(UILabel *)x]; continue; }
+            [q addObjectsFromArray:x.subviews];
+        }
+    }
+    CGFloat maxF = 0;
+    for (UILabel *l in labels) maxF = MAX(maxF, l.font.pointSize);
+    NSMutableArray *big = [NSMutableArray array], *small = [NSMutableArray array];
+    for (UILabel *l in labels) [(l.font.pointSize >= maxF - 1 ? big : small) addObject:l];
+    NSComparator byX = ^NSComparisonResult(UILabel *a, UILabel *b) {
+        CGFloat ax = [a convertRect:a.bounds toView:tv].origin.x, bx = [b convertRect:b.bounds toView:tv].origin.x;
+        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+    };
+    [big sortUsingComparator:byX];
+    [small sortUsingComparator:byX];
+    NSMutableString *t1 = [NSMutableString string], *t2 = [NSMutableString string];
+    for (UILabel *l in big) [t1 appendString:l.text];
+    for (UILabel *l in small) [t2 appendFormat:@"%@%@", t2.length ? @" " : @"", l.text];
+    if (!t1.length) [t1 appendString:vc.navigationItem.title ?: (vc.title ?: @"")];
+    *line1 = t1; *line2 = t2;
+    // 名字 + 后缀（人数）：最后一个大字标签像「(22)」就当后缀，截断时保留
+    UILabel *last = big.lastObject;
+    if (big.count >= 2 && ([last.text hasPrefix:@"("] || [last.text hasPrefix:@"（"])) {
+        *tail = last.text;
+        *head = [t1 substringToIndex:t1.length - last.text.length];
+    } else { *head = t1; *tail = @""; }
+}
+// 名字太长：截名字、保留人数
+static NSString *WCGCGFitTitle(NSString *head, NSString *tail, UIFont *f, CGFloat maxW) {
+    NSString *s = [head stringByAppendingString:tail];
+    if ([s sizeWithAttributes:@{NSFontAttributeName: f}].width <= maxW || head.length < 2) return s;
+    NSString *h = head;
+    while (h.length > 1) {
+        NSRange r = [h rangeOfComposedCharacterSequenceAtIndex:h.length - 1];
+        h = [h substringToIndex:r.location];
+        NSString *c = [NSString stringWithFormat:@"%@…%@", h, tail];
+        if ([c sizeWithAttributes:@{NSFontAttributeName: f}].width <= maxW) return c;
+    }
+    return [NSString stringWithFormat:@"%@…%@", h, tail];
+}
+static UIButton *WCGCGCircle(NSString *sym, SEL act) {
+    UIButton *b = WCGSearchGlassButton(sym, kWCGTagChatOverlay);
+    b.frame = CGRectMake(0, 0, 44, 44);
+    for (UIView *s in b.subviews) if ([s isKindOfClass:[UIVisualEffectView class]]) s.layer.cornerRadius = 22;
+    [b addTarget:[WCGCGActions shared] action:act forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+static void WCGCGOverlayLayout(WCGCGOverlay *ov) {
+    UIViewController *vc = ov.chat;
+    UIView *iv = vc.view;
+    UIWindow *win = iv.window;
+    if (!win) return;
+    CGFloat W = iv.bounds.size.width;
+    CGFloat topY = MAX(0, [iv convertPoint:CGPointMake(0, win.safeAreaInsets.top) fromView:nil].y);
+    CGFloat rowY = topY + 2, side = 44;
+    WCGSetFrameIfNeeded(ov, CGRectMake(0, 0, W, rowY + side + 6));
+    WCGSetFrameIfNeeded(ov.back, CGRectMake(12, rowY, side, side));
+    WCGSetFrameIfNeeded(ov.more, CGRectMake(W - 12 - side, rowY, side, side));
+    BOOL showSearch = WCGChatSearchButtonEnabled() && [vc respondsToSelector:@selector(onSearchButton:)];
+    ov.search.hidden = !showSearch;
+    WCGSetFrameIfNeeded(ov.search, CGRectMake(W - 12 - side - 8 - side, rowY, side, side));
+    WCGCGOverlayRefreshTitle(ov);
+}
+static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov) {
+    UIViewController *vc = ov.chat;
+    if (!vc) return;
+    NSString *l1 = nil, *l2 = nil, *head = nil, *tail = nil;
+    WCGCGTitleTexts(vc, &l1, &l2, &head, &tail);
+    CGFloat W = ov.bounds.size.width;
+    CGFloat leftEdge = CGRectGetMaxX(ov.back.frame) + 8;
+    CGFloat rightEdge = (ov.search.hidden ? ov.more.frame.origin.x : ov.search.frame.origin.x) - 8;
+    CGFloat half = MIN(W / 2.0 - leftEdge, rightEdge - W / 2.0);   // 尽量居中：两边留同样的空
+    CGFloat maxW = MAX(60, half * 2);
+    NSString *sig = [NSString stringWithFormat:@"%@\x1f%@\x1f%.0f", l1, l2, maxW];
+    if ([sig isEqualToString:ov.titleSig ?: @""]) return;
+    ov.titleSig = sig;
+    UIFont *f1 = ov.titleLabel.font;
+    CGFloat pad = 16;
+    NSString *t1 = WCGCGFitTitle(head ?: l1, tail ?: @"", f1, maxW - pad * 2);
+    ov.titleLabel.text = t1;
+    ov.subLabel.text = l2;
+    ov.subLabel.hidden = !l2.length;
+    CGFloat w1 = ceil([t1 sizeWithAttributes:@{NSFontAttributeName: f1}].width);
+    CGFloat w2 = l2.length ? ceil([l2 sizeWithAttributes:@{NSFontAttributeName: ov.subLabel.font}].width) : 0;
+    CGFloat pw = MIN(maxW, MAX(w1, w2) + pad * 2);
+    pw = MAX(pw, 88);
+    CGFloat h = 44;
+    CGRect pr = CGRectMake(round(W / 2.0 - pw / 2.0), ov.back.frame.origin.y, pw, h);
+    WCGSetFrameIfNeeded(ov.titlePill, pr);
+    ov.titleGlass.frame = ov.titlePill.bounds;
+    ov.titleGlass.layer.cornerRadius = h / 2.0;
+    if (l2.length) {
+        ov.titleLabel.frame = CGRectMake(pad, 4, pw - pad * 2, 21);
+        ov.subLabel.frame = CGRectMake(pad, 24, pw - pad * 2, 15);
+    } else ov.titleLabel.frame = CGRectMake(pad, 0, pw - pad * 2, h);
+}
+static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
+    for (UIView *s in vc.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) return (WCGCGOverlay *)s;
+    if (!create) return nil;
+    WCGCGOverlay *ov = [[WCGCGOverlay alloc] initWithFrame:CGRectZero];
+    ov.tag = kWCGTagChatOverlay;
+    ov.chat = vc;
+    ov.backgroundColor = [UIColor clearColor];
+    ov.back = WCGCGCircle(@"chevron.left", @selector(back:));
+    ov.back.accessibilityLabel = @"返回";
+    ov.search = WCGCGCircle(@"magnifyingglass", @selector(search:));
+    ov.search.accessibilityLabel = @"搜索";
+    ov.more = WCGCGCircle(@"ellipsis", @selector(more:));
+    ov.more.accessibilityLabel = @"更多";
+    UIControl *pill = [[UIControl alloc] initWithFrame:CGRectZero];
+    pill.tag = kWCGTagChatOverlay;
+    [pill addTarget:[WCGCGActions shared] action:@selector(title:) forControlEvents:UIControlEventTouchUpInside];
+    UIVisualEffectView *g = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
+    g.userInteractionEnabled = NO; g.clipsToBounds = YES;
+    g.layer.cornerCurve = kCACornerCurveContinuous;
+    g.layer.borderWidth = 0.5;
+    g.layer.borderColor = WCGSearchTileBorder().CGColor;
+    [pill addSubview:g];
+    UILabel *t = [UILabel new];
+    t.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    t.textColor = [UIColor labelColor];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.lineBreakMode = NSLineBreakByTruncatingTail;
+    t.userInteractionEnabled = NO;
+    [pill addSubview:t];
+    UILabel *s2 = [UILabel new];
+    s2.font = [UIFont systemFontOfSize:11];
+    s2.textColor = [UIColor secondaryLabelColor];
+    s2.textAlignment = NSTextAlignmentCenter;
+    s2.lineBreakMode = NSLineBreakByTruncatingTail;
+    s2.userInteractionEnabled = NO;
+    [pill addSubview:s2];
+    ov.titlePill = pill; ov.titleGlass = g; ov.titleLabel = t; ov.subLabel = s2;
+    for (UIView *x in @[ov.back, pill, ov.search, ov.more]) [ov addSubview:x];
+    [vc.view addSubview:ov];
+    return ov;
+}
+// 导航栏藏 / 放回（原 alpha 记在聊天页上）
+static NSHashTable *WCGCGBarsOf(UIViewController *vc) {
+    NSHashTable *bars = [NSHashTable weakObjectsHashTable];
+    UIView *nb = WCGCGFindBar(vc);
+    if (nb) [bars addObject:nb];
+    UIView *iv = vc.view;
+    CGFloat W = iv.bounds.size.width;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[iv, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 300) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]]) continue;
+        if (x != iv && [NSStringFromClass([x class]) containsString:@"NavigationBar"]) {
+            CGRect r = [x convertRect:x.bounds toView:iv];
+            if (r.origin.y <= 4 && r.size.width >= W * 0.9) [bars addObject:x];
+            continue;
+        }
+        if (d < 3) for (UIView *s in x.subviews) [q addObject:@[s, @(d + 1)]];
+    }
+    return bars;
+}
+static void WCGCGBarsHide(UIViewController *vc, NSMutableDictionary *sv) {
+    NSMapTable *saved = sv[@"bars"];
+    if (!saved) { saved = [NSMapTable weakToStrongObjectsMapTable]; sv[@"bars"] = saved; }
+    for (UIView *b in WCGCGBarsOf(vc)) {
+        if (![saved objectForKey:b]) [saved setObject:@(b.alpha) forKey:b];
+        if (b.alpha > 0.001) b.alpha = 0;
+    }
+}
+static void WCGCGBarsRestore(NSMutableDictionary *sv, id<UIViewControllerTransitionCoordinator> tc, UIViewController *vcForCancel) {
+    NSMapTable *saved = sv[@"bars"];
+    if (!saved.count) return;
+    NSArray *keys = [[saved keyEnumerator] allObjects];
+    NSMutableDictionary *vals = [NSMutableDictionary dictionary];
+    for (UIView *b in keys) vals[[NSValue valueWithNonretainedObject:b]] = [saved objectForKey:b];
+    void (^put)(void) = ^{ for (UIView *b in keys) b.alpha = [vals[[NSValue valueWithNonretainedObject:b]] doubleValue]; };
+    if (tc && [tc isAnimated]) {
+        __weak UIViewController *wv = vcForCancel;
+        [tc animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> c) { put(); } completion:^(id<UIViewControllerTransitionCoordinatorContext> c) {
+            UIViewController *v = wv;
+            if ([c isCancelled] && v && WCGChatGlassEnabled() && v.navigationController.topViewController == v) {   // 右滑返回取消了：还在聊天页，再藏
+                NSMutableDictionary *sv2 = objc_getAssociatedObject(v, &kWCGCGVCSavedKey);
+                if (sv2) WCGCGBarsHide(v, sv2);
+            }
+        }];
+    } else put();
+    [saved removeAllObjects];
 }
 static void WCGCGNavApply(UIViewController *vc) {
     UINavigationController *nav = vc.navigationController;
-    if (!nav || nav.topViewController != vc || nav.navigationBarHidden) return;
+    if (!nav || nav.topViewController != vc) return;
     NSMutableDictionary *sv = WCGCGVCSaved(vc, YES);
-    UINavigationItem *it = vc.navigationItem;
-    if (!sv[@"app"]) {
-        sv[@"app"] = @[it.standardAppearance ?: [NSNull null], it.scrollEdgeAppearance ?: [NSNull null], it.compactAppearance ?: [NSNull null]];
-        UINavigationBarAppearance *a = WCGCGClearAppearance();
-        it.standardAppearance = a; it.scrollEdgeAppearance = a; it.compactAppearance = a;
+    UIView *bar = WCGCGFindBar(vc);
+    @try { WCGCGBarTreeDump(bar, vc); } @catch (__unused NSException *e) {}
+    WCGCGBarsHide(vc, sv);
+    WCGCGOverlay *ov = WCGCGOverlayOf(vc, YES);
+    UIView *lastV = vc.view.subviews.lastObject;
+    if (lastV != ov) {
+        // 长按表情的静态截图（挡触摸的 UIImageView）盖在最上面时，浮层放到它下面
+        if ([lastV isKindOfClass:[UIImageView class]] && lastV.userInteractionEnabled) { if ([vc.view.subviews indexOfObject:ov] + 2 != vc.view.subviews.count) [vc.view insertSubview:ov belowSubview:lastV]; }
+        else [vc.view bringSubviewToFront:ov];
     }
-    UINavigationBar *bar = nav.navigationBar;
-    CGFloat W = bar.bounds.size.width;
-    NSUInteger left = 0, right = 0;
-    NSMutableString *dump = gWCGCGLogN < 12 && !sv[@"logged"] ? [NSMutableString string] : nil;
-    NSMutableArray *q = [NSMutableArray arrayWithObject:@[bar, @0]];
-    NSUInteger i = 0;
-    UIView *titleV = it.titleView.window ? it.titleView : nil;
-    while (i < q.count && i < 600) {
-        NSArray *e = q[i++];
-        UIView *x = e[0]; int d = [e[1] intValue];
-        if (x.tag == kWCGTagNavGlass || x.hidden || x.alpha < 0.01) continue;
-        if (titleV && x == titleV) continue;
-        if ([x isKindOfClass:[UIControl class]] && x.userInteractionEnabled) {
-            CGRect r = [x convertRect:x.bounds toView:bar];
-            if (r.size.height >= 20 && r.size.height <= 54 && r.size.width >= 20 && r.size.width <= W * 0.45) {
-                BOOL l = CGRectGetMidX(r) < W * 0.35, rt = CGRectGetMidX(r) > W * 0.65;
-                if ((l || rt) && WCGCGGlassBehind(x, x.bounds)) { if (l) left++; else right++; }
-                if (dump && dump.length < 600) [dump appendFormat:@" %@%@", NSStringFromClass([x class]), NSStringFromCGRect(r)];
-            }
-            continue;
-        }
-        if (d < 7) for (UIView *s in x.subviews) [q addObject:@[s, @(d + 1)]];
+    WCGCGOverlayLayout(ov);
+    // 浮层底边（窗口坐标）：表格的 contentInset.top 按它算
+    sv[@"ovB"] = @([ov convertPoint:CGPointMake(0, CGRectGetMaxY(ov.bounds)) toView:nil].y);
+    if (!sv[@"ovLogged"]) {
+        sv[@"ovLogged"] = @YES;
+        UIBarButtonItem *more = nil;
+        for (UIBarButtonItem *it in vc.navigationItem.rightBarButtonItems) if (it.tag != kWCGTagChatSearchBtn) { more = it; break; }
+        WCGDiagLog([NSString stringWithFormat:@"chat glass overlay on bar=%@ bars=%lu ovB=%.0f back=%@ more=%@ search=%d title=%@", bar ? NSStringFromClass([bar class]) : @"none",
+            (unsigned long)[(NSMapTable *)sv[@"bars"] count], [sv[@"ovB"] doubleValue],
+            vc.navigationItem.leftBarButtonItems.count ? WCGCGItemDesc(vc.navigationItem.leftBarButtonItems.firstObject) : @"(bar ctl / pop)",
+            more ? WCGCGItemDesc(more) : @"(bar btn)", !ov.search.hidden, ov.titleLabel.text ?: @""]);
     }
-    BOOL title = titleV && WCGCGGlassBehind(titleV, WCGCGTitleContent(titleV));
-    if (!sv[@"nav"]) { NSHashTable *nh = [NSHashTable weakObjectsHashTable]; [nh addObject:nav]; sv[@"nav"] = nh; }   // viewDidDisappear 时 navigationController 可能已经是 nil
-    if (dump) {
-        sv[@"logged"] = @YES;
-        WCGDiagLog([NSString stringWithFormat:@"chat glass nav left=%lu right=%lu title=%@(%d) bar=%@ ctrls=%@", (unsigned long)left, (unsigned long)right,
-            titleV ? NSStringFromClass([titleV class]) : @"none", title, NSStringFromClass([bar class]), dump.length ? dump : @"-"]);
-    }
+}
+static void WCGCGOverlayRemove(UIViewController *vc) {
+    WCGCGOverlay *ov = vc.isViewLoaded ? WCGCGOverlayOf(vc, NO) : nil;
+    [ov.titleTimer invalidate];
+    [ov removeFromSuperview];
 }
 // 顶部那条灰色模糊（聊天页视图顶上整宽、高 30–160 的 UIVisualEffectView）藏掉，记着
 static void WCGCGBandApply(UIViewController *vc) {
@@ -354,7 +721,7 @@ static void WCGCGBandApply(UIViewController *vc) {
     while (i < q.count && i < 400) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if ([x isKindOfClass:[UIScrollView class]] || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagNavGlass)) continue;
+        if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]] || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagNavGlass)) continue;
         if (x != iv && [x isKindOfClass:[UIVisualEffectView class]]) {
             CGRect r = [x convertRect:x.bounds toView:iv];
             if (!x.hidden && r.origin.y <= 4 && r.size.width >= W * 0.8 && r.size.height >= 30 && r.size.height <= 160) { x.hidden = YES; [hid addObject:x]; n++; }
@@ -367,21 +734,29 @@ static void WCGCGBandApply(UIViewController *vc) {
 static void WCGCGVCRestore(UIViewController *vc) {
     NSMutableDictionary *sv = WCGCGVCSaved(vc, NO);
     if (!sv) return;
-    NSArray *app = sv[@"app"];
-    if (app.count == 3) {
-        UINavigationItem *it = vc.navigationItem;
-        it.standardAppearance = app[0] == [NSNull null] ? nil : app[0];
-        it.scrollEdgeAppearance = app[1] == [NSNull null] ? nil : app[1];
-        it.compactAppearance = app[2] == [NSNull null] ? nil : app[2];
-    }
+    WCGCGBarsRestore(sv, nil, nil);
     for (UIView *x in [(NSHashTable *)sv[@"band"] allObjects]) x.hidden = NO;
-    UINavigationBar *bar = vc.navigationController.navigationBar;
-    NSUInteger g = bar ? WCGCGStripNavGlass(bar) : 0;
+    WCGCGOverlayRemove(vc);
     UITableView *tv = WCGCGTableOf(vc);
     if (tv) WCGCGTableRestore(tv);
     objc_setAssociatedObject(vc, &kWCGCGVCSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (gWCGChatGlassTouchedN) gWCGChatGlassTouchedN--;
-    WCGDiagLog([NSString stringWithFormat:@"chat glass restored vc=%p navGlass=%lu", (__bridge void *)vc, (unsigned long)g]);
+    WCGDiagLog([NSString stringWithFormat:@"chat glass restored vc=%p", (__bridge void *)vc]);
+}
+// 底部（0.1-1）：聊天页布局时自己找输入栏、记上它属于哪个聊天页，直接装玻璃 / 清底（不等输入栏自己 layoutSubviews），记一次结果
+static void WCGCGBottomApply(UIViewController *vc) {
+    UIView *tool = WCGCGToolOf(vc);
+    if (!tool) return;
+    WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGCGToolChatKey);
+    if (box.view != vc.view) { box = [WCGWeakBox new]; box.view = vc.view; objc_setAssociatedObject(tool, &kWCGCGToolChatKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (!WCGChatInputGlassIsOn(tool)) { @try { WCGChatInputGlassApplyEx(tool, nil); } @catch (__unused NSException *e) {} }
+    @try { WCGChatGlassBarHook(tool); } @catch (__unused NSException *e) {}
+    NSMutableDictionary *sv = WCGCGVCSaved(vc, YES);
+    BOOL on = WCGChatInputGlassIsOn(tool);
+    if (![sv[@"glassLogged"] isEqual:@(on)]) {
+        sv[@"glassLogged"] = @(on);
+        WCGDiagLog([NSString stringWithFormat:@"chat glass bottom glassOn=%d why=%@ tool=%@", on, WCGChatGlassToolWhyNot(tool) ?: @"ok", NSStringFromClass([tool class])]);
+    }
 }
 static void WCGCGLayout(UIViewController *vc) {
     if (!vc.isViewLoaded || !vc.view.window) return;
@@ -390,6 +765,7 @@ static void WCGCGLayout(UIViewController *vc) {
     @try { WCGCGNavApply(vc); } @catch (__unused NSException *e) {}
     @try { WCGCGBandApply(vc); } @catch (__unused NSException *e) {}
     @try { UITableView *tv = WCGCGTableOf(vc); if (tv) WCGCGTableApply(tv, vc); } @catch (__unused NSException *e) {}
+    @try { WCGCGBottomApply(vc); } @catch (__unused NSException *e) {}
 }
 
 // ---------- 运行时钩子（开关开着才装，只装一次）----------
@@ -409,17 +785,34 @@ static void WCGCGHookWillAppear(UIViewController *self, SEL _cmd, BOOL animated)
     IMP o = WCGCGOrigFor(self, _cmd);
     if (o) ((void (*)(id, SEL, BOOL))o)(self, _cmd, animated);
     if (!WCGChatGlassEnabled()) return;
+    // 0.1-1：导航栏跟着转场淡出（推进来 / 从上一级回来）
+    @try {
+        if (!WCGSearchEmbedChatHostFor(self.view) && ![self.parentViewController isKindOfClass:[WCGSearchCardHost class]] && self.navigationController) {
+            NSMutableDictionary *sv = WCGCGVCSaved(self, YES);
+            id<UIViewControllerTransitionCoordinator> tc = self.transitionCoordinator;
+            __weak UIViewController *wv = self;
+            if (tc && [tc isAnimated]) {
+                NSHashTable *bars = WCGCGBarsOf(self);
+                NSMapTable *saved = sv[@"bars"];
+                if (!saved) { saved = [NSMapTable weakToStrongObjectsMapTable]; sv[@"bars"] = saved; }
+                for (UIView *b in bars) if (![saved objectForKey:b]) [saved setObject:@(b.alpha) forKey:b];
+                [tc animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> c) { for (UIView *b in bars) b.alpha = 0; } completion:^(id<UIViewControllerTransitionCoordinatorContext> c) {
+                    UIViewController *v = wv;
+                    if ([c isCancelled]) { NSMutableDictionary *s2 = v ? objc_getAssociatedObject(v, &kWCGCGVCSavedKey) : nil; if (s2) WCGCGBarsRestore(s2, nil, nil); }
+                }];
+            }
+        }
+    } @catch (__unused NSException *e) {}
     __weak UIViewController *ws = self;
     dispatch_async(dispatch_get_main_queue(), ^{ UIViewController *s = ws; if (s) { @try { WCGCGLayout(s); } @catch (__unused NSException *e) {} } });
 }
-static void WCGCGHookDidDisappear(UIViewController *self, SEL _cmd, BOOL animated) {
+static void WCGCGHookWillDisappear(UIViewController *self, SEL _cmd, BOOL animated) {
     IMP o = WCGCGOrigFor(self, _cmd);
     if (o) ((void (*)(id, SEL, BOOL))o)(self, _cmd, animated);
-    // 导航栏是共用的：离开聊天页后，栈顶不是聊天页就把我们垫的玻璃拿掉（返回按钮等视图可能被别的页复用）
+    // 0.1-1：导航栏是共用的：离开聊天页（返回 / 推下一页）时跟着转场把 alpha 换回去
     @try {
-        NSDictionary *sv = objc_getAssociatedObject(self, &kWCGCGVCSavedKey);
-        UINavigationController *nav = self.navigationController ?: (UINavigationController *)[(NSHashTable *)sv[@"nav"] anyObject];
-        if (nav && !WCGSearchIsChatVC(nav.topViewController)) WCGCGStripNavGlass(nav.navigationBar);
+        NSMutableDictionary *sv = objc_getAssociatedObject(self, &kWCGCGVCSavedKey);
+        if (sv) WCGCGBarsRestore(sv, self.transitionCoordinator, self);
     } @catch (__unused NSException *e) {}
 }
 void WCGChatGlassInstall(void) {
@@ -429,13 +822,13 @@ void WCGChatGlassInstall(void) {
         gWCGCGOrig = [NSMutableDictionary dictionary];
         Class c = NSClassFromString(@"BaseMsgContentViewController");
         NSMutableArray *done = [NSMutableArray array];
-        for (NSArray *e in @[@[@"viewDidLayoutSubviews", @2], @[@"viewWillAppear:", @3], @[@"viewDidDisappear:", @3]]) {
+        for (NSArray *e in @[@[@"viewDidLayoutSubviews", @2], @[@"viewWillAppear:", @3], @[@"viewWillDisappear:", @3]]) {
             SEL sel = NSSelectorFromString(e[0]);
             Method m = c ? class_getInstanceMethod(c, sel) : NULL;
             char rt[8] = {0};
             if (m) method_getReturnType(m, rt, sizeof(rt));
             if (!m || rt[0] != 'v' || method_getNumberOfArguments(m) != [e[1] unsignedIntValue]) continue;
-            IMP rep = [e[0] isEqualToString:@"viewDidLayoutSubviews"] ? (IMP)WCGCGHookLayout : ([e[0] isEqualToString:@"viewWillAppear:"] ? (IMP)WCGCGHookWillAppear : (IMP)WCGCGHookDidDisappear);
+            IMP rep = [e[0] isEqualToString:@"viewDidLayoutSubviews"] ? (IMP)WCGCGHookLayout : ([e[0] isEqualToString:@"viewWillAppear:"] ? (IMP)WCGCGHookWillAppear : (IMP)WCGCGHookWillDisappear);
             IMP orig = NULL;
             MSHookMessageEx(c, sel, rep, &orig);
             if (!orig) continue;

@@ -52,7 +52,9 @@ enum {
     kWCGTagInputFieldGlass    = 9474,   // 卡片聊天页输入框后的胶囊玻璃
     kWCGTagNoteNative         = 9476,   // 笔记原生滚动视图
     kWCGTagPillGlass          = 9477,   // 新消息胶囊玻璃
-    kWCGTagNavGlass           = 9481,   // 0.1-0：聊天页液态玻璃：导航栏按钮 / 标题后面的玻璃（在所有跳过区间之外）
+    kWCGTagNavGlass           = 9481,   // 0.1-0：聊天页液态玻璃：导航栏按钮 / 标题后面的玻璃（在所有跳过区间之外）；0.1-1 起不再创建（导航栏整个藏掉）
+    kWCGTagChatOverlay        = 9482,   // 0.1-1：聊天页液态玻璃：聊天页顶上我们的浮层（‹ / 标题胶囊 / 🔍 / …）
+    kWCGTagLeaveOverlay       = 9483,   // 0.1-1：退群提示：系统消息 cell 里盖的我们的标签
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

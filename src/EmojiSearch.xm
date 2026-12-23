@@ -4,6 +4,8 @@
 // 做法：输入栏 layoutSubviews / 自愈时给表情按钮挂一个我们的长按手势（记号 kWCGEmojiLPMarkKey，不碰微信自己的点按和「+」的手势）；
 // 长按开始：表情面板没开就先对表情按钮 sendActions 打开它，排版完了在面板里找搜索按钮点一下。找不到就提示 + 诊断列候选。
 // 微信这几个类名 / 属性名都没在头文件里核对过（是猜的），全部按运行时 respondsToSelector / 类名包含判断，找不到不会崩。
+// 0.1-1：长按 0.3 秒；无感打开后马上点搜索（不再等 0.35 秒，找不到每 0.1 秒再试）；无感期间学搜索页怎么弹出来（WCGEmojiPresentSeen），
+//        学到的每一块都对得上时直接弹搜索页、不开面板（WCGEmojiDirectTry），否则照旧走无感面板。
 
 #import "WCG.h"
 #import <substrate.h>
@@ -71,7 +73,11 @@ static UIView *WCGEmojiFind(UIView *tool, NSString **via) {
     return best;
 }
 static BOOL WCGEmojiHasOurs(UIView *v) {
-    for (UIGestureRecognizer *g in v.gestureRecognizers) if (objc_getAssociatedObject(g, &kWCGEmojiLPMarkKey)) { if (!g.enabled) g.enabled = YES; return YES; }
+    for (UIGestureRecognizer *g in v.gestureRecognizers) if (objc_getAssociatedObject(g, &kWCGEmojiLPMarkKey)) {
+        if (!g.enabled) g.enabled = YES;
+        if ([g isKindOfClass:[UILongPressGestureRecognizer class]] && fabs(((UILongPressGestureRecognizer *)g).minimumPressDuration - 0.3) > 0.01) ((UILongPressGestureRecognizer *)g).minimumPressDuration = 0.3;   // 0.1-1：旧手势也改 0.3 秒
+        return YES;
+    }
     return NO;
 }
 static void WCGEmojiRemoveOurs(UIView *v) {
@@ -98,7 +104,7 @@ void WCGEmojiSearchEnsure(UIView *tool, BOOL force) {
     if (cur && cur != found) WCGEmojiRemoveOurs(cur);
     if (!WCGEmojiHasOurs(found)) {
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[WCGEmojiSearchHandler shared] action:@selector(onLongPress:)];
-        lp.minimumPressDuration = 0.45;
+        lp.minimumPressDuration = 0.3;   // 0.1-1：0.45 → 0.3
         lp.delegate = [WCGEmojiSearchHandler shared];
         objc_setAssociatedObject(lp, &kWCGEmojiLPMarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [found addGestureRecognizer:lp];
@@ -411,7 +417,7 @@ static void WCGEmojiQuietWatchStart(void);
 static void WCGEmojiQuietEnd(NSString *why, BOOL collapse);
 static void WCGEmojiTrySearch(UIWindow *win, int attempt) {
     UIView *panel = gWCGEmojiQuietPanel.window ? gWCGEmojiQuietPanel : WCGEmojiPanelAny(win);   // 0.1-0：无感打开时面板是 alpha 0，用记着的
-    NSMutableString *dump = attempt >= 4 ? [NSMutableString string] : nil;
+    NSMutableString *dump = attempt >= 8 ? [NSMutableString string] : nil;   // 0.1-1：每 0.1 秒试一次，最多 8 次（原来 0.25 秒 × 4）
     NSString *via = nil;
     UIView *btn = panel ? WCGEmojiSearchBtnIn(panel, &via, dump) : nil;
     if (btn) {
@@ -421,14 +427,278 @@ static void WCGEmojiTrySearch(UIWindow *win, int attempt) {
         if (gWCGEmojiQuietPhase == 1) { if (ok) WCGEmojiQuietWatchStart(); else WCGEmojiQuietEnd(@"tap failed", NO); }   // 0.1-0
         return;
     }
-    if (attempt < 4) {
+    if (attempt < 8) {
         __weak UIWindow *ww = win;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGEmojiTrySearch(ww, attempt + 1); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGEmojiTrySearch(ww, attempt + 1); });
         return;
     }
     WCGDiagLog([NSString stringWithFormat:@"emoji search not found panel=%@ cands=%@", panel ? NSStringFromClass([panel class]) : @"none", dump.length ? dump : @"-"]);
     WCGEmojiQuietEnd(@"search btn not found", NO);   // 0.1-0：找不到就把面板露出来（和 0.0-9 一样）
     WCGShowToast(@"没找到表情搜索，回传「功能诊断」给我");
+}
+
+// ================= 0.1-1：学表情搜索页怎么弹出来，能直接弹就不开面板 =================
+// 0.1-0 设备诊断：表情搜索页是 MMPageSheetContainerViewController → MMUINavigationController → 根控制器，长按到出现 0.45–0.65 秒。
+// 学（只在我们的无感打开期间，UIViewController presentViewController: 钩子调 WCGEmojiPresentSeen）：记弹出者、容器、导航、根控制器类名，
+// 根控制器 / 容器的 init 开头方法（名字 + 签名），根控制器上不为空的对象实例变量里「来自聊天页现场」的那些（聊天页、输入栏、表情面板、
+// 面板的 delegate、聊天对象用户名、弹出者），表情面板（EmoticonBoardView）的 delegate 类和它名字含 search 的方法（只记名字）。
+// 记进 kWCGKeyEmojiDirectLearn。诊断 `emoji learn present / root / ctx / board`。
+// 直接弹（WCGEmojiDirectTry）：只有每一块都对得上才用：根类在、它自己没有 initWith… 方法（有就说明微信用带参数的 init 建它，我们不知道参数，不猜）、
+// 记下的现场变量都能在这次的聊天页里找回来（面板本身找不回来 = 不行）、导航类是 UINavigationController 子类；容器类有已知的单参数 init 才用容器
+// （名字猜的：initWithContentViewController: / initWithRootViewController: / initWithViewController:，核对 1 个对象参数、返回对象），否则导航直接 pageSheet。
+// 弹出后把输入框里的字（去首尾空白、1–30 字）填进搜索页的搜索框。任何一块不行 → 记 `emoji direct skip why=` 走原来的无感面板路。
+static NSString *WCGEmojiCtxKind(id o, UIViewController *chat, UIView *tool, UIView *board, id boardDg, UIViewController *presenter, NSString *chatUsr) {
+    if (!o) return nil;
+    if (o == chat) return @"chat";
+    if (tool && o == tool) return @"tool";
+    if (board && o == board) return @"board";
+    if (boardDg && o == boardDg) return @"boardDelegate";
+    if (presenter && o == presenter) return @"presenter";
+    if (chat.navigationController && o == chat.navigationController) return @"nav";
+    if ([o isKindOfClass:[NSString class]] && chatUsr.length && [o isEqualToString:chatUsr]) return @"chatUsr";
+    return nil;
+}
+static NSString *WCGEmojiChatUsr(UIViewController *chat) {
+    for (NSString *k in @[@"m_nsUsrName", @"chatUsrName", @"m_nsChatUsrName"]) {   // 聊天页 / 它的联系人上的用户名（名字猜的，核对后读）
+        @try {
+            if ([chat respondsToSelector:NSSelectorFromString(k)]) { id v = [chat valueForKey:k]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; }
+        } @catch (__unused NSException *e) {}
+    }
+    @try {
+        for (NSString *ck in @[@"m_contact", @"contact"]) {
+            if (![chat respondsToSelector:NSSelectorFromString(ck)]) continue;
+            id c = [chat valueForKey:ck];
+            if ([c respondsToSelector:NSSelectorFromString(@"m_nsUsrName")]) { id v = [c valueForKey:@"m_nsUsrName"]; if ([v isKindOfClass:[NSString class]] && [v length]) return v; }
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+static NSArray<NSString *> *WCGEmojiInitNames(Class c) {
+    NSMutableArray *a = [NSMutableArray array];
+    unsigned int n = 0;
+    Method *ms = c ? class_copyMethodList(c, &n) : NULL;
+    for (unsigned int i = 0; i < n && a.count < 12; i++) {
+        NSString *sn = NSStringFromSelector(method_getName(ms[i]));
+        if ([sn hasPrefix:@"init"]) [a addObject:[NSString stringWithFormat:@"%@%s", sn, method_getTypeEncoding(ms[i]) ?: ""]];
+    }
+    if (ms) free(ms);
+    return a;
+}
+static NSString *WCGEmojiShortVal(id v) {
+    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v length] > 30 ? [[(NSString *)v substringToIndex:30] stringByAppendingString:@"…"] : v;
+    if ([v isKindOfClass:[NSNumber class]]) return [v stringValue];
+    return NSStringFromClass([v class]);
+}
+// 根控制器的对象实例变量（类链到 UIViewController 为止）：全部记诊断（名字=类），现场的记进学习表
+static void WCGEmojiIvarScan(id obj, Class stop, NSMutableString *dump, NSMutableDictionary *ctx, NSMutableDictionary *consts, UIViewController *chat, UIView *tool, UIView *board, id boardDg, UIViewController *presenter, NSString *chatUsr) {
+    for (Class k = [obj class]; k && k != stop && k != [NSObject class]; k = class_getSuperclass(k)) {
+        unsigned int n = 0;
+        Ivar *iv = class_copyIvarList(k, &n);
+        for (unsigned int i = 0; i < n; i++) {
+            const char *ty = ivar_getTypeEncoding(iv[i]);
+            if (!ty || ty[0] != '@') continue;
+            id v = nil;
+            @try { v = object_getIvar(obj, iv[i]); } @catch (__unused NSException *e) { v = nil; }
+            if (!v) continue;
+            NSString *name = [NSString stringWithUTF8String:ivar_getName(iv[i])];
+            NSString *kind = WCGEmojiCtxKind(v, chat, tool, board, boardDg, presenter, chatUsr);
+            if (kind) ctx[name] = kind;
+            else if (consts && ([v isKindOfClass:[NSNumber class]] || ([v isKindOfClass:[NSString class]] && [(NSString *)v length] <= 64))) consts[name] = v;   // 常量（数字 / 短字符串）：直接弹时照设
+            if (dump.length < 1800) [dump appendFormat:@" %@=%@%@", name, WCGEmojiShortVal(v), kind ? [NSString stringWithFormat:@"[%@]", kind] : @""];
+        }
+        free(iv);
+    }
+}
+static NSMutableSet *gWCGEmojiLearnLogged = nil;
+// UIViewController presentViewController:animated:completion: 钩子调（UIKitHooks.xm，%orig 之后）
+void WCGEmojiPresentSeen(UIViewController *presenter, UIViewController *vc) {
+    if (gWCGEmojiQuietPhase != 1 || !vc) return;
+    @try {
+        UIViewController *chat = gWCGEmojiQuietChat;
+        UIView *board = gWCGEmojiQuietPanel;
+        UIView *tool = WCGEmojiToolOf(gWCGEmojiQuietBtn);
+        id boardDg = nil;
+        @try { if ([board respondsToSelector:@selector(delegate)]) boardDg = [board valueForKey:@"delegate"]; } @catch (__unused NSException *e) { boardDg = nil; }
+        NSString *chatUsr = WCGEmojiChatUsr(chat);
+        UINavigationController *nav = [vc isKindOfClass:[UINavigationController class]] ? (UINavigationController *)vc : nil;
+        UIViewController *container = nav ? nil : vc;
+        if (!nav) for (UIViewController *ch in vc.childViewControllers) if ([ch isKindOfClass:[UINavigationController class]]) { nav = (UINavigationController *)ch; break; }
+        UIViewController *root = nav.viewControllers.firstObject ?: (container ? container.childViewControllers.firstObject : nil);
+        if (!root) root = vc;
+        NSMutableDictionary *ctx = [NSMutableDictionary dictionary], *consts = [NSMutableDictionary dictionary];
+        NSMutableString *rootDump = [NSMutableString string];
+        WCGEmojiIvarScan(root, [UIViewController class], rootDump, ctx, consts, chat, tool, board, boardDg, presenter, chatUsr);
+        NSMutableString *contDump = [NSMutableString string];
+        if (container) { NSMutableDictionary *cctx = [NSMutableDictionary dictionary]; WCGEmojiIvarScan(container, [UIViewController class], contDump, cctx, nil, chat, tool, board, boardDg, presenter, chatUsr); }
+        NSString *presKind = presenter == chat ? @"chat" : (presenter == chat.navigationController ? @"nav" : NSStringFromClass([presenter class]));
+        NSMutableDictionary *learn = [@{@"root": NSStringFromClass([root class]), @"nav": nav ? NSStringFromClass([nav class]) : @"", @"container": container ? NSStringFromClass([container class]) : @"",
+            @"presenter": presKind, @"style": @(vc.modalPresentationStyle), @"ctx": ctx, @"consts": consts, @"rootInits": WCGEmojiInitNames([root class])} mutableCopy];
+        if (boardDg) learn[@"boardDelegate"] = NSStringFromClass([boardDg class]);
+        if (![[[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyEmojiDirectLearn] isEqual:learn]) WCGSetPref(kWCGKeyEmojiDirectLearn, learn);
+        if (!gWCGEmojiLearnLogged) gWCGEmojiLearnLogged = [NSMutableSet set];
+        NSString *lk = NSStringFromClass([root class]);
+        if ([gWCGEmojiLearnLogged containsObject:lk] && !WCGDiagVerbose()) return;
+        [gWCGEmojiLearnLogged addObject:lk];
+        NSMutableArray *sup = [NSMutableArray array];
+        for (Class c = class_getSuperclass([root class]); c && sup.count < 4; c = class_getSuperclass(c)) [sup addObject:NSStringFromClass(c)];
+        WCGDiagLog([NSString stringWithFormat:@"emoji learn present presenter=%@(%@) vc=%@ style=%ld container=%@ nav=%@ root=%@ super=%@ chatUsr=%@", NSStringFromClass([presenter class]), presKind,
+            NSStringFromClass([vc class]), (long)vc.modalPresentationStyle, container ? NSStringFromClass([container class]) : @"-", nav ? NSStringFromClass([nav class]) : @"-",
+            NSStringFromClass([root class]), [sup componentsJoinedByString:@"<"], chatUsr ? @"yes" : @"no"]);
+        WCGDiagLog([NSString stringWithFormat:@"emoji learn root inits=%@ containerInits=%@", [WCGEmojiInitNames([root class]) componentsJoinedByString:@" "] ?: @"-",
+            container ? [WCGEmojiInitNames([container class]) componentsJoinedByString:@" "] : @"-"]);
+        WCGDiagLog([NSString stringWithFormat:@"emoji learn ctx=%@ rootIvars:%@", ctx.count ? ctx : @"{}", rootDump.length ? rootDump : @" -"]);
+        if (contDump.length) WCGDiagLog([NSString stringWithFormat:@"emoji learn container ivars:%@", contDump]);
+        // 表情面板的 delegate：类 + 名字含 search 的方法（只记名字，类链到 NSObject，最多 30 个）
+        NSMutableArray *sm = [NSMutableArray array];
+        for (Class c = [boardDg class]; c && c != [NSObject class] && c != [UIViewController class] && c != [UIView class] && sm.count < 30; c = class_getSuperclass(c)) {
+            unsigned int n = 0;
+            Method *ms = class_copyMethodList(c, &n);
+            for (unsigned int i = 0; i < n && sm.count < 30; i++) {
+                NSString *sn = NSStringFromSelector(method_getName(ms[i]));
+                if ([sn rangeOfString:@"search" options:NSCaseInsensitiveSearch].location != NSNotFound) [sm addObject:sn];
+            }
+            free(ms);
+        }
+        WCGDiagLog([NSString stringWithFormat:@"emoji learn board=%@ delegate=%@ searchMethods=%@", board ? NSStringFromClass([board class]) : @"-", boardDg ? NSStringFromClass([boardDg class]) : @"-",
+            sm.count ? [sm componentsJoinedByString:@","] : @"-"]);
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"emoji learn EXC %@", e.reason]); }
+}
+// 搜索页里的搜索框填字
+static void WCGEmojiPrefill(UIViewController *root, NSString *text, int attempt) {
+    if (!text.length || !root.isViewLoaded) return;
+    UIView *field = nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:root.view];
+    NSUInteger i = 0;
+    while (i < q.count && i < 600 && !field) {
+        UIView *x = q[i++];
+        if ([x isKindOfClass:[UISearchBar class]] || [x isKindOfClass:[UITextField class]]) { field = x; break; }
+        [q addObjectsFromArray:x.subviews];
+    }
+    if (!field) {
+        if (attempt < 3) { __weak UIViewController *wr = root; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGEmojiPrefill(wr, text, attempt + 1); }); }
+        else WCGDiagLog(@"emoji direct prefill: no field");
+        return;
+    }
+    @try {
+        if ([field isKindOfClass:[UISearchBar class]]) {
+            UISearchBar *sb = (UISearchBar *)field;
+            sb.text = text;
+            if ([sb.delegate respondsToSelector:@selector(searchBar:textDidChange:)]) [sb.delegate searchBar:sb textDidChange:text];
+        } else {
+            UITextField *tf = (UITextField *)field;
+            tf.text = text;
+            [tf sendActionsForControlEvents:UIControlEventEditingChanged];
+            [[NSNotificationCenter defaultCenter] postNotificationName:UITextFieldTextDidChangeNotification object:tf];
+        }
+        WCGDiagLog([NSString stringWithFormat:@"emoji direct prefill field=%@ len=%lu", NSStringFromClass([field class]), (unsigned long)text.length]);
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"emoji direct prefill EXC %@", e.reason]); }
+}
+// 现场变量找回来
+static id WCGEmojiCtxResolve(NSString *kind, UIViewController *chat, UIView *tool, Class boardDgCls) {
+    if ([kind isEqualToString:@"chat"]) return chat;
+    if ([kind isEqualToString:@"tool"]) return tool;
+    if ([kind isEqualToString:@"nav"]) return chat.navigationController;
+    if ([kind isEqualToString:@"presenter"]) return nil;   // 弹出者是谁按 learn[presenter] 定，这里不设
+    if ([kind isEqualToString:@"chatUsr"]) return WCGEmojiChatUsr(chat);
+    if ([kind isEqualToString:@"boardDelegate"] && boardDgCls) {
+        if ([chat isKindOfClass:boardDgCls]) return chat;
+        if ([tool isKindOfClass:boardDgCls]) return tool;
+        for (id owner in @[chat ?: [NSNull null], tool ?: [NSNull null]]) {
+            if (owner == [NSNull null]) continue;
+            for (Class k = [owner class]; k && k != [UIViewController class] && k != [UIView class]; k = class_getSuperclass(k)) {
+                unsigned int n = 0;
+                Ivar *iv = class_copyIvarList(k, &n);
+                id hit = nil;
+                for (unsigned int i = 0; i < n && !hit; i++) {
+                    const char *ty = ivar_getTypeEncoding(iv[i]);
+                    if (!ty || ty[0] != '@') continue;
+                    id v = nil;
+                    @try { v = object_getIvar(owner, iv[i]); } @catch (__unused NSException *e) { v = nil; }
+                    if ([v isKindOfClass:boardDgCls]) hit = v;
+                }
+                free(iv);
+                if (hit) return hit;
+            }
+        }
+    }
+    return nil;   // board 等：这次没有（没开面板）
+}
+// 长按时先试：成功返回 YES（不再开面板）
+static BOOL WCGEmojiDirectTry(UIView *btn) {
+    NSDictionary *L = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kWCGKeyEmojiDirectLearn];
+    NSString *why = nil;
+    UIViewController *chat = WCGEmojiChatOf(btn);
+    UIView *tool = WCGEmojiToolOf(btn);
+    Class rc = NSClassFromString(L[@"root"] ?: @"");
+    Class nc = NSClassFromString(L[@"nav"] ?: @"");
+    Class cc = [L[@"container"] length] ? NSClassFromString(L[@"container"]) : Nil;
+    Class dgc = [L[@"boardDelegate"] length] ? NSClassFromString(L[@"boardDelegate"]) : Nil;
+    NSDictionary *ctx = [L[@"ctx"] isKindOfClass:[NSDictionary class]] ? L[@"ctx"] : @{};
+    if (!L) why = @"not learned yet";
+    else if (!chat || !chat.view.window) why = @"no chat";
+    else if (!rc || ![rc isSubclassOfClass:[UIViewController class]]) why = @"root class missing";
+    else if (!nc || ![nc isSubclassOfClass:[UINavigationController class]]) why = @"nav class missing";
+    if (!why) {
+        for (NSString *s in WCGEmojiInitNames(rc)) if ([s hasPrefix:@"initWith"]) { why = [NSString stringWithFormat:@"root has %@ (unknown args)", [s componentsSeparatedByString:@"@"].firstObject ?: s]; break; }
+    }
+    NSMutableDictionary *vals = [NSMutableDictionary dictionary];
+    if (!why) for (NSString *iv in ctx) {
+        NSString *kind = ctx[iv];
+        if ([kind isEqualToString:@"presenter"]) continue;
+        id v = WCGEmojiCtxResolve(kind, chat, tool, dgc);
+        if (!v) { why = [NSString stringWithFormat:@"ctx %@=%@ unresolved", iv, kind]; break; }
+        vals[iv] = v;
+    }
+    if (why) { static NSString *lastWhy = nil; if (![why isEqualToString:lastWhy ?: @""]) { lastWhy = why; WCGDiagLog([NSString stringWithFormat:@"emoji direct skip why=%@", why]); } return NO; }
+    CFTimeInterval t0 = CACurrentMediaTime();
+    UIViewController *root = nil;
+    @try {
+        root = [rc new];
+        for (NSString *iv in vals) {
+            NSString *base = iv;
+            if ([base hasPrefix:@"_"]) base = [base substringFromIndex:1];
+            NSString *setter = base.length ? [NSString stringWithFormat:@"set%@%@:", [[base substringToIndex:1] uppercaseString], [base substringFromIndex:1]] : nil;
+            SEL ss = setter ? NSSelectorFromString(setter) : NULL;
+            Method m = ss ? class_getInstanceMethod(rc, ss) : NULL;
+            char at[8] = {0};
+            if (m && method_getNumberOfArguments(m) == 3) method_getArgumentType(m, 2, at, sizeof(at));
+            if (m && at[0] == '@') ((void (*)(id, SEL, id))objc_msgSend)(root, ss, vals[iv]);
+            else [root setValue:vals[iv] forKey:iv];   // 没有 setter：KVC 直接写实例变量（内存管理由 KVC 处理）
+        }
+        NSDictionary *consts = [L[@"consts"] isKindOfClass:[NSDictionary class]] ? L[@"consts"] : @{};
+        for (NSString *iv in consts) { @try { [root setValue:consts[iv] forKey:iv]; } @catch (__unused NSException *e) {} }
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"emoji direct build EXC %@ -> panel", e.reason]); return NO; }
+    if (![root isKindOfClass:[UIViewController class]]) return NO;
+    UINavigationController *nav = [(UINavigationController *)[nc alloc] initWithRootViewController:root];
+    UIViewController *top = nav;
+    NSString *wrapVia = @"nav";
+    if (cc) {
+        for (NSString *sn in @[@"initWithContentViewController:", @"initWithRootViewController:", @"initWithViewController:"]) {   // 猜的名字，核对签名
+            SEL sel = NSSelectorFromString(sn);
+            Method m = class_getInstanceMethod(cc, sel);
+            char rt[8] = {0}, at[8] = {0};
+            if (m) { method_getReturnType(m, rt, sizeof(rt)); if (method_getNumberOfArguments(m) == 3) method_getArgumentType(m, 2, at, sizeof(at)); }
+            if (!m || rt[0] != '@' || at[0] != '@') continue;
+            @try {
+                id c = ((id (*)(id, SEL, id))objc_msgSend)([cc alloc], sel, nav);
+                if ([c isKindOfClass:[UIViewController class]]) { top = c; wrapVia = sn; }
+            } @catch (__unused NSException *e) {}
+            break;
+        }
+    }
+    if (top == nav) { nav.modalPresentationStyle = UIModalPresentationPageSheet; }
+    else { NSNumber *st = L[@"style"]; if (st) top.modalPresentationStyle = (UIModalPresentationStyle)st.integerValue; }
+    UIViewController *presenter = [L[@"presenter"] isEqualToString:@"chat"] ? chat : (chat.navigationController ?: chat);
+    NSString *draft = [WCGFindInputTextView(chat).text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (draft.length > 30) draft = nil;
+    __weak UIViewController *wr = root;
+    @try {
+        [presenter presentViewController:top animated:YES completion:^{ WCGEmojiPrefill(wr, draft, 0); }];
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"emoji direct present EXC %@ -> panel", e.reason]); return NO; }
+    WCGDiagLog([NSString stringWithFormat:@"emoji direct shown root=%@ wrap=%@ ctx=%lu presenter=%@ prefill=%lu t=%.2f", NSStringFromClass(rc), wrapVia, (unsigned long)vals.count,
+        NSStringFromClass([presenter class]), (unsigned long)draft.length, CACurrentMediaTime() - t0]);
+    WCGEmojiSearchVCSeen(nav);
+    return YES;
 }
 
 @implementation WCGEmojiSearchHandler
@@ -442,9 +712,17 @@ static void WCGEmojiTrySearch(UIWindow *win, int attempt) {
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         BOOL open = WCGEmojiPanelAny(win) != nil;
         WCGDiagLog([NSString stringWithFormat:@"emoji lp fire panelOpen=%d btn=%@", open, NSStringFromClass([btn class])]);
-        if (!open) WCGEmojiQuietOpen(btn);   // 0.1-0：盖截图 + 无动画打开，面板 alpha 0
+        // 0.1-1：学到的路齐全就直接弹搜索页（不开面板）
+        BOOL direct = NO;
+        @try { direct = WCGEmojiDirectTry(btn); } @catch (NSException *e) { direct = NO; WCGDiagLog([NSString stringWithFormat:@"emoji direct EXC %@", e.reason]); }
+        if (direct) return;
+        if (!open) {
+            WCGEmojiQuietOpen(btn);   // 0.1-0：盖截图 + 无动画打开，面板 alpha 0
+            WCGEmojiTrySearch(win, 0);   // 0.1-1：面板在 WCGEmojiQuietOpen 里已经同步排好版，马上找搜索按钮点（不再等 0.35 秒）
+            return;
+        }
         __weak UIWindow *ww = win;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((open ? 0.05 : 0.35) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGEmojiTrySearch(ww, 0); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGEmojiTrySearch(ww, 0); });
     } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"emoji lp EXC %@", e.reason]); }
 }
 @end

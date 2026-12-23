@@ -249,6 +249,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
     }
     %orig;
     if (vc && WCGHideAIEmojiEnabled()) { @try { WCGEmojiSearchVCSeen(vc); } @catch (__unused NSException *e) {} }   // 0.1-0：表情搜索页弹出（开关关着什么都不做）
+    if (vc) { @try { WCGEmojiPresentSeen(self, vc); } @catch (__unused NSException *e) {} }   // 0.1-1：长按表情无感打开期间学搜索页的弹出方式（不在那段时间直接返回）
 }
 // r6：搜索页关掉时，把聊天页截图垫在搜索页下面，收起动画露出来的是聊天页而不是群详情页
 - (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {

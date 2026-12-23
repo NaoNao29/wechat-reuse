@@ -373,29 +373,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sl", @"t": @"标签粗细", @"i": @"bold", @"c": red, @"key": kWCGKeyAntiRecallLabelWeight, @"min": @0, @"max": @1,
               @"get": ^CGFloat { id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyAntiRecallLabelWeight]; return v ? [v floatValue] : 0.392f; },
               @"fmt": pct, @"dep": antiOn, @"after": antiRefresh},
-            // 0.0-9：退群监控（默认关）+ 范围 + 白名单
-            @{@"k": @"sw", @"t": @"退群监控", @"i": @"person.badge.minus", @"c": red, @"tag": @59, @"key": kWCGKeyLeaveMonitor, @"on": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"监控范围", @"i": @"scope", @"c": red, @"sel": @"wcgShowLeaveScopePicker",
-              @"detail": ^NSString * { return WCGLeaveScope() == 1 ? @"仅白名单" : @"全部群"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"白名单", @"i": @"list.bullet", @"c": red, @"sel": @"wcgShowLeaveWhitelist",
-              @"detail": ^NSString * { NSUInteger n = WCGLeaveWhitelist().count; return n ? [NSString stringWithFormat:@"%lu 个群", (unsigned long)n] : @"未添加"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            // 0.1-0：退群提示自定义：模板 / 时间格式 / 颜色（名字、时间、其他文字 × 浅色、深色；默认 = 微信原样）
-            @{@"k": @"nav", @"t": @"提示模板", @"i": @"text.bubble", @"c": red, @"sel": @"wcgEditLeaveTemplate",
-              @"detail": ^NSString * { NSString *t = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTemplate]; return t.length ? t : @"默认"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"时间格式", @"i": @"clock", @"c": red, @"sel": @"wcgShowLeaveTimeFormatPicker",
-              @"detail": ^NSString * { return WCGLeaveTimePattern(); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"名字颜色 · 浅色", @"i": @"sun.max", @"c": red, @"sel": @"wcgShowLeaveNameLightColor",
-              @"detail": ^NSString * { return WCGLeaveColorDetail(0, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"名字颜色 · 深色", @"i": @"moon", @"c": red, @"sel": @"wcgShowLeaveNameDarkColor",
-              @"detail": ^NSString * { return WCGLeaveColorDetail(0, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"时间颜色 · 浅色", @"i": @"sun.max", @"c": red, @"sel": @"wcgShowLeaveTimeLightColor",
-              @"detail": ^NSString * { return WCGLeaveColorDetail(1, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"时间颜色 · 深色", @"i": @"moon", @"c": red, @"sel": @"wcgShowLeaveTimeDarkColor",
-              @"detail": ^NSString * { return WCGLeaveColorDetail(1, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"其他文字颜色 · 浅色", @"i": @"sun.max", @"c": red, @"sel": @"wcgShowLeaveTextLightColor",
-              @"detail": ^NSString * { return WCGLeaveColorDetail(2, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
-            @{@"k": @"nav", @"t": @"其他文字颜色 · 深色", @"i": @"moon", @"c": red, @"sel": @"wcgShowLeaveTextDarkColor",
-              @"detail": ^NSString * { return WCGLeaveColorDetail(2, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            // 0.1-1：退群监控的行都收进二级页「退群监控」（键 / tag 不变；行定义在 WCGLeaveSections）
+            @{@"k": @"nav", @"t": @"退群监控", @"i": @"person.badge.minus", @"c": red, @"sel": @"wcgOpenLeavePage",
+              @"detail": ^NSString * { return WCGLeaveMonitorEnabled() ? @"已开" : @"已关"; }},
             @{@"k": @"sw", @"t": @"小丑改消息", @"i": @"theatermasks", @"c": orange, @"tag": @3, @"key": kWCGKeyClownEnabled, @"on": ^BOOL { return WCGClownEnabled(); }},
             @{@"k": @"sl", @"t": @"弹窗透明度", @"i": @"circle.lefthalf.filled", @"c": orange, @"key": kWCGKeyClownPopupOpacity, @"min": @0.2, @"max": @1.0,
               @"get": ^CGFloat { return WCGClownPopupOpacity(); }, @"fmt": pct, @"dep": clownOn},
@@ -473,6 +453,39 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     ];
     return secs;
 }
+// 0.1-1：退群监控二级页（消息组里一行「退群监控」点进来；新样式页、悬浮面板、旧设置页都用这一份）。行、键、tag 和 0.1-0 一样，只是换了位置。
+static NSArray<NSDictionary *> *WCGLeaveSections(void) {
+    static NSArray *secs = nil;
+    if (secs) return secs;
+    UIColor *accent = WCGAccentColor();
+    secs = @[
+        @{@"h": @"退群监控", @"f": @"有人退出群聊时在聊天里插一条本地提示（不会发到群里）。提示模板可以多行（直接换行，或写 \\n）；名字能点开资料页。", @"rows": @[
+            @{@"k": @"sw", @"t": @"退群监控", @"i": @"person.badge.minus", @"c": accent, @"tag": @59, @"key": kWCGKeyLeaveMonitor, @"on": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"监控范围", @"i": @"scope", @"c": accent, @"sel": @"wcgShowLeaveScopePicker",
+              @"detail": ^NSString * { return WCGLeaveScope() == 1 ? @"仅白名单" : @"全部群"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"白名单", @"i": @"list.bullet", @"c": accent, @"sel": @"wcgShowLeaveWhitelist",
+              @"detail": ^NSString * { NSUInteger n = WCGLeaveWhitelist().count; return n ? [NSString stringWithFormat:@"%lu 个群", (unsigned long)n] : @"未添加"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            // 0.1-0：退群提示自定义：模板 / 时间格式 / 颜色（名字、时间、其他文字 × 浅色、深色；默认 = 微信原样）
+            @{@"k": @"nav", @"t": @"提示模板", @"i": @"text.bubble", @"c": accent, @"sel": @"wcgEditLeaveTemplate",
+              @"detail": ^NSString * { NSString *t = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTemplate]; return t.length ? [t stringByReplacingOccurrencesOfString:@"\n" withString:@" ⏎ "] : @"默认"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"时间格式", @"i": @"clock", @"c": accent, @"sel": @"wcgShowLeaveTimeFormatPicker",
+              @"detail": ^NSString * { return WCGLeaveTimePattern(); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"名字颜色 · 浅色", @"i": @"sun.max", @"c": accent, @"sel": @"wcgShowLeaveNameLightColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(0, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"名字颜色 · 深色", @"i": @"moon", @"c": accent, @"sel": @"wcgShowLeaveNameDarkColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(0, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"时间颜色 · 浅色", @"i": @"sun.max", @"c": accent, @"sel": @"wcgShowLeaveTimeLightColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(1, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"时间颜色 · 深色", @"i": @"moon", @"c": accent, @"sel": @"wcgShowLeaveTimeDarkColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(1, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"其他文字颜色 · 浅色", @"i": @"sun.max", @"c": accent, @"sel": @"wcgShowLeaveTextLightColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(2, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+            @{@"k": @"nav", @"t": @"其他文字颜色 · 深色", @"i": @"moon", @"c": accent, @"sel": @"wcgShowLeaveTextDarkColor",
+              @"detail": ^NSString * { return WCGLeaveColorDetail(2, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+        ]},
+    ];
+    return secs;
+}
 // 0.0-9：「诊断」组从设置列表里拿掉了，改成长按顶部插件名弹菜单（WCGShowDiagSheet）。
 // 「详细诊断」开关（tag 57，键 kWCGKeyVerboseDiag）语义不变，仍算在开关状态串里，所以单独留一份行定义。
 static NSArray<NSDictionary *> *WCGHiddenSwitchRows(void) {
@@ -485,7 +498,7 @@ static NSArray<NSDictionary *> *WCGHiddenSwitchRows(void) {
 // 0.0-9：所有开关行（列表里的 + 不在列表里的），开关状态串 / 按 tag 找键共用
 static NSArray<NSDictionary *> *WCGAllSwitchRows(void) {
     NSMutableArray *rows = [NSMutableArray array];
-    for (NSDictionary *sec in WCGSettingsSections()) for (NSDictionary *r in sec[@"rows"]) if ([r[@"k"] isEqualToString:@"sw"] && r[@"on"]) [rows addObject:r];
+    for (NSDictionary *sec in [WCGSettingsSections() arrayByAddingObjectsFromArray:WCGLeaveSections()]) for (NSDictionary *r in sec[@"rows"]) if ([r[@"k"] isEqualToString:@"sw"] && r[@"on"]) [rows addObject:r];   // 0.1-1：含退群监控二级页
     [rows addObjectsFromArray:WCGHiddenSwitchRows()];
     return rows;
 }
@@ -565,6 +578,59 @@ static void WCGAttachDiagLongPress(UIView *v) {
     lp.minimumPressDuration = 0.5;
     [v addGestureRecognizer:lp];
 }
+// 0.1-1：退群提示模板的多行编辑器（UITextView；真换行直接写进模板，也认字面的 \\n；清空 = 默认）
+@interface WCGLeaveTemplateEditor : UIViewController
+@property (nonatomic, strong) UITextView *textView;
+@property (nonatomic, copy) void (^onSave)(void);
+@end
+@implementation WCGLeaveTemplateEditor
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"提示模板";
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"取消" style:UIBarButtonItemStylePlain target:self action:@selector(wcgCancel)];
+    UIBarButtonItem *save = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(wcgSave)];
+    UIBarButtonItem *def = [[UIBarButtonItem alloc] initWithTitle:@"默认" style:UIBarButtonItemStylePlain target:self action:@selector(wcgDefault)];
+    self.navigationItem.rightBarButtonItems = @[save, def];
+    UILabel *tip = [UILabel new];
+    tip.numberOfLines = 0;
+    tip.font = [UIFont systemFontOfSize:13];
+    tip.textColor = [UIColor secondaryLabelColor];
+    tip.text = [NSString stringWithFormat:@"{name} = 退群的人（多人用「、」连），{time} = 时间。可以直接换行，也可以写 \\n。清空保存 = 默认：%@", kWCGLeaveDefaultTemplate];
+    tip.tag = 1;
+    [self.view addSubview:tip];
+    UITextView *tv = [UITextView new];
+    tv.font = [UIFont systemFontOfSize:16];
+    tv.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    tv.layer.cornerRadius = 12;
+    tv.layer.cornerCurve = kCACornerCurveContinuous;
+    tv.textContainerInset = UIEdgeInsetsMake(10, 8, 10, 8);
+    tv.autocorrectionType = UITextAutocorrectionTypeNo;
+    tv.text = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTemplate] ?: kWCGLeaveDefaultTemplate;
+    [self.view addSubview:tv];
+    self.textView = tv;
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIEdgeInsets sa = self.view.safeAreaInsets;
+    CGFloat W = self.view.bounds.size.width;
+    UIView *tip = [self.view viewWithTag:1];
+    CGSize ts = [tip sizeThatFits:CGSizeMake(W - 40, CGFLOAT_MAX)];
+    tip.frame = CGRectMake(20, sa.top + 12, W - 40, ts.height);
+    self.textView.frame = CGRectMake(16, CGRectGetMaxY(tip.frame) + 12, W - 32, 160);
+}
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self.textView becomeFirstResponder]; }
+- (void)wcgCancel { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)wcgDefault { self.textView.text = kWCGLeaveDefaultTemplate; }
+- (void)wcgSave {
+    NSString *t = [self.textView.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    WCGSetPref(kWCGKeyLeaveTemplate, (t.length && ![t isEqualToString:kWCGLeaveDefaultTemplate]) ? t : nil);
+    void (^cb)(void) = self.onSave;
+    [self dismissViewControllerAnimated:YES completion:^{ if (cb) cb(); }];
+    WCGLeaveTipRefreshVisible();
+}
+@end
+
 @implementation WCGSettingsViewController
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -728,7 +794,7 @@ static void WCGAttachDiagLongPress(UIView *v) {
     self.wcgFilter = q.length ? q : nil;
     if (q.length) {
         NSMutableArray *out = [NSMutableArray array];
-        for (NSDictionary *sec in WCGSettingsSections()) {
+        for (NSDictionary *sec in [WCGSettingsSections() arrayByAddingObjectsFromArray:WCGLeaveSections()]) {   // 0.1-1：退群监控二级页的行也能搜到
             BOOL secHit = [sec[@"h"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound;
             NSMutableArray *rows = [NSMutableArray array];
             for (NSDictionary *r in sec[@"rows"]) {
@@ -946,23 +1012,19 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-// 0.1-0：退群提示模板（{name} / {time}；清空 = 默认）
+// 0.1-0：退群提示模板（{name} / {time}；清空 = 默认）；0.1-1：改成多行编辑器（页面表单）
 - (void)wcgEditLeaveTemplate {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"提示模板" message:[NSString stringWithFormat:@"{name} = 退群的人（多人用「、」连），{time} = 时间。清空恢复默认：%@", kWCGLeaveDefaultTemplate] preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.text = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTemplate] ?: kWCGLeaveDefaultTemplate;
-        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
-    }];
+    WCGLeaveTemplateEditor *ed = [WCGLeaveTemplateEditor new];
     __weak typeof(self) weakSelf = self;
-    __weak UIAlertController *wa = alert;
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        NSString *t = [wa.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        WCGSetPref(kWCGKeyLeaveTemplate, (t.length && ![t isEqualToString:kWCGLeaveDefaultTemplate]) ? t : nil);
-        [weakSelf.tableView reloadData];
-        WCGLeaveTipRefreshVisible();
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    ed.onSave = ^{ [weakSelf.tableView reloadData]; };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:ed];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sh = nav.sheetPresentationController;
+        sh.detents = @[[UISheetPresentationControllerDetent mediumDetent], [UISheetPresentationControllerDetent largeDetent]];
+        sh.prefersGrabberVisible = YES;
+    }
+    [self presentViewController:nav animated:YES completion:nil];
 }
 // 0.1-0：退群提示时间格式
 - (void)wcgShowLeaveTimeFormatPicker {
@@ -1380,6 +1442,7 @@ static void WCGPanelLayoutFooter(UITableView *tv, UILabel *l) {
 // 二级页：设置页的子类，只显示一个分类，背景透明、行做成小卡片。
 @interface WCGPanelPageController : WCGSettingsViewController
 @property (nonatomic, assign) NSInteger wcgSectionIndex;
+@property (nonatomic, assign) BOOL wcgLeave;   // 0.1-1：退群监控二级页
 @property (nonatomic, strong) UIView *wcgHeaderBar;
 @property (nonatomic, strong) UILabel *wcgFooterLabel;
 @end
@@ -1397,7 +1460,7 @@ static void WCGPanelLayoutFooter(UITableView *tv, UILabel *l) {
     [self.view addSubview:tv];
     self.tableView = tv;
     self.view.backgroundColor = [UIColor clearColor];
-    NSDictionary *sec = [super wcgSections][self.wcgSectionIndex];
+    NSDictionary *sec = self.wcgLeave ? WCGLeaveSections().firstObject : [super wcgSections][self.wcgSectionIndex];
     self.wcgHeaderBar = WCGPanelHeaderBar(self, sec[@"h"], nil, YES);
     [self.view addSubview:self.wcgHeaderBar];
     self.wcgFooterLabel = WCGPanelFooterLabel(sec[@"f"]);
@@ -1410,9 +1473,14 @@ static void WCGPanelLayoutFooter(UITableView *tv, UILabel *l) {
     WCGPanelLayoutFooter(self.tableView, self.wcgFooterLabel);
 }
 - (NSArray<NSDictionary *> *)wcgSections {
+    if (self.wcgLeave) return WCGLeaveSections();
     NSArray *all = [super wcgSections];
     if (self.wcgSectionIndex < 0 || self.wcgSectionIndex >= (NSInteger)all.count) return @[];
     return @[all[self.wcgSectionIndex]];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (!self.isMovingToParentViewController) [self.tableView reloadData];   // 0.1-1：从退群监控二级页回来时摘要跟着变
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return nil; }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return nil; }
@@ -1802,7 +1870,7 @@ static UIViewController *WCGPanelOwner(UIViewController *vc) {
 // 分组卡片列表：左边 36pt 圆角方块（浅色底 + 主色 SF 图标）、标题、一行灰色摘要、箭头；点进去是该组原来的行（同一份行表 / 键 / tag / 值）。
 // 长按加号的悬浮面板不变（WCGPushSettingsPage）；这里是 WCGOpenSettingsHome（push 到微信设置的导航里）。
 // 搜索：首页搜索框有字时，直接按旧的筛选逻辑显示命中的行（开关 / 滑杆就地可用）。
-typedef NS_ENUM(NSInteger, WCGSettingsMode) { WCGSettingsModeLegacy = 0, WCGSettingsModeHome = 1, WCGSettingsModePage = 2 };
+typedef NS_ENUM(NSInteger, WCGSettingsMode) { WCGSettingsModeLegacy = 0, WCGSettingsModeHome = 1, WCGSettingsModePage = 2, WCGSettingsModeLeave = 3 };   // 0.1-1：3 = 退群监控二级页
 static UIColor *WCGHomeAccent(void) {   // 辣椒红主色（深浅色同一个，图标用）
     return [UIColor colorWithRed:0.93 green:0.33 blue:0.29 alpha:1];
 }
@@ -1922,6 +1990,12 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
         WCGAttachDiagLongPress(ver);
         [header addSubview:ver];
         tv.tableHeaderView = header;
+    } else if (self.wcgMode == WCGSettingsModeLeave) {
+        self.title = @"退群监控";
+        self.navigationItem.title = self.title;
+        tv.tableHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 8)];
+        if (!self.navigationController.viewControllers.count || self.navigationController.viewControllers.firstObject == self)
+            self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain target:self action:@selector(wcgCloseLeave)];
     } else {
         NSArray *all = WCGSettingsSections();
         self.title = (self.wcgSectionIndex >= 0 && self.wcgSectionIndex < (NSInteger)all.count) ? all[self.wcgSectionIndex][@"h"] : @"";
@@ -1930,7 +2004,9 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
     }
 }
 - (BOOL)wcgHomeList { return self.wcgMode == WCGSettingsModeHome && !self.wcgFilter.length; }
+- (void)wcgCloseLeave { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (NSArray<NSDictionary *> *)wcgSections {
+    if (self.wcgMode == WCGSettingsModeLeave) return WCGLeaveSections();   // 0.1-1
     if (self.wcgMode == WCGSettingsModePage) {
         NSArray *all = WCGSettingsSections();
         if (self.wcgSectionIndex < 0 || self.wcgSectionIndex >= (NSInteger)all.count) return @[];
@@ -1946,7 +2022,7 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
     if ([self wcgHomeList]) return WCGHomeGroups()[s][@"h"];
-    if (self.wcgMode == WCGSettingsModePage) return nil;   // 子页导航栏已有组名
+    if (self.wcgMode == WCGSettingsModePage || self.wcgMode == WCGSettingsModeLeave) return nil;   // 子页导航栏已有组名
     return [super tableView:tv titleForHeaderInSection:s];
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
@@ -1982,7 +2058,7 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (self.wcgMode == WCGSettingsModePage) [self.tableView reloadData];   // 回到子页时数值跟着变
+    if (self.wcgMode == WCGSettingsModePage || self.wcgMode == WCGSettingsModeLeave) [self.tableView reloadData];   // 回到子页时数值跟着变
 }
 @end
 // 0.0-9：微信设置里的入口：push 新样式首页（1 秒内只推一次，sel 和 didSelect 两条路去重）
@@ -2122,3 +2198,24 @@ NSString *WCGSwitchStatesString(void) {
     }
     return out;
 }
+
+// 0.1-1：消息组「退群监控」一行 → 二级页。悬浮面板里推面板子页，别处推新样式页（拿不到导航就套一个导航弹出来）
+@interface WCGSettingsViewController (WCGLeavePage)
+- (void)wcgOpenLeavePage;
+@end
+@implementation WCGSettingsViewController (WCGLeavePage)
+- (void)wcgOpenLeavePage {
+    UINavigationController *nav = self.navigationController;
+    if ([self isKindOfClass:[WCGPanelPageController class]] && nav) {
+        WCGPanelPageController *p = [WCGPanelPageController new];
+        p.wcgLeave = YES;
+        [nav pushViewController:p animated:YES];
+        return;
+    }
+    WCGStyledSettingsController *p = [WCGStyledSettingsController new];
+    p.wcgMode = WCGSettingsModeLeave;
+    if (nav) { [nav pushViewController:p animated:YES]; return; }
+    UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:p];
+    [self presentViewController:n animated:YES completion:nil];
+}
+@end

@@ -530,6 +530,7 @@ void WCGLeaveHooksInstall(void);
 BOOL WCGHideAIEmojiEnabled(void);
 void WCGEmojiSearchVCSeen(UIViewController *vc);
 void WCGEmojiAIHooksInstallLearned(void);
+void WCGEmojiPresentSeen(UIViewController *presenter, UIViewController *vc);   // 0.1-1
 
 // 0.1-0：移除截图「AI处理」（src/ScreenshotAI.xm；开关 tag 61）
 BOOL WCGNoScreenshotAIEnabled(void);
