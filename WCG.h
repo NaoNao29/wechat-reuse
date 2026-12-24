@@ -554,6 +554,13 @@ NSString *WCGLeaveColorKey(NSInteger part, BOOL dark);
 void WCGLeaveTipCellApply(UITableViewCell *cell);
 void WCGLeaveTipRefreshVisible(void);
 void WCGLeaveResetRecord(void);   // 0.1-2b：清空退群监控的持久基线 + 已报名单
+// 0.1-2g：RichTextView 排版时改色（src/Bubble.xm 装钩子；退群提示的上下文 / 改色在 src/LeaveMonitor.xm）
+#define kWCGRichColorChangedNote @"WCGRichColorChangedNote"
+void WCGRichColorInstall(void);
+void WCGRichColorInstallIfNeeded(void);
+void WCGRichColorChanged(void);
+NSDictionary *WCGLeaveRichCtx(UIView *rich);
+NSAttributedString *WCGLeaveRecolorAS(NSAttributedString *as, NSDictionary *ctx, const char *via);
 
 // 0.1-0：聊天页液态玻璃（src/ChatGlass.xm；开关 tag 62）
 extern NSUInteger gWCGChatGlassTouchedN;

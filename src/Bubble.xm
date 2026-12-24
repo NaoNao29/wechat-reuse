@@ -5,6 +5,7 @@
 
 #import "WCG.h"
 #import <substrate.h>
+#import <dlfcn.h>
 
 // 本文件内部的前置声明（原来在 Tweak.xm 开头）
 static void WCGBubbleApplyEx(UIView *cell, BOOL propagate);
@@ -507,10 +508,292 @@ static void WCGBubbleTextColor(UIView *cell, BOOL want, BOOL dark, BOOL isSelf) 
 static void WCGBubbleTextSync(UIView *cell) {
     BOOL dark = (cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     BOOL any = WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil;
-    if (any) WCGBubbleTextCfgLog(dark);
+    if (any) { WCGBubbleTextCfgLog(dark); WCGRichColorInstall(); }   // 0.1-2g：排版时改色的钩子（第一次有颜色时装）
     BOOL isSender = NO;
     @try { id vm = [(CommonMessageCellView *)cell viewModel]; if (vm) isSender = [(BaseMessageViewModel *)vm isSender]; } @catch (__unused id e) {}
     WCGBubbleTextColor(cell, YES, dark, isSender);   // 没设颜色 = 换回（以前改过的话）
+}
+// ================= 0.1-2g 第 1 项：文字颜色在「排版时」改（RichTextView 自己的排版 / 绘制入口）=================
+// 0.1-2f 还是布局后改 RichTextView 存的富文本 / textColor，微信一重画（异步绘制任务按它自己的 content + styles 重新排版）就被盖回去。
+// 现在改在源头：RichTextView（头文件：异步渲染 layerClass + newAsyncDisplayTask）的这些入口在执行期间，本线程挂一个「上色上下文」：
+//   setContent: / setArrStyles:withContent: / setContent:TargetParserString: / setAttributedText: / layoutSubviews / newAsyncDisplayTask
+//   （异步任务的 display 块也包一层，后台线程画的时候同样挂着）/ drawRect: / displayLayer:；方法都运行时核对签名，没有就跳过；
+// 上下文挂着时，CoreText 的 CTFramesetterCreateWithAttributedString / CTTypesetterCreateWithAttributedString / CTLineCreateWithAttributedString
+//   （dlsym + MSHookFunction，不链 CoreText）拿到的富文本先改色再交给原函数：
+//   • 文字消息（祖先是 TextMessageCellView）：正文色（字数最多的那种前景色，无色段也算）→ WCGlowBubbleTextColorLight/Dark（按特征深浅），
+//     有 NSLink 的段 / 别的颜色（@ 人、网址、高亮）不动；我的和对方的同一个颜色（只有这两个键）；
+//   • 退群提示（祖先是系统消息 cell，消息是我们记着的 10002 提示）：交给 WCGLeaveRecolorAS（LeaveMonitor.xm，按记录里的名字 / 时间串分段）。
+// 上下文在主线程算（找祖先 cell、读偏好），异步 display 块里用的是创建任务时算好的那份。没设任何颜色 = 不挂上下文（原样）。
+// 原来布局后的那条路（WCGBubbleTextSync → 富文本 ivar / setTextColor）留着当后备。设置改了 → WCGRichColorChanged()：发通知
+//   kWCGRichColorChangedNote，聊天页可见 RichTextView 标「要重排」（下次 set* 先喂一次空内容破掉它的缓存）+ setNeedsDisplay，表格 reloadData。
+// 诊断：`rich color hooks ct=… rv=…`（装的时候一次）；`bubble text apply via=<入口> self= main=#前->#后`、`leave tip color via=<入口> …`（各 3 秒最多一行）。
+static __thread const void *gWCGRCCtx = NULL;       // 本线程当前的上色上下文（NSDictionary，调用方的栈上强引用保活）
+static __thread const char *gWCGRCVia = NULL;       // 当前入口名（诊断）
+static BOOL gWCGRCInstalled = NO;
+static char kWCGRCDirtyKey;                          // RichTextView 上：设置改了，下次 set* 先破缓存
+static NSMutableDictionary<NSString *, NSValue *> *gWCGRCOrig;   // 「类|方法」→ 原 IMP
+static IMP WCGRCOrigFor(id self, SEL _cmd) {
+    for (Class c = object_getClass(self); c; c = class_getSuperclass(c)) {
+        NSValue *v = gWCGRCOrig[[NSString stringWithFormat:@"%s|%s", class_getName(c), sel_getName(_cmd)]];
+        if (v) return (IMP)v.pointerValue;
+    }
+    return NULL;
+}
+static BOOL WCGRCAnyLeaveColor(void) {
+    if (!WCGLeaveMonitorEnabled()) return NO;
+    for (NSInteger p = 0; p < 3; p++) for (int d = 0; d < 2; d++) { id v = WCGPrefCachedObject(WCGLeaveColorKey(p, d)); if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return YES; }
+    return NO;
+}
+// 主线程：rich 该用的上色上下文（nil = 不改）
+static NSDictionary *WCGRCCtxFor(UIView *rich) {
+    if (![rich isKindOfClass:[UIView class]]) return nil;
+    BOOL anyB = WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil;
+    if (anyB) {
+        static Class textCls = nil;
+        if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
+        UIView *cell = nil;
+        int d = 0;
+        for (UIView *v = rich.superview; v && d < 8 && textCls; v = v.superview, d++) if ([v isKindOfClass:textCls]) { cell = v; break; }
+        if (cell) {
+            BOOL dark = cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+            UIColor *c = dark ? WCGBubbleTextCustomDark() : WCGBubbleTextCustomLight();
+            if (!c) return nil;
+            BOOL isSelf = NO;
+            @try { id vm = [(CommonMessageCellView *)cell viewModel]; if (vm) isSelf = [(BaseMessageViewModel *)vm isSender]; } @catch (__unused id e) {}
+            return @{@"k": @"b", @"c": c, @"self": @(isSelf), @"dark": @(dark)};
+        }
+    }
+    if (WCGRCAnyLeaveColor()) return WCGLeaveRichCtx(rich);
+    return nil;
+}
+static BOOL WCGRCLogOK(CFTimeInterval *last) {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - *last < 3) return NO;
+    *last = now; return YES;
+}
+// 改色（任何线程）；返回 nil = 不用换
+static NSAttributedString *WCGRCRecolor(NSAttributedString *as, NSDictionary *ctx) {
+    if (![as isKindOfClass:[NSAttributedString class]] || !as.length) return nil;
+    const char *via = gWCGRCVia ?: "?";
+    if ([ctx[@"k"] isEqualToString:@"l"]) return WCGLeaveRecolorAS(as, ctx, via);
+    UIColor *want = ctx[@"c"];
+    if (!want) return nil;
+    UIColor *mainC = nil;
+    NSString *mainHex = WCGAttrMainHex(as, &mainC);
+    NSString *wantHex = WCGColorHex(want);
+    if (!mainHex || [mainHex isEqualToString:wantHex]) return nil;
+    NSAttributedString *out = WCGAttrRecolor(as, mainHex, want);
+    static CFTimeInterval last = 0;
+    if (WCGRCLogOK(&last)) WCGDiagLog([NSString stringWithFormat:@"bubble text apply via=%s self=%d dark=%d main=%@->%@ len=%lu", via, [ctx[@"self"] boolValue], [ctx[@"dark"] boolValue], mainHex, WCGAttrMainHex(out, NULL), (unsigned long)as.length]);
+    return out;
+}
+// CoreText 三个入口（同一个签名：一个 CFAttributedStringRef 进、一个 CF 对象出）
+typedef const void *(*WCGRCCTFn)(CFAttributedStringRef);
+static WCGRCCTFn gWCGRCOrigFS = NULL, gWCGRCOrigTS = NULL, gWCGRCOrigLine = NULL;
+static const void *WCGRCCTCall(WCGRCCTFn o, CFAttributedStringRef s) {
+    const void *ctxp = gWCGRCCtx;
+    if (!ctxp || !s || !o) return o ? o(s) : NULL;
+    const void *r = NULL;
+    gWCGRCCtx = NULL;   // 改色期间不再进来
+    @autoreleasepool {
+        NSAttributedString *n = nil;
+        @try { n = WCGRCRecolor((__bridge NSAttributedString *)s, (__bridge NSDictionary *)ctxp); } @catch (__unused NSException *e) { n = nil; }
+        r = o(n ? (__bridge CFAttributedStringRef)n : s);
+    }
+    gWCGRCCtx = ctxp;
+    return r;
+}
+static const void *WCGRCHookFS(CFAttributedStringRef s) { return WCGRCCTCall(gWCGRCOrigFS, s); }
+static const void *WCGRCHookTS(CFAttributedStringRef s) { return WCGRCCTCall(gWCGRCOrigTS, s); }
+static const void *WCGRCHookLine(CFAttributedStringRef s) { return WCGRCCTCall(gWCGRCOrigLine, s); }
+// 挂上下文执行一段（主线程入口用）
+#define WCG_RC_WITH(SELF, VIA, ...) do { \
+    NSDictionary *rcctx_ = nil; @try { rcctx_ = WCGRCCtxFor((UIView *)(SELF)); } @catch (__unused NSException *e) { rcctx_ = nil; } \
+    const void *rcprev_ = gWCGRCCtx; const char *rcpv_ = gWCGRCVia; \
+    if (rcctx_) { gWCGRCCtx = (__bridge const void *)rcctx_; gWCGRCVia = (VIA); } \
+    __VA_ARGS__; \
+    gWCGRCCtx = rcprev_; gWCGRCVia = rcpv_; \
+} while (0)
+// 设置改了：先喂一次空内容破掉 RichTextView 的排版缓存（只在标了「要重排」的视图上、只一次）
+static BOOL WCGRCTakeDirty(id self) {
+    if (!objc_getAssociatedObject(self, &kWCGRCDirtyKey)) return NO;
+    objc_setAssociatedObject(self, &kWCGRCDirtyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+static void WCGRCHookSet1(id self, SEL _cmd, id a) {
+    IMP o = WCGRCOrigFor(self, _cmd);
+    if (!o) return;
+    WCG_RC_WITH(self, sel_getName(_cmd), {
+        if (a && WCGRCTakeDirty(self)) ((void (*)(id, SEL, id))o)(self, _cmd, [a isKindOfClass:[NSAttributedString class]] ? [[NSAttributedString alloc] initWithString:@" "] : @" ");
+        ((void (*)(id, SEL, id))o)(self, _cmd, a);
+    });
+}
+static void WCGRCHookSet2(id self, SEL _cmd, id a, id b) {
+    IMP o = WCGRCOrigFor(self, _cmd);
+    if (!o) return;
+    WCG_RC_WITH(self, sel_getName(_cmd), { ((void (*)(id, SEL, id, id))o)(self, _cmd, a, b); });
+}
+static BOOL WCGRCHookSet2B(id self, SEL _cmd, id a, id b) {
+    IMP o = WCGRCOrigFor(self, _cmd);
+    if (!o) return NO;
+    BOOL r = NO;
+    WCG_RC_WITH(self, sel_getName(_cmd), { r = ((BOOL (*)(id, SEL, id, id))o)(self, _cmd, a, b); });
+    return r;
+}
+static void WCGRCHookPass1(id self, SEL _cmd, id a) {
+    IMP o = WCGRCOrigFor(self, _cmd);
+    if (!o) return;
+    WCG_RC_WITH(self, sel_getName(_cmd), { ((void (*)(id, SEL, id))o)(self, _cmd, a); });
+}
+static void WCGRCHookVoid0(id self, SEL _cmd) {
+    IMP o = WCGRCOrigFor(self, _cmd);
+    if (!o) return;
+    WCG_RC_WITH(self, sel_getName(_cmd), { ((void (*)(id, SEL))o)(self, _cmd); });
+}
+static void WCGRCHookDrawRect(id self, SEL _cmd, CGRect r) {
+    IMP o = WCGRCOrigFor(self, _cmd);
+    if (!o) return;
+    WCG_RC_WITH(self, "drawRect:", { ((void (*)(id, SEL, CGRect))o)(self, _cmd, r); });
+}
+// 块的签名（Block ABI：flags 第 30 位 = 有签名，第 25 位 = 有 copy/dispose）
+static const char *WCGRCBlockSig(id blk) {
+    struct WCGBlk { void *isa; int flags; int reserved; void *invoke; struct { unsigned long r, size; const void *rest[]; } *desc; };
+    struct WCGBlk *b = (__bridge struct WCGBlk *)blk;
+    if (!b || !(b->flags & (1 << 30)) || !b->desc) return NULL;
+    int i = (b->flags & (1 << 25)) ? 2 : 0;
+    return (const char *)b->desc->rest[i];
+}
+typedef void (^WCGRCDisplayBlk)(CGContextRef, CGSize, BOOL (^)(void));
+static id WCGRCHookTask(id self, SEL _cmd) {
+    IMP o = WCGRCOrigFor(self, _cmd);
+    if (!o) return nil;
+    __block id task = nil;
+    WCG_RC_WITH(self, "newAsyncDisplayTask", { task = ((id (*)(id, SEL))o)(self, _cmd); });
+    NSDictionary *ctx = nil;
+    @try { ctx = WCGRCCtxFor((UIView *)self); } @catch (__unused NSException *e) { ctx = nil; }
+    if (!ctx || !task) return task;
+    @try {
+        SEL g = NSSelectorFromString(@"display"), s = NSSelectorFromString(@"setDisplay:");
+        if (![task respondsToSelector:g] || ![task respondsToSelector:s]) return task;
+        id blk = ((id (*)(id, SEL))objc_msgSend)(task, g);
+        const char *sig = blk ? WCGRCBlockSig(blk) : NULL;
+        if (!sig || sig[0] != 'v' || !strstr(sig, "CGContext")) {
+            static BOOL said = NO;
+            if (!said) { said = YES; WCGDiagLog([NSString stringWithFormat:@"rich color task display sig=%s (not wrapped) task=%@", sig ?: "none", NSStringFromClass([task class])]); }
+            return task;
+        }
+        WCGRCDisplayBlk orig = blk;
+        WCGRCDisplayBlk wrap = ^(CGContextRef c, CGSize sz, BOOL (^ic)(void)) {
+            const void *prev = gWCGRCCtx; const char *pv = gWCGRCVia;
+            gWCGRCCtx = (__bridge const void *)ctx; gWCGRCVia = "asyncDisplay";
+            orig(c, sz, ic);
+            gWCGRCCtx = prev; gWCGRCVia = pv;
+        };
+        ((void (*)(id, SEL, id))objc_msgSend)(task, s, wrap);
+    } @catch (__unused NSException *e) {}
+    return task;
+}
+// 编码比较时去掉偏移数字
+static NSString *WCGRCEncNoDigits(const char *e) {
+    NSMutableString *m = [NSMutableString string];
+    for (const char *p = e; p && *p; p++) if (*p < '0' || *p > '9') [m appendFormat:@"%c", *p];
+    return m;
+}
+static NSString *WCGRCHookOne(Class cls, NSString *sn, NSArray<NSString *> *encs, IMP repl) {
+    SEL sel = NSSelectorFromString(sn);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return nil;
+    NSString *enc = WCGRCEncNoDigits(method_getTypeEncoding(m));
+    if (![encs containsObject:enc]) return [NSString stringWithFormat:@"%@(enc %@)", sn, enc];
+    Class owner = nil;
+    for (Class c = cls; c && !owner; c = class_getSuperclass(c)) {
+        unsigned n = 0;
+        Method *ml = class_copyMethodList(c, &n);
+        for (unsigned i = 0; i < n; i++) if (method_getName(ml[i]) == sel) { owner = c; break; }
+        free(ml);
+    }
+    NSString *on = NSStringFromClass(owner);
+    if (!owner || [on hasPrefix:@"UI"] || [on hasPrefix:@"_UI"] || [on hasPrefix:@"NS"] || [on hasPrefix:@"CA"]) return nil;
+    NSString *k = [NSString stringWithFormat:@"%@|%@", on, sn];
+    if (gWCGRCOrig[k]) return nil;
+    IMP orig = NULL;
+    @try { MSHookMessageEx(owner, sel, repl, &orig); } @catch (__unused NSException *e) { orig = NULL; }
+    if (!orig) return nil;
+    gWCGRCOrig[k] = [NSValue valueWithPointer:(const void *)orig];
+    return k;
+}
+static void WCGRCReloadVisible(void) {
+    @try {
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            UIViewController *chat = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
+            UITableView *tv = chat.isViewLoaded ? WCGFindTableView(chat.view) : nil;
+            if (!tv) continue;
+            Class rc = NSClassFromString(@"RichTextView");
+            for (UITableViewCell *cell in tv.visibleCells) {
+                NSMutableArray *st = [NSMutableArray arrayWithObject:cell.contentView];
+                int n = 0;
+                while (st.count && n++ < 200) {
+                    UIView *v = st.lastObject; [st removeLastObject];
+                    if (rc && [v isKindOfClass:rc]) { objc_setAssociatedObject(v, &kWCGRCDirtyKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [v setNeedsLayout]; [v setNeedsDisplay]; [v.layer setNeedsDisplay]; continue; }
+                    [st addObjectsFromArray:v.subviews];
+                }
+            }
+            [tv reloadData];
+        }
+    } @catch (__unused NSException *e) {}
+}
+void WCGRichColorInstall(void) {
+    if (gWCGRCInstalled) return;
+    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ WCGRichColorInstall(); }); return; }
+    Class rc = NSClassFromString(@"RichTextView");
+    if (!rc) return;
+    gWCGRCInstalled = YES;
+    gWCGRCOrig = [NSMutableDictionary dictionary];
+    NSMutableArray *ct = [NSMutableArray array], *rv = [NSMutableArray array];
+    struct { const char *name; WCGRCCTFn *orig; void *repl; } fns[] = {
+        {"CTFramesetterCreateWithAttributedString", &gWCGRCOrigFS, (void *)WCGRCHookFS},
+        {"CTTypesetterCreateWithAttributedString", &gWCGRCOrigTS, (void *)WCGRCHookTS},
+        {"CTLineCreateWithAttributedString", &gWCGRCOrigLine, (void *)WCGRCHookLine},
+    };
+    for (size_t i = 0; i < sizeof(fns) / sizeof(fns[0]); i++) {
+        void *sym = dlsym(RTLD_DEFAULT, fns[i].name);
+        if (!sym) continue;
+        void *o = NULL;
+        MSHookFunction(sym, fns[i].repl, &o);
+        if (o) { *fns[i].orig = (WCGRCCTFn)o; [ct addObject:[NSString stringWithUTF8String:fns[i].name + 2]]; }
+    }
+    NSArray *specs = @[
+        @[@"setContent:", @[@"v@:@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet1]],
+        @[@"setAttributedText:", @[@"v@:@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet1]],
+        @[@"setArrStyles:withContent:", @[@"v@:@@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet2]],
+        @[@"setContent:TargetParserString:", @[@"B@:@@", @"c@:@@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet2B]],
+        @[@"layoutSubviews", @[@"v@:"], [NSValue valueWithPointer:(const void *)WCGRCHookVoid0]],
+        @[@"forceDisplayInSync", @[@"v@:"], [NSValue valueWithPointer:(const void *)WCGRCHookVoid0]],
+        @[@"newAsyncDisplayTask", @[@"@@:"], [NSValue valueWithPointer:(const void *)WCGRCHookTask]],
+        @[@"drawRect:", @[@"v@:{CGRect={CGPoint=dd}{CGSize=dd}}"], [NSValue valueWithPointer:(const void *)WCGRCHookDrawRect]],
+        @[@"displayLayer:", @[@"v@:@"], [NSValue valueWithPointer:(const void *)WCGRCHookPass1]],
+    ];
+    for (NSArray *sp in specs) {
+        NSString *r = nil;
+        @try { r = WCGRCHookOne(rc, sp[0], sp[1], (IMP)[sp[2] pointerValue]); } @catch (__unused NSException *e) { r = nil; }
+        if (r) [rv addObject:r];
+    }
+    WCGDiagLog([NSString stringWithFormat:@"rich color hooks ct=%@ rv=%@", ct.count ? [ct componentsJoinedByString:@","] : @"none", rv.count ? [rv componentsJoinedByString:@","] : @"none"]);
+    [[NSNotificationCenter defaultCenter] addObserverForName:kWCGRichColorChangedNote object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { WCGRCReloadVisible(); }];
+    WCGRCReloadVisible();   // 已经排好的那几条重排一次
+}
+// 设置改了（气泡文字颜色 / 退群提示颜色）：没装就装（有颜色才装），再发通知重排可见消息
+void WCGRichColorChanged(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BOOL any = WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil || WCGRCAnyLeaveColor();
+        if (any && !gWCGRCInstalled) { WCGRichColorInstall(); return; }   // 装完自己会重排
+        if (gWCGRCInstalled) [[NSNotificationCenter defaultCenter] postNotificationName:kWCGRichColorChangedNote object:nil];
+    });
+}
+// 启动时：设过颜色就装（WCGLazyHooksCheck 调）
+void WCGRichColorInstallIfNeeded(void) {
+    if (gWCGRCInstalled) return;
+    if (WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil || WCGRCAnyLeaveColor()) WCGRichColorInstall();
 }
 static UIVisualEffectView *WCGBubbleGlassMake(UIColor *tint, NSString **via) {
     UIVisualEffect *eff = nil;

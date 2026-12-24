@@ -1150,14 +1150,14 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     [alert addAction:[UIAlertAction actionWithTitle:@"自动" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         WCGSetPref(key, nil);
         [weakSelf.tableView reloadData];
-        WCGBubbleRefreshVisible();
+        WCGBubbleRefreshVisible(); WCGRichColorChanged();   // 0.1-2g
     }]];
     for (NSArray *p in WCGBubbleTextColorPresets()) {
         NSString *hex = p[1];
         [alert addAction:[UIAlertAction actionWithTitle:p[0] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WCGSetPref(key, hex);
             [weakSelf.tableView reloadData];
-            WCGBubbleRefreshVisible();
+            WCGBubbleRefreshVisible(); WCGRichColorChanged();   // 0.1-2g
         }]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:@"自定义…" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
@@ -1218,6 +1218,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     [self.tableView reloadData];
     if ([key hasPrefix:@"WCGlowLeave"]) WCGLeaveTipRefreshVisible();   // 0.1-0：退群提示颜色也用这个取色器
     else WCGBubbleRefreshVisible();
+    if ([key hasPrefix:@"WCGlowBubbleTextColor"]) WCGRichColorChanged();   // 0.1-2g：排版时改色，重排可见消息
 }
 - (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)p { [self wcgSaveBubbleColorFromPicker:p]; }
 - (void)colorPickerViewController:(UIColorPickerViewController *)p didSelectColor:(UIColor *)color continuously:(BOOL)continuously {

@@ -452,6 +452,167 @@ static CGRect WCGInMsgLayout(UIView *tool, UIView *voice, UIView *emoji, UIView 
     WCGInTextInset(tool, grow, pillT);
     return pillT;
 }
+// ================= 0.1-2g 第 3 项：多行输入框自动长高（tag 62「信息」排法）=================
+// 用户：多行时输入框不长高。我们的排法把输入框（MMGrowTextView）钉成更窄（X / 宽，0.1-2d）、文字视图 textContainerInset.left 也改了，
+// 推断：微信按它自己的宽度量行数（我们窄了 → 字已经折行，微信还当一行，不长高，只在里面滚）。胶囊 / 玻璃 / 边缘模糊本来就跟着输入框 frame，
+// 高度我们从来不钉（WCGPin 只钉 X / 宽 / 中心）。现在「信息」排法、文字模式下每次排完量一次：
+//   • 行数 = 文字视图 sizeThatFits（当前宽）÷ 行高，最多 5 行；一行时记下 输入框高 / 一行的量（kWCGInGrow1Key）；
+//   • 想要的输入框高 = 一行时的高 + (min(量, 5 行) − 一行的量)；微信自己长到了（差 ≤ 2pt）就不管（via=wechat）；
+//   • 不够 → 下一轮主线程依次试：输入框 refreshHeight（v@:，HPGrowingTextView 那套，核对）→ 代理 growingTextView:willChangeHeight:（v@:@d/f，核对）
+//     + 设输入框高 + growingTextView:didChangeHeight:（有就调）→ 都没用：我们自己长：输入栏 frame 往上长（底边不动）、输入框高跟着（kWCGInGrowOursKey 记着，
+//     字删少了按同样的路缩回）；每个目标高最多试 3 次；
+//   • 超过 5 行：文字视图 scrollEnabled YES（里面滚）；
+//   • 之后输入栏 setNeedsLayout（胶囊 / 玻璃 / 按钮跟最后一行 / tag 65 底部模糊跟着重排）、聊天表格 setNeedsLayout（底部 inset 跟输入栏底边）。
+//   语音模式（按住说话）不进来，0.1-2f 的切换锁不动。
+// 诊断：`chat input grow api grow=<方法> del=<类>:<方法>`（一次）；`chat input grow lines= need= want= grow=前->后 via=wechat|refreshHeight|delegate|own|fail`（变了才记，2 秒最多一行）。
+static char kWCGInGrow1Key;      // 输入栏上：@[一行时输入框高, 一行的量]
+static char kWCGInGrowOursKey;   // 输入栏上：@[我们自己长出来的量, 当时设的输入框高]（微信把高度改回去了 = 作废）
+static char kWCGInGrowTryKey;    // 输入栏上：@[目标高, 试过次数]
+static char kWCGInGrowObsKey;    // 文字视图上：装过文字变化通知
+static void WCGInAutoGrow(UIView *tool, UIView *grow);
+static void WCGInGrowApiDump(UIView *grow) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSMutableArray *gm = [NSMutableArray array], *dm = [NSMutableArray array];
+    NSArray *keys = @[@"eight", @"ines", @"grow", @"Grow", @"resize", @"refresh"];
+    void (^scan)(Class, NSMutableArray *) = ^(Class c0, NSMutableArray *out) {
+        for (Class c = c0; c && c != [UIView class] && c != [NSObject class] && c != [UIViewController class]; c = class_getSuperclass(c)) {
+            unsigned n = 0;
+            Method *ml = class_copyMethodList(c, &n);
+            for (unsigned i = 0; i < n && out.count < 40; i++) {
+                NSString *s = NSStringFromSelector(method_getName(ml[i]));
+                for (NSString *k in keys) if ([s rangeOfString:k].location != NSNotFound) { [out addObject:[NSString stringWithFormat:@"%@(%s)", s, method_getTypeEncoding(ml[i])]]; break; }
+            }
+            free(ml);
+        }
+    };
+    scan([grow class], gm);
+    id del = nil;
+    @try { if ([grow respondsToSelector:@selector(delegate)]) del = [(id)grow delegate]; } @catch (__unused NSException *e) { del = nil; }
+    if (del) scan([del class], dm);
+    WCGDiagLog([NSString stringWithFormat:@"chat input grow api grow=%@ del=%@:%@", [gm componentsJoinedByString:@" "], del ? NSStringFromClass([del class]) : @"-", [dm componentsJoinedByString:@" "]]);
+}
+static void WCGInGrowLog(NSString *s) {
+    static NSString *lastS = nil;
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if ([s isEqualToString:lastS ?: @""] || now - last < 2) return;
+    lastS = s; last = now;
+    WCGDiagLog(s);
+}
+static CGFloat WCGInGrowOursGet(UIView *tool, UIView *grow) {
+    NSArray *o = objc_getAssociatedObject(tool, &kWCGInGrowOursKey);
+    if (!o) return 0;
+    if (grow && fabs([o[1] doubleValue] - grow.bounds.size.height) > 1) { objc_setAssociatedObject(tool, &kWCGInGrowOursKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return 0; }   // 微信重设过高度：我们长的那截已经没了
+    return [o[0] doubleValue];
+}
+static void WCGInGrowRelayout(UIView *tool) {
+    [tool setNeedsLayout];
+    UIViewController *vc = nil;
+    for (UIResponder *r = tool.nextResponder; r && !vc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) vc = (UIViewController *)r;
+    UITableView *tv = vc.isViewLoaded ? WCGFindTableView(vc.view) : nil;
+    [tv setNeedsLayout];
+}
+// 我们自己长 / 缩 d（输入栏往上，底边不动；输入框高跟着）
+static void WCGInGrowOwn(UIView *tool, UIView *grow, CGFloat d) {
+    CGRect tf = tool.frame;
+    tf.origin.y -= d; tf.size.height += d;
+    if (tf.size.height < 20) return;
+    tool.frame = tf;
+    CGRect gf = grow.frame;
+    gf.size.height += d;
+    grow.frame = gf;
+    CGFloat ours = WCGInGrowOursGet(tool, nil) + d;   // 读之前设的量（输入框高刚改过，不按高度核对）
+    objc_setAssociatedObject(tool, &kWCGInGrowOursKey, fabs(ours) < 0.5 ? nil : @[@(ours), @(grow.bounds.size.height)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void WCGInGrowDrive(UIView *tool, UIView *grow, CGFloat want, NSString *info) {
+    CGFloat h0 = grow.bounds.size.height;
+    NSString *via = @"fail";
+    @try {
+        SEL rh = NSSelectorFromString(@"refreshHeight");
+        Method m = class_getInstanceMethod([grow class], rh);
+        if (m && strcmp(method_getTypeEncoding(m) ?: "", "v16@0:8") == 0) {
+            ((void (*)(id, SEL))objc_msgSend)(grow, rh);
+            if (fabs(grow.bounds.size.height - want) <= 2) via = @"refreshHeight";
+        }
+        if ([via isEqualToString:@"fail"] && WCGInGrowOursGet(tool, grow) == 0) {
+            id del = [grow respondsToSelector:@selector(delegate)] ? [(id)grow delegate] : nil;
+            SEL wsel = NSSelectorFromString(@"growingTextView:willChangeHeight:"), dsel = NSSelectorFromString(@"growingTextView:didChangeHeight:");
+            Method wm = del ? class_getInstanceMethod([del class], wsel) : NULL;
+            const char *we = wm ? method_getTypeEncoding(wm) : NULL;
+            if (we && strstr(we, "@0:8@16")) {
+                CGFloat th0 = tool.bounds.size.height;
+                if (strstr(we, "d24")) ((void (*)(id, SEL, id, double))objc_msgSend)(del, wsel, grow, want);
+                else if (strstr(we, "f24")) ((void (*)(id, SEL, id, float))objc_msgSend)(del, wsel, grow, (float)want);
+                else we = NULL;
+                if (we) {
+                    CGRect gf = grow.frame; gf.size.height = want; grow.frame = gf;
+                    Method dm = class_getInstanceMethod([del class], dsel);
+                    const char *de = dm ? method_getTypeEncoding(dm) : NULL;
+                    if (de && strstr(de, "d24")) ((void (*)(id, SEL, id, double))objc_msgSend)(del, dsel, grow, want);
+                    else if (de && strstr(de, "f24")) ((void (*)(id, SEL, id, float))objc_msgSend)(del, dsel, grow, (float)want);
+                    if (fabs(tool.bounds.size.height - th0) > 1 || fabs(grow.bounds.size.height - want) <= 2) via = @"delegate";
+                }
+            }
+        }
+        if ([via isEqualToString:@"fail"]) {
+            WCGInGrowOwn(tool, grow, want - grow.bounds.size.height);
+            if (fabs(grow.bounds.size.height - want) <= 2) via = @"own";
+        }
+    } @catch (__unused NSException *e) { via = @"exc"; }
+    WCGInGrowRelayout(tool);
+    WCGInGrowLog([NSString stringWithFormat:@"chat input grow %@ want=%.0f grow=%.0f->%.0f via=%@ tool=%.0f ours=%.0f", info, want, h0, grow.bounds.size.height, via, tool.bounds.size.height, WCGInGrowOursGet(tool, grow)]);
+}
+static void WCGInAutoGrow(UIView *tool, UIView *grow) {
+    UITextView *tv = grow ? WCGFindTextViewInView(grow) : nil;
+    if (!tv || tv.bounds.size.width < 40 || !tool.window) return;
+    WCGInGrowApiDump(grow);
+    if (!objc_getAssociatedObject(tv, &kWCGInGrowObsKey)) {   // 打字时（微信可能不重排输入栏）也量一次
+        objc_setAssociatedObject(tv, &kWCGInGrowObsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *wtool = tool;
+        [[NSNotificationCenter defaultCenter] addObserverForName:UITextViewTextDidChangeNotification object:tv queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            UIView *t = wtool;
+            if (t && WCGChatGlassEnabled()) { UIView *g = WCGInputGrowView(t); if (g) WCGInAutoGrow(t, g); }
+        }];
+    }
+    if ([objc_getAssociatedObject(tool, &kWCGInModeKey) intValue] == 2) return;   // 语音模式不管
+    CGFloat lineH = tv.font.lineHeight > 1 ? tv.font.lineHeight : 20;
+    UIEdgeInsets in = tv.textContainerInset;
+    CGFloat pad = in.top + in.bottom;
+    CGFloat need = ceil([tv sizeThatFits:CGSizeMake(tv.bounds.size.width, CGFLOAT_MAX)].height);
+    int lines = MAX(1, (int)lround((need - pad) / lineH));
+    CGFloat need1 = ceil(lineH + pad), maxNeed = ceil(lineH * 5 + pad);
+    NSArray *one = objc_getAssociatedObject(tool, &kWCGInGrow1Key);
+    CGFloat ours = WCGInGrowOursGet(tool, grow);
+    if (lines <= 1 && fabs(ours) < 0.5) {
+        if (!one || fabs([one[0] doubleValue] - grow.bounds.size.height) > 0.5) { one = @[@(grow.bounds.size.height), @(need)]; objc_setAssociatedObject(tool, &kWCGInGrow1Key, one, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    }
+    if (!one) return;
+    CGFloat h1 = [one[0] doubleValue], n1 = MAX(need1 * 0.5, [one[1] doubleValue]);
+    BOOL over = need > maxNeed + 0.5;
+    if (over && !tv.scrollEnabled) tv.scrollEnabled = YES;
+    CGFloat want = round(h1 + MAX(0, MIN(need, maxNeed) - n1));
+    CGFloat gh = grow.bounds.size.height;
+    NSString *info = [NSString stringWithFormat:@"lines=%d%@ need=%.0f lineH=%.1f", MIN(lines, 5), over ? @"+scroll" : @"", need, lineH];
+    if (fabs(gh - want) <= 2) {
+        objc_setAssociatedObject(tool, &kWCGInGrowTryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (lines > 1 && fabs(ours) < 0.5) WCGInGrowLog([NSString stringWithFormat:@"chat input grow %@ want=%.0f grow=%.0f via=wechat", info, want, gh]);
+        return;
+    }
+    if (gh > want && fabs(ours) < 0.5) return;   // 比想要的高、又不是我们长的：微信自己的高度（引用条等），不缩
+    NSArray *tr = objc_getAssociatedObject(tool, &kWCGInGrowTryKey);
+    int tries = (tr && fabs([tr[0] doubleValue] - want) < 0.5) ? [tr[1] intValue] : 0;
+    if (tries >= 3) return;
+    objc_setAssociatedObject(tool, &kWCGInGrowTryKey, @[@(want), @(tries + 1)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *wtool = tool, *wgrow = grow;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *t = wtool, *g = wgrow;
+        if (!t || !g || !t.window) return;
+        if (fabs(g.bounds.size.height - want) <= 2) return;   // 这一轮微信自己长了
+        WCGInGrowDrive(t, g, want, info);
+    });
+}
 static void WCGChatInputGlassApply(UIView *tool) { WCGChatInputGlassApplyEx(tool, nil); }
 static int gWCGInApplyDepth = 0;   // 0.1-2e：hidden 回调改成同步后防重入
 static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate);
@@ -584,6 +745,9 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     BOOL msgStyle = !CGRectIsNull(msgPill);
     if (!msgStyle) {   // 0.1-2d：不再用「信息」排法：解钉、inset 换回、按住说话换回；0.1-2f：模式 / 上次胶囊清掉
         WCGInTalkRestore(tool); WCGInMsgUnpin(tool);
+        CGFloat gown = grow ? WCGInGrowOursGet(tool, grow) : 0;   // 0.1-2g：我们自己长出来的高度还回去
+        if (fabs(gown) >= 0.5) { WCGInGrowOwn(tool, grow, -gown); WCGInGrowRelayout(tool); }
+        objc_setAssociatedObject(tool, &kWCGInGrow1Key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(tool, &kWCGInModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(tool, &kWCGInLastPillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -599,6 +763,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
         if (WCGPinOnHidden(grow, cb)) WCGInPinNote(tool, grow);
         if (talk && WCGPinOnHidden(talk, cb)) WCGInPinNote(tool, talk);
     }
+    if (msgStyle && !talk && grow) { @try { WCGInAutoGrow(tool, grow); } @catch (__unused NSException *e) {} }   // 0.1-2g 第 3 项：多行自动长高
     static int msgLogN = 0;
     if (msgLogN < 3 && [gate isEqualToString:@"chatglass"]) { msgLogN++; UITextView *ltv = grow ? WCGFindTextViewInView(grow) : nil;
         WCGDiagLog([NSString stringWithFormat:@"chat input msg-style on=%d pill=%@ grow=%@ emoji=%@ tv=%@ inset=%@ pinned=%lu", msgStyle, NSStringFromCGRect(msgPill), grow ? NSStringFromCGRect(grow.frame) : @"-", emoji ? NSStringFromCGRect(emoji.frame) : @"-",

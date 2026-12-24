@@ -48,6 +48,7 @@ void WCGLazyHooksCheck(void) {
     if (WCGLeaveMonitorEnabled()) WCGLeaveHooksInstall();   // 0.0-9
     if (WCGHideAIEmojiEnabled()) WCGEmojiAIHooksInstallLearned();   // 0.1-0：上次认到的表情搜索页类
     if (WCGNoScreenshotAIEnabled()) WCGShotAIInstall();   // 0.1-0：截图通知 + 认到的「AI处理」浮窗类
+    WCGRichColorInstallIfNeeded();   // 0.1-2g：设过气泡文字 / 退群提示颜色才装（RichTextView 排版入口 + CoreText）
     if (WCGChatGlassEnabled()) WCGChatGlassInstall();   // 0.1-0：聊天页液态玻璃的聊天页钩子
 }
 void WCGPrefsSetup(void) {

@@ -662,7 +662,7 @@ static UIColor *WCGLeavePartColor(NSInteger part, UIView *v) {
     if (!hex.length && dark) hex = [[NSUserDefaults standardUserDefaults] stringForKey:WCGLeaveColorKey(part, NO)];
     return WCGLeaveHexColor(hex);
 }
-static void WCGLeaveRecolor(UIView *x, NSString *ts, int d) {
+static void WCGLeaveRecolor(UIView *x, NSString *ts, NSArray *names, int d) {
     if (d > 6) return;
     if ([NSStringFromClass([x class]) isEqualToString:@"RichTextView"]) {
         UIColor *nameC = WCGLeavePartColor(0, x), *textC = WCGLeavePartColor(2, x);
@@ -674,18 +674,133 @@ static void WCGLeaveRecolor(UIView *x, NSString *ts, int d) {
         UILabel *l = (UILabel *)x;
         UIColor *nameC = WCGLeavePartColor(0, x), *timeC = WCGLeavePartColor(1, x), *textC = WCGLeavePartColor(2, x);
         if ((nameC || timeC || textC) && l.attributedText.length) {
-            NSMutableAttributedString *m = [l.attributedText mutableCopy];
-            [m enumerateAttribute:NSForegroundColorAttributeName inRange:NSMakeRange(0, m.length) options:0 usingBlock:^(id val, NSRange r, BOOL *stop) {
-                CGFloat R = 0, G = 0, B = 0, A = 0; [(UIColor *)val getRed:&R green:&G blue:&B alpha:&A];
-                BOOL link = B > 0.6 && B > R + 0.2;   // 微信名字链接蓝
-                UIColor *c = link ? nameC : textC;
-                if (c) [m addAttribute:NSForegroundColorAttributeName value:c range:r];
-            }];
-            if (timeC && ts.length) { NSRange r = [m.string rangeOfString:ts]; if (r.location != NSNotFound) [m addAttribute:NSForegroundColorAttributeName value:timeC range:r]; }
-            if (![m isEqualToAttributedString:l.attributedText]) l.attributedText = m;
+            // 0.1-2g：名字按记录里的名字分段（不再靠「蓝色 = 链接」），和排版钩子同一套 WCGLeaveRecolorAS
+            NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithDictionary:@{@"k": @"l", @"names": names ?: @[], @"ts": ts ?: @""}];
+            if (nameC) ctx[@"nc"] = nameC;
+            if (timeC) ctx[@"tc"] = timeC;
+            if (textC) ctx[@"xc"] = textC;
+            NSAttributedString *m = WCGLeaveRecolorAS(l.attributedText, ctx, "label");
+            if (m) l.attributedText = m;
         } else if (textC && l.text.length) l.textColor = textC;
     }
-    for (UIView *c in x.subviews) WCGLeaveRecolor(c, ts, d + 1);
+    for (UIView *c in x.subviews) WCGLeaveRecolor(c, ts, names, d + 1);
+}
+// ================= 0.1-2g 第 2 项：退群提示颜色在排版时上 =================
+// 上面 WCGLeaveRecolor 是布局后改（setLinkColor: / setOTextColor: / UILabel 富文本），微信一重画就盖回，「蓝色 = 名字」也靠不住。
+// 现在走 Bubble.xm 的 RichTextView 排版钩子：RichTextView 的 set* / 异步绘制入口执行时，WCGLeaveRichCtx 认出「祖先是系统消息 cell、
+// 消息是我们记着的 10002 提示」→ 上下文里带 名字（记录 n）/ 时间串（记录 t）/ 三种颜色（按 rich 的特征深浅；深色没设退回浅色）；
+// CoreText 拿到富文本时 WCGLeaveRecolorAS 分段：名字 = 记录里每个名字出现的位置 ∪ 带 NSLink 的段 ∪（都没命中时）不是多数色的段；
+// 时间 = 时间串出现的位置；其他 = 剩下的。没设的那种颜色不动。WCGLeaveRecolor 留着当后备（UILabel 分支改用名字分段，不再看蓝色）。
+// 诊断 `leave tip color via=<入口> names= nameHit= tsHit= name= time= text=`（3 秒最多一行）。
+static NSString *WCGLeaveHexOf(UIColor *c) {
+    if (!c) return @"nil";
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![c getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 0; if ([c getWhite:&w alpha:&a]) r = g = b = w; else return @"?"; }
+    return [NSString stringWithFormat:@"#%02X%02X%02X", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255)];
+}
+static UIColor *WCGLeaveAttrColor(NSDictionary *a) {
+    id c = a[NSForegroundColorAttributeName];
+    if ([c isKindOfClass:[UIColor class]]) return c;
+    id cg = a[@"CTForegroundColor"];
+    if (cg && CFGetTypeID((__bridge CFTypeRef)cg) == CGColorGetTypeID()) return [UIColor colorWithCGColor:(__bridge CGColorRef)cg];
+    return nil;
+}
+static UIColor *WCGLeavePartColorDark(NSInteger part, BOOL dark) {
+    NSString *hex = WCGPrefCachedObject(WCGLeaveColorKey(part, dark));
+    if ((![hex isKindOfClass:[NSString class]] || !hex.length) && dark) hex = WCGPrefCachedObject(WCGLeaveColorKey(part, NO));
+    return [hex isKindOfClass:[NSString class]] ? WCGLeaveHexColor(hex) : nil;
+}
+NSDictionary *WCGLeaveRichCtx(UIView *rich) {
+    if (!WCGLeaveMonitorEnabled() || ![rich isKindOfClass:[UIView class]]) return nil;
+    UITableViewCell *cell = nil;
+    BOOL sys = NO;
+    int d = 0;
+    for (UIView *v = rich.superview; v && d < 10 && !cell; v = v.superview, d++) {
+        if (!sys && [NSStringFromClass([v class]) rangeOfString:@"SystemMessage"].location != NSNotFound) sys = YES;
+        if ([v isKindOfClass:[UITableViewCell class]]) cell = (UITableViewCell *)v;
+    }
+    if (!cell || !sys) return nil;
+    id wrap = nil;
+    UIView *mv = WCGLeaveMsgViewOf(cell, &wrap);
+    if (!mv || !wrap) return nil;
+    NSString *content = nil;
+    @try {
+        if ([[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue] != 10002) return nil;
+        content = [wrap valueForKey:@"m_nsContent"];
+    } @catch (__unused NSException *e) { return nil; }
+    if (![content isKindOfClass:[NSString class]]) return nil;
+    WCGLeaveTipsLoad();
+    NSDictionary *e = gWCGLeaveTips[content];
+    if (!e) return nil;
+    BOOL dark = rich.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    UIColor *nameC = WCGLeavePartColorDark(0, dark), *timeC = WCGLeavePartColorDark(1, dark), *textC = WCGLeavePartColorDark(2, dark);
+    if (!nameC && !timeC && !textC) return nil;
+    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithDictionary:@{@"k": @"l", @"names": [e[@"n"] isKindOfClass:[NSArray class]] ? e[@"n"] : @[], @"ts": [e[@"t"] isKindOfClass:[NSString class]] ? e[@"t"] : @"", @"dark": @(dark)}];
+    if (nameC) ctx[@"nc"] = nameC;
+    if (timeC) ctx[@"tc"] = timeC;
+    if (textC) ctx[@"xc"] = textC;
+    return ctx;
+}
+// 名字 / 时间的位置（各自所有出现）
+static void WCGLeaveRangesOf(NSString *s, NSString *sub, NSMutableIndexSet *out) {
+    if (!sub.length) return;
+    NSRange r = NSMakeRange(0, s.length);
+    while (r.length) {
+        NSRange f = [s rangeOfString:sub options:0 range:r];
+        if (f.location == NSNotFound) break;
+        [out addIndexesInRange:f];
+        NSUInteger nx = NSMaxRange(f);
+        r = NSMakeRange(nx, s.length - nx);
+    }
+}
+static void WCGLeavePaint(NSMutableAttributedString *m, NSIndexSet *idx, UIColor *c) {
+    if (!c) return;
+    [idx enumerateRangesUsingBlock:^(NSRange r, __unused BOOL *stop) {
+        [m addAttribute:NSForegroundColorAttributeName value:c range:r];
+        [m addAttribute:@"CTForegroundColor" value:(__bridge id)c.CGColor range:r];
+    }];
+}
+// 分段：names / tsIdx / 其他（任何线程）
+static void WCGLeaveSplit(NSAttributedString *as, NSArray *names, NSString *ts, NSMutableIndexSet *nameIdx, NSMutableIndexSet *tsIdx, NSUInteger *nameHit) {
+    NSString *s = as.string;
+    for (NSString *n in names) if ([n isKindOfClass:[NSString class]]) WCGLeaveRangesOf(s, n, nameIdx);
+    *nameHit = nameIdx.count;
+    [as enumerateAttribute:NSLinkAttributeName inRange:NSMakeRange(0, as.length) options:0 usingBlock:^(id v, NSRange r, __unused BOOL *stop) { if (v) [nameIdx addIndexesInRange:r]; }];
+    WCGLeaveRangesOf(s, ts, tsIdx);
+    if (!nameIdx.count) {   // 名字一个都没对上（微信显示的是备注名等）：不是多数色的段算名字（链接色）
+        NSMutableDictionary<NSString *, NSNumber *> *cnt = [NSMutableDictionary dictionary];
+        [as enumerateAttributesInRange:NSMakeRange(0, as.length) options:0 usingBlock:^(NSDictionary *a, NSRange r, __unused BOOL *stop) {
+            NSString *h = WCGLeaveHexOf(WCGLeaveAttrColor(a)); cnt[h] = @(cnt[h].unsignedIntegerValue + r.length);
+        }];
+        NSString *best = nil;
+        for (NSString *h in cnt) if (!best || cnt[h].unsignedIntegerValue > cnt[best].unsignedIntegerValue) best = h;
+        if (cnt.count > 1) [as enumerateAttributesInRange:NSMakeRange(0, as.length) options:0 usingBlock:^(NSDictionary *a, NSRange r, __unused BOOL *stop) {
+            if (![WCGLeaveHexOf(WCGLeaveAttrColor(a)) isEqualToString:best]) [nameIdx addIndexesInRange:r];
+        }];
+    }
+    [nameIdx removeIndexes:tsIdx];
+}
+NSAttributedString *WCGLeaveRecolorAS(NSAttributedString *as, NSDictionary *ctx, const char *via) {
+    if (![as isKindOfClass:[NSAttributedString class]] || !as.length) return nil;
+    UIColor *nameC = ctx[@"nc"], *timeC = ctx[@"tc"], *textC = ctx[@"xc"];
+    NSMutableIndexSet *nameIdx = [NSMutableIndexSet indexSet], *tsIdx = [NSMutableIndexSet indexSet];
+    NSUInteger nameHit = 0;
+    WCGLeaveSplit(as, ctx[@"names"], ctx[@"ts"], nameIdx, tsIdx, &nameHit);
+    NSMutableIndexSet *rest = [NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(0, as.length)];
+    [rest removeIndexes:nameIdx]; [rest removeIndexes:tsIdx];
+    NSMutableAttributedString *m = [as mutableCopy];
+    WCGLeavePaint(m, rest, textC);
+    WCGLeavePaint(m, nameIdx, nameC);
+    WCGLeavePaint(m, tsIdx, timeC);
+    if ([m isEqualToAttributedString:as]) return nil;
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - last > 3) {
+        last = now;
+        WCGDiagLog([NSString stringWithFormat:@"leave tip color via=%s names=%lu nameHit=%lu nameIdx=%lu tsHit=%lu len=%lu dark=%d name=%@ time=%@ text=%@", via ?: "?", (unsigned long)[ctx[@"names"] count], (unsigned long)nameHit,
+            (unsigned long)nameIdx.count, (unsigned long)tsIdx.count, (unsigned long)as.length, [ctx[@"dark"] boolValue], WCGLeaveHexOf(nameC), WCGLeaveHexOf(timeC), WCGLeaveHexOf(textC)]);
+    }
+    return m;
 }
 void WCGLeaveTipCellApply(UITableViewCell *cell) {
     if (!WCGLeaveMonitorEnabled() || !cell.window) return;
@@ -705,7 +820,8 @@ void WCGLeaveTipCellApply(UITableViewCell *cell) {
     if (type != 10002 || ![content isKindOfClass:[NSString class]] || ![content hasPrefix:@"<sysmsg type=\"sysmsgtemplate\">"]) return;
     WCGLeaveTipsLoad();
     if (!gWCGLeaveTips[content]) return;
-    WCGLeaveRecolor(mv, gWCGLeaveTips[content][@"t"], 0);
+    WCGLeaveRecolor(mv, gWCGLeaveTips[content][@"t"], gWCGLeaveTips[content][@"n"], 0);   // 布局后的后备
+    WCGRichColorInstallIfNeeded();   // 0.1-2g：真正上色在 RichTextView 排版时（设过颜色才装）
     if ([gWCGLeaveChecked containsObject:content]) return;
     WCGLeaveSysHookClass([mv class]);   // 布局后再看
     if (cell.bounds.size.height >= 6 && (mv.bounds.size.width < 1 || mv.bounds.size.height < 1)) return;   // 还没布局：等它自己的 layoutSubviews
@@ -725,6 +841,7 @@ void WCGLeaveTipCellApply(UITableViewCell *cell) {
 }
 // 设置改了：刷可见的聊天 cell
 void WCGLeaveTipRefreshVisible(void) {
+    WCGRichColorChanged();   // 0.1-2g：颜色在排版时上 → 通知重排可见消息（标脏 + reloadData）
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
         UIViewController *chat = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         UITableView *tv = chat.isViewLoaded ? WCGFindTableView(chat.view) : nil;
