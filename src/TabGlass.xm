@@ -371,10 +371,10 @@ CGFloat WCGTabBottomGet(void) { return WCGTabBottomFor(WCGTabSafeBottom(nil)); }
 static CGRect WCGTabCCapsule(UIView *cont) {
     CGFloat W = cont.bounds.size.width, H = cont.bounds.size.height;
     CGFloat sb = WCGTabSafeBottom(cont);
-    CGFloat bm = MIN(WCGTabBottomFor(sb), MAX(0, H - 44));
-    CGFloat capH = MIN(WCGTabHeightFor(sb), H - bm);   // 高度+离底部不能超过容器，否则离底部调了没反应、系统栏被拉变形
+    CGFloat bm = WCGTabBottomFor(sb);
+    CGFloat capH = WCGTabHeightFor(sb);
     CGFloat capW = round(W * WCGTabWidthPctFor(W) / 100.0);
-    CGFloat y = MAX(0, H - bm - capH);
+    CGFloat y = H - bm - capH;   // 允许伸出容器上方（容器不裁剪），离底部调大就是往上抬，不压高度
     return CGRectMake(round((W - capW) / 2.0), y, capW, capH);
 }
 // ================= 0.1-2f 第 6 项：选中胶囊换成真的液态玻璃小胶囊 =================
