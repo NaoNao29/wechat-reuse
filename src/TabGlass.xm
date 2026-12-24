@@ -700,7 +700,7 @@ static void WCGTabCRestore(UIView *cont) {
     for (UIView *it in cont.subviews) for (UIGestureRecognizer *g in [it.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCTap shared]) [it removeGestureRecognizer:g];
     for (UIGestureRecognizer *g in [cont.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCDrag shared]) [cont removeGestureRecognizer:g];   // 0.1-2e
     [WCGTabSub(cont, 9491) removeFromSuperview];   // 0.1-2n
-    for (UIView *it in WCGTabCItems(cont)) { it.layer.sublayerTransform = CATransform3DIdentity; it.alpha = 1; }
+    for (UIView *it in WCGTabCItems(cont)) { it.layer.sublayerTransform = CATransform3DIdentity; WCGPinInvisible(it, NO); it.alpha = 1; it.hidden = NO; }
     objc_setAssociatedObject(cont, &kWCGTabCDragKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (UIView *it in WCGTabCItems(cont)) WCGPressAnimAttach(it, @[]);   // 0.1-2c：关掉后按下不再动画（手势留着，没有目标就什么都不做）
     objc_setAssociatedObject(cont, &kWCGTabCSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -777,7 +777,7 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
     NSString *via = nil;
     NSInteger si = WCGTabCSelIndex(cont, items, &via);
     if (si >= 0 && si < (NSInteger)bar.items.count && bar.selectedItem != bar.items[si]) bar.selectedItem = bar.items[si];
-    for (UIView *it in items) if (it.alpha != 0) it.alpha = 0;
+    for (UIView *it in items) { if (it.alpha != 0) it.alpha = 0; WCGPinInvisible(it, YES); }   // 0.1-2p：钉住隐身，左滑返回过渡时微信把 alpha 设回来会闪出双份
     UIView *g = WCGTabSub(cont, kWCGTagTabGlass); if (g && !g.hidden) g.hidden = YES;
     UIView *pill = WCGTabSub(cont, kWCGTagTabPill); if (pill && !pill.hidden) pill.hidden = YES;
 }
