@@ -755,9 +755,17 @@ static void WCGTabNativeVisTick(void) {
     UITabBar *bar = nil;
     for (UIWindow *w in [UIApplication sharedApplication].windows) { bar = (UITabBar *)WCGTabSub(w, 9491); if (bar) break; }
     if (!bar) return;
-    BOOL vis = cont.window != nil;
-    for (UIView *v = cont; v && vis; v = v.superview) if (v.hidden || v.alpha < 0.05) vis = NO;
-    if (vis) { CGRect r = [cont convertRect:cont.bounds toView:nil]; vis = CGRectIntersectsRect(r, cont.window.bounds) && r.size.height > 30; }
+    // 0.1-2s：窗口层盖着必须自己判断该不该露：选中 tab 的导航栈只有根页才露；
+    // 左滑返回进行中（有 transitionCoordinator）也露——静态盖着不变形，进聊天页不露
+    BOOL vis = cont.window != nil && !cont.hidden;
+    UITabBarController *tbc = vis ? WCGTabCController(cont) : nil;
+    UIViewController *sel = tbc.selectedViewController;
+    if ([sel isKindOfClass:[UINavigationController class]]) {
+        UINavigationController *nav = (UINavigationController *)sel;
+        vis = nav.viewControllers.count <= 1 || nav.transitionCoordinator != nil;
+    } else if (sel) {
+        vis = sel.navigationController == nil || sel.navigationController.viewControllers.count <= 1 || sel.navigationController.transitionCoordinator != nil;
+    }
     if (bar.hidden == vis) bar.hidden = !vis;
 }
 static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
