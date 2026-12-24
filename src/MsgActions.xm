@@ -1237,16 +1237,13 @@ static void WCGPerformSwipeAction(BOOL left, UIView *cellView) {
     if (!wrap) { WCGDiagLog(@"swipe wrap=nil"); return; }
     @try {
         if ([action isEqualToString:@"复用"]) { WCGReuseFromCell(cellView, wrap); return; }
-        UIViewController *chatVC = nil;
-        for (UIResponder *r = cellView; r; r = r.nextResponder) {
-            if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { chatVC = (UIViewController *)r; break; }
-        }
+        UIViewController *chatVC = WCGChatVCOfView(cellView);   // 0.1-2n：共用
         if ([action isEqualToString:@"复读"]) { WCGRepeatSend(chatVC, wrap); return; }
         if (!chatVC) return;
         if ([action isEqualToString:@"引用"]) {
             UIView *tool = nil;
             NSMutableArray *stack = [NSMutableArray arrayWithObject:chatVC.view];
-            Class toolCls = NSClassFromString(@"MMInputToolView");
+            Class toolCls = WCGClsInputTool();
             while (stack.count && !tool) {
                 UIView *v = stack.lastObject; [stack removeLastObject];
                 if ([v isKindOfClass:toolCls]) { tool = v; break; }

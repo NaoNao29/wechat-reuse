@@ -204,16 +204,7 @@ static BOOL WCGEmojiTap(UIView *v) {
     for (UIView *x = v; x && x != v.superview.superview; x = x.superview) {
         for (UIGestureRecognizer *g in x.gestureRecognizers) {
             if (![g isKindOfClass:[UITapGestureRecognizer class]]) continue;
-            @try {
-                NSArray *ts = [g valueForKey:@"_targets"];
-                for (id t in ts) {
-                    Ivar it = class_getInstanceVariable([t class], "_target"), ia = class_getInstanceVariable([t class], "_action");
-                    if (!it || !ia) continue;
-                    id target = object_getIvar(t, it);
-                    SEL action = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(ia));
-                    if (target && action && [target respondsToSelector:action]) { ((void (*)(id, SEL, id))objc_msgSend)(target, action, g); return YES; }
-                }
-            } @catch (__unused NSException *e) {}
+            if (WCGGRFireTargets(g)) return YES;   // 0.1-2n：共用
         }
     }
     return NO;
@@ -249,16 +240,6 @@ static UIViewController *WCGEmojiTopVC(UIViewController *root) {
         break;
     }
     return v;
-}
-static UIViewController *WCGEmojiChatOf(UIView *v) {
-    Class cc = NSClassFromString(@"BaseMsgContentViewController");
-    for (UIResponder *r = v; r; r = r.nextResponder) if (cc && [r isKindOfClass:cc]) return (UIViewController *)r;
-    return nil;
-}
-static UIView *WCGEmojiToolOf(UIView *v) {
-    Class tc = NSClassFromString(@"MMInputToolView");
-    for (UIView *x = v; x; x = x.superview) if (tc && [x isKindOfClass:tc]) return x;
-    return nil;
 }
 static void WCGEmojiNoAnim(void (^blk)(void)) {
     [CATransaction begin];
@@ -535,8 +516,8 @@ static WCGFrzObs *WCGFrzObsShared(void) {
 // 长按开始（点表情按钮 / 弹搜索页之前）调
 static void WCGEmojiFrzOn(UIView *btn) {
     if (gWCGFrzActive) WCGFrzRelease(@"restart");
-    UIViewController *chat = WCGEmojiChatOf(btn);
-    UIView *tool = WCGEmojiToolOf(btn);
+    UIViewController *chat = WCGChatVCOfView(btn);
+    UIView *tool = WCGInputToolOfView(btn);
     if (!chat || !chat.isViewLoaded || !chat.view.window || !tool) { WCGDiagLog([NSString stringWithFormat:@"emoji freeze on skip chat=%d tool=%d", chat != nil, tool != nil]); return; }
     WCGFrzObs *obs = WCGFrzObsShared();
     // 0.1-2m：MMInputToolView 是铺满屏的容器，升降的是它里面的 InputToolContainerView → 往下找（≤ 6 层）
@@ -547,7 +528,7 @@ static void WCGEmojiFrzOn(UIView *btn) {
         for (int d = 0; d < 6 && q.count && !cont; d++) {
             NSMutableArray *nq = [NSMutableArray array];
             for (UIView *x in q) for (UIView *c in x.subviews) {
-                if (!cont && [NSStringFromClass([c class]) containsString:@"InputToolContainer"]) cont = c;
+                if (!cont && WCGClassNameHas([c class], @"InputToolContainer", 0)) cont = c;
                 [nq addObject:c];
             }
             q = nq;
@@ -561,7 +542,7 @@ static void WCGEmojiFrzOn(UIView *btn) {
             if (cont) { contVia = start == btn ? @"btn" : @"tv"; break; }
         }
     }
-    if (!cont) { int lv = 0; for (UIView *x = tool.superview; x && lv < 6; x = x.superview, lv++) if ([NSStringFromClass([x class]) containsString:@"InputToolContainer"]) { cont = x; contVia = @"anc"; break; } }   // 0.1-2l 的老路
+    if (!cont) { int lv = 0; for (UIView *x = tool.superview; x && lv < 6; x = x.superview, lv++) if (WCGClassNameHas([x class], @"InputToolContainer", 0)) { cont = x; contVia = @"anc"; break; } }   // 0.1-2l 的老路
     // 中间层：表情按钮 / 输入框到容器之间（不含两端，≤ 4 层，不铺满屏的）
     NSMutableArray<UIView *> *mids = [NSMutableArray array];
     if (cont) for (UIView *start in @[btn, tv ?: btn]) {
@@ -651,7 +632,7 @@ static NSString *WCGEmojiQuietCollapse(void) {
     UIView *p = gWCGEmojiQuietPanel;
     UIViewController *chat = gWCGEmojiQuietChat;
     UIView *btn = gWCGEmojiQuietBtn;
-    UIView *tool = WCGEmojiToolOf(btn);
+    UIView *tool = WCGInputToolOfView(btn);
     if (!p || !p.window || p.hidden) return @"already";
     __block NSString *via = nil;
     WCGEmojiNoAnim(^{
@@ -748,8 +729,8 @@ void WCGEmojiSearchVCSeen(UIViewController *vc);
 static CGFloat gWCGEmojiSheetFromY = -1;   // 0.1-2k 第 5 项：长按那一刻输入栏顶边（窗口 y），搜索页从这里升起
 static void WCGEmojiQuietOpen(UIView *btn) {
     if (gWCGEmojiQuietPhase) WCGEmojiQuietEnd(@"restart", NO);
-    @try { UIView *tl = WCGEmojiToolOf(btn) ?: btn; gWCGEmojiSheetFromY = tl.window ? CGRectGetMinY([tl convertRect:tl.bounds toView:nil]) : -1; } @catch (__unused NSException *e) { gWCGEmojiSheetFromY = -1; }
-    UIViewController *chat = WCGEmojiChatOf(btn);
+    @try { UIView *tl = WCGInputToolOfView(btn) ?: btn; gWCGEmojiSheetFromY = tl.window ? CGRectGetMinY([tl convertRect:tl.bounds toView:nil]) : -1; } @catch (__unused NSException *e) { gWCGEmojiSheetFromY = -1; }
+    UIViewController *chat = WCGChatVCOfView(btn);
     UIImageView *cov = (chat.isViewLoaded && chat.view.window) ? WCGStaticSnapshot(chat.view, nil) : nil;
     if (cov) {
         cov.userInteractionEnabled = YES;   // 挡住触摸（等搜索页 / 回来时拿掉）
@@ -822,7 +803,7 @@ BOOL WCGEmojiSheetWantsOwnAnim(UIViewController *presenter, UIViewController *vc
     UIViewController *chat = gWCGEmojiQuietChat;
     if (!chat || !(presenter == chat || presenter == chat.navigationController || presenter == chat.tabBarController)) return NO;
     UIViewController *root = [(UINavigationController *)vc viewControllers].firstObject;
-    return root && [NSStringFromClass([root class]) containsString:@"PageSheet"];
+    return root && WCGClassNameHas([root class], @"PageSheet", 0);
 }
 static BOOL WCGEmojiFull(UIView *v, CGRect wb) {
     if (!v.window) return NO;
@@ -1018,7 +999,7 @@ void WCGEmojiPresentSeen(UIViewController *presenter, UIViewController *vc) {
     @try {
         UIViewController *chat = gWCGEmojiQuietChat;
         UIView *board = gWCGEmojiQuietPanel;
-        UIView *tool = WCGEmojiToolOf(gWCGEmojiQuietBtn);
+        UIView *tool = WCGInputToolOfView(gWCGEmojiQuietBtn);
         id boardDg = nil;
         @try { if ([board respondsToSelector:@selector(delegate)]) boardDg = [board valueForKey:@"delegate"]; } @catch (__unused NSException *e) { boardDg = nil; }
         NSString *chatUsr = WCGEmojiChatUsr(chat);
@@ -1129,8 +1110,8 @@ static id WCGEmojiCtxResolve(NSString *kind, UIViewController *chat, UIView *too
 static BOOL WCGEmojiDirectTry(UIView *btn) {
     NSDictionary *L = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kWCGKeyEmojiDirectLearn];
     NSString *why = nil;
-    UIViewController *chat = WCGEmojiChatOf(btn);
-    UIView *tool = WCGEmojiToolOf(btn);
+    UIViewController *chat = WCGChatVCOfView(btn);
+    UIView *tool = WCGInputToolOfView(btn);
     Class rc = NSClassFromString(L[@"root"] ?: @"");
     Class nc = NSClassFromString(L[@"nav"] ?: @"");
     Class cc = [L[@"container"] length] ? NSClassFromString(L[@"container"]) : Nil;

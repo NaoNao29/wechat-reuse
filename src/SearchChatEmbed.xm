@@ -71,7 +71,7 @@ static UIView *WCGInputGrowView(UIView *tool) {
     UIView *v = g;
     if ([v isKindOfClass:[UITextView class]]) {
         UIView *u = v.superview;
-        for (int i = 0; i < 3 && u && u != tool; i++, u = u.superview) if ([NSStringFromClass([u class]) containsString:@"GrowTextView"]) { v = u; break; }
+        for (int i = 0; i < 3 && u && u != tool; i++, u = u.superview) if (WCGClassNameHas([u class], @"GrowTextView", 0)) { v = u; break; }
     }
     return [v isDescendantOfView:tool] ? v : nil;
 }
@@ -486,8 +486,7 @@ CGFloat WCGInGrowExtra(UIView *tool) {
 }
 static void WCGInGrowRelayout(UIView *tool) {
     [tool setNeedsLayout];
-    UIViewController *vc = nil;
-    for (UIResponder *r = tool.nextResponder; r && !vc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) vc = (UIViewController *)r;
+    UIViewController *vc = WCGOwnerVCOf(tool);   // 0.1-2n：共用
     UITableView *tv = vc.isViewLoaded ? WCGFindTableView(vc.view) : nil;
     [tv setNeedsLayout];
 }
@@ -726,7 +725,7 @@ static char kWCGInExpandRefKey;   // 输入栏上：WCGWeakBox（上次认到的
 static BOOL WCGInExpandLooksTappable(UIView *c) {
     if ([c isKindOfClass:[UIControl class]]) return ((UIControl *)c).enabled;
     if (c.gestureRecognizers.count) return YES;
-    return [NSStringFromClass([c class]) containsString:@"Button"];
+    return WCGClassNameHas([c class], @"Button", 0);
 }
 static void WCGInExpandApply(UIView *tool, UIView *grow, UIView *voice, UIView *emoji, UIView *plus, NSMapTable *m) {
     WCGWeakBox *ob = objc_getAssociatedObject(tool, &kWCGInExpandRefKey);
@@ -1004,7 +1003,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
             UIView *x = e[0]; int d = [e[1] intValue];
             if (x != grow) {
                 if ([x isKindOfClass:[UITextView class]]) WCGInGlassClearBg(x, m);
-                else if ([NSStringFromClass([x class]) containsString:@"InnerShadow"]) WCGInGlassFadeSafe(x, m, prot);
+                else if (WCGClassNameHas([x class], @"InnerShadow", 0)) WCGInGlassFadeSafe(x, m, prot);
                 else if ([x isKindOfClass:[UIImageView class]] && !x.subviews.count && x.bounds.size.width >= grow.bounds.size.width * 0.8 && x.bounds.size.height >= grow.bounds.size.height * 0.6) WCGInGlassFadeSafe(x, m, prot);   // 输入框的白底图
             }
             if (d < 2 && ![x isKindOfClass:[UITextView class]]) for (UIView *c in x.subviews) [st addObject:@[c, @(d + 1)]];
@@ -1013,7 +1012,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     UIView *fake = nil;
     @try { if ([tool respondsToSelector:@selector(fakeTextBackgroundView)]) fake = [(MMInputToolView *)tool fakeTextBackgroundView]; } @catch (__unused NSException *e) { fake = nil; }
     if ([fake isKindOfClass:[UIView class]] && fake != grow) WCGInGlassFadeSafe(fake, m, prot);
-    for (UIView *c in tool.subviews) if ([NSStringFromClass([c class]) containsString:@"InnerShadow"]) WCGInGlassFadeSafe(c, m, prot);
+    for (UIView *c in tool.subviews) if (WCGClassNameHas([c class], @"InnerShadow", 0)) WCGInGlassFadeSafe(c, m, prot);
     // 0.1-2c：胶囊玻璃要在表情按钮下面（同一个父视图时）
     if (msgStyle) {
         UIView *fg = objc_getAssociatedObject(grow, &kWCGInGlassKey);
@@ -1044,7 +1043,7 @@ BOOL WCGSearchIsMediaViewer(UIViewController *vc) {
     return NO;
 }
 BOOL WCGSearchIsChatVC(UIViewController *vc) {
-    Class c = NSClassFromString(@"BaseMsgContentViewController");
+    Class c = WCGClsBaseMsgVC();
     return c && [vc isKindOfClass:c];
 }
 static __weak UIView *gWCGSearchReopenBtn = nil;   // 0.0-8 B7：弱引用（挂在窗口上，8 秒后自己拿掉）
@@ -1123,7 +1122,7 @@ static void WCGSearchReopenCategory(NSString *cat, int left) {
     while (st.count && gd++ < 2000) {
         UIView *x = st.lastObject; [st removeLastObject];
         if (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR16) continue;
-        if ([x isKindOfClass:[UITextField class]] || [NSStringFromClass([x class]) containsString:@"SearchBar"]) continue;
+        if ([x isKindOfClass:[UITextField class]] || WCGClassNameHas([x class], @"SearchBar", 0)) continue;
         NSString *t = WCGSearchItemText(x);
         if (t.length >= 2 && t.length <= 8 && t.length > bestLen && [cat containsString:t] && !x.hidden) { best = x; bestLen = t.length; continue; }
         [st addObjectsFromArray:x.subviews];

@@ -54,7 +54,7 @@
 #define kWCGKeySearchPanelRadius            @"WCGlowSearchPanelRadius"
 #define kWCGKeySearchPanelSwipeBack         @"WCGlowSearchPanelSwipeBack"
 #define kWCGKeySmoothCursorEnabled          @"WCGlowSmoothCursorEnabled"
-#define kWCGKeySortDiag                     @"WCGlowSortDiag"
+#define kWCGKeySortDiag                     @"WCGlowSortDiag"   // 0.1-2n：不再写；%ctor 清掉存过的值
 #define kWCGKeySortOrig                     @"WCGlowSortOrig"
 #define kWCGKeySwipeLeftAction              @"WCGlowSwipeLeftAction"
 #define kWCGKeySwipeRightAction             @"WCGlowSwipeRightAction"

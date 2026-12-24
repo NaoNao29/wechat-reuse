@@ -25,16 +25,7 @@ static void WCGSortReapplyVisible(UIViewController *chatVC);
 // 前后同一秒就把后面几条往后挤 1 秒，再写本机数据库、刷新列表。
 // 写库的方法在运行时找；没找到或出错时，诊断信息存起来，
 // 设置面板「聊天页面」里「复制排序诊断」能复制出来发给我。
-NSString * const kWCGSortDiagKey = kWCGKeySortDiag;
 static __weak UIView *gWCGSortBar = nil;   // 0.0-6：多选底部工具栏
-static UIViewController *WCGSortChatVCForView(UIView *v) {
-    Class c1 = NSClassFromString(@"BaseMsgContentViewController");
-    if (!c1) return nil;
-    for (UIResponder *r = v; r; r = r.nextResponder) {
-        if ([r isKindOfClass:c1]) return (UIViewController *)r;
-    }
-    return nil;
-}
 static BOOL WCGSortLabelHasPrefix(UIView *v, int depth) {
     // 0.0-5：只认看得见的（隐藏或透明的旧标题不算）
     if (!v || depth < 0 || v.hidden || v.alpha < 0.01 || !v.window) return NO;
@@ -65,7 +56,6 @@ static BOOL WCGSortMultiSelectActive(UIViewController *vc) {
     if (!known) workingKey[cls] = @"";
     return NO;
 }
-static NSString *gWCGSortModeVia = @"";
 
 // 0.0-6：结果缓存 0.15 秒（滚动时每个 cell 排版都会问，不能每次都遍历视图树）。
 static BOOL WCGSortMultiSelectActiveTitleFirst(UIViewController *vc) {
@@ -90,11 +80,9 @@ static BOOL WCGSortMultiSelectActiveTitleFirstRaw(UIViewController *vc) {
     BOOL t = [vc.navigationItem.title hasPrefix:@"已选择"] ||
              WCGSortLabelHasPrefix(vc.navigationItem.titleView, 3) ||
              WCGSortLabelHasPrefix(vc.navigationController.navigationBar, 5);
-    if (t) { titleSeen = YES; gWCGSortModeVia = @"title"; return YES; }
+    if (t) { titleSeen = YES; return YES; }
     if (titleSeen) return NO;
-    BOOL k = WCGSortMultiSelectActive(vc);
-    if (k) gWCGSortModeVia = @"key";
-    return k;
+    return WCGSortMultiSelectActive(vc);
 }
 static UIView *WCGSortMessageCellView(UIView *v, int depth) {
     static Class cmc = nil;
@@ -155,7 +143,7 @@ static unsigned int WCGSortTime(CMessageWrap *w) {
     if (!WCGMsgSortEnabled() || self.snapshot) return NO;
     UIView *cell = g.view;
     if (![cell isKindOfClass:[UITableViewCell class]]) return NO;
-    if (!WCGSortMultiSelectActiveTitleFirst(WCGSortChatVCForView(cell))) return NO;
+    if (!WCGSortMultiSelectActiveTitleFirst(WCGChatVCOfView(cell))) return NO;
     // 时间条没有圆圈，整行都能长按拖。
     if (WCGSortTimeNodeForCell((UITableViewCell *)cell)) return YES;
     // 0.0-7：只认按在多选圆圈上（四周放宽 10pt）；找不到圆圈就认最左边 40pt。
@@ -180,7 +168,7 @@ static unsigned int WCGSortTime(CMessageWrap *w) {
     id timeNode = w ? nil : WCGSortTimeNodeForCell(cell);
     if (!tv || (!w && !timeNode)) return;
     self.tableView = tv;
-    self.chatVC = WCGSortChatVCForView(tv);
+    self.chatVC = WCGChatVCOfView(tv);
     self.sourceCell = cell;
     self.sourceWrap = w;
     self.sourceTimeNode = timeNode;
@@ -295,14 +283,12 @@ static unsigned int WCGSortTime(CMessageWrap *w) {
     if (changed) { [self.tick selectionChanged]; [self.tick prepare]; }
 }
 - (void)onRestoreTap:(UIButton *)sender {
-    UIViewController *vc = WCGSortChatVCForView(sender);
+    UIViewController *vc = WCGChatVCOfView(sender);
     if (!vc) return;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"恢复原顺序" message:@"把这个聊天里拖动过的消息改回原来的时间（只限已加载的消息）。" preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *x) {
         NSString *err = WCGSortRestoreChat(vc, WCGFindTableView(vc.view));
-        NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGSortDiagKey] ?: @"";
-        WCGSetPref(kWCGSortDiagKey, [old stringByAppendingFormat:@"\nrestore: %@ toolbar=%@\n", err ?: @"ok", gWCGSortBar ? NSStringFromClass([gWCGSortBar class]) : @"nil"]);
         UINotificationFeedbackGenerator *n = [UINotificationFeedbackGenerator new];
         [n notificationOccurred:err ? UINotificationFeedbackTypeWarning : UINotificationFeedbackTypeSuccess];
         if (err && [err hasPrefix:@"partial"]) {
@@ -362,7 +348,6 @@ static NSArray *WCGSortReordered(NSArray *arr, unsigned int srcID, unsigned int 
     return m;
 }
 static NSString *WCGSortMove(UIViewController *chatVC, UITableView *tv, CMessageWrap *src, CMessageWrap *next, CMessageWrap *prevHint, NSInteger barSide) {
-    NSMutableString *diag = [NSMutableString stringWithFormat:@"WCGlow %@ 排序诊断\n", kWCGPluginVersion];
     NSString *err = nil;
     @try { do {
         NSArray *nodes = nil;
@@ -372,17 +357,16 @@ static NSString *WCGSortMove(UIViewController *chatVC, UITableView *tv, CMessage
             CMessageWrap *w = [node isKindOfClass:%c(CMessageWrap)] ? node : WCGWrapFromObjectDepth(node, 2, [NSMutableSet set]);
             if (w) [W addObject:w];
         }
-        [diag appendFormat:@"nodes=%lu wraps=%lu\n", (unsigned long)nodes.count, (unsigned long)W.count];
         unsigned int srcID = WCGWrapLocalID(src), nextID = WCGWrapLocalID(next), prevID = WCGWrapLocalID(prevHint);
         NSInteger si = WCGSortIndexOf(W, srcID);
-        if (si == NSNotFound) { err = @"src not in nodes"; [diag appendString:err]; break; }
+        if (si == NSNotFound) { err = @"src not in nodes"; break; }
         CMessageWrap *srcW = W[(NSUInteger)si];
         [W removeObjectAtIndex:(NSUInteger)si];
         NSInteger i = NSNotFound;
         if (nextID) i = WCGSortIndexOf(W, nextID);
         else { NSInteger p = WCGSortIndexOf(W, prevID); if (p != NSNotFound) i = p + 1; }
-        if (i == NSNotFound) { err = @"target not in nodes"; [diag appendString:err]; break; }
-        if (i == si && barSide == 0) { [diag appendString:@"same place, nothing to do"]; break; }
+        if (i == NSNotFound) { err = @"target not in nodes"; break; }
+        if (i == si && barSide == 0) break;   // same place, nothing to do
         CMessageWrap *prev = i > 0 ? W[(NSUInteger)i - 1] : nil;
         CMessageWrap *nx = i < (NSInteger)W.count ? W[(NSUInteger)i] : nil;
         // 算新时间
@@ -396,7 +380,7 @@ static NSString *WCGSortMove(UIViewController *chatVC, UITableView *tv, CMessage
         else if (prev && nx && tn >= tp + 2) t = tp + (tn - tp) / 2;
         else if (prev) t = tp + 1;
         else if (nx && tn > 0) t = tn - 1;
-        else { err = @"no neighbour time"; [diag appendString:err]; break; }
+        else { err = @"no neighbour time"; break; }
         [changedWraps addObject:srcW]; [changedTimes addObject:@(t)];
         if (prev && nx && !(tn >= tp + 2)) {
             unsigned int cur = t;
@@ -407,17 +391,15 @@ static NSString *WCGSortMove(UIViewController *chatVC, UITableView *tv, CMessage
                 [changedWraps addObject:W[(NSUInteger)j]]; [changedTimes addObject:@(cur)];
             }
         }
-        [diag appendFormat:@"prev=%u next=%u new=%u changed=%lu bar=%ld\n", tp, tn, t, (unsigned long)changedWraps.count, (long)barSide];
         // 0.0-6：先记下原时间，恢复按钮要用
         WCGSortRecordOriginals(WCGSortChatNameOfWrap(srcW), changedWraps);
         // 写内存里的 wrap
         for (NSUInteger k = 0; k < changedWraps.count; k++) {
-            @try { [changedWraps[k] setValue:changedTimes[k] forKey:@"m_uiCreateTime"]; } @catch (NSException *e) { [diag appendFormat:@"set time EXC %@\n", e.reason]; }
+            @try { [changedWraps[k] setValue:changedTimes[k] forKey:@"m_uiCreateTime"]; } @catch (__unused NSException *e) {}
         }
         // 写数据库
         id mgr = nil;
         @try { id center = [[%c(MMContext) currentContext] serviceCenter]; mgr = [center getService:NSClassFromString(@"CMessageMgr")]; } @catch (__unused NSException *e) {}
-        [diag appendFormat:@"mgr=%@\n", mgr ? NSStringFromClass([mgr class]) : @"nil"];
         NSString *used = nil;
         if (mgr) {
             // 0.0-5：8.x 没有 ModifyMsg 之类，改用微信自己修正消息时间的
@@ -425,8 +407,6 @@ static NSString *WCGSortMove(UIViewController *chatVC, UITableView *tv, CMessage
             // 先核对参数是两个对象，不对就不调，免得崩。
             SEL bs = NSSelectorFromString(@"batchUpdateAbnormalCreateTimeMsg:arrMsg:");
             Method bm = class_getInstanceMethod([mgr class], bs);
-            const char *enc = bm ? method_getTypeEncoding(bm) : NULL;
-            [diag appendFormat:@"batch enc=%s\n", enc ?: "nil"];
             BOOL okSig = NO;
             if (bm && method_getNumberOfArguments(bm) == 4) {
                 char a2[64] = {0}, a3[64] = {0};
@@ -439,30 +419,16 @@ static NSString *WCGSortMove(UIViewController *chatVC, UITableView *tv, CMessage
                 CMessageWrap *w0 = changedWraps.firstObject;
                 chat = WCGAntiRecallWrapIsMine(w0) ? [w0 valueForKey:@"m_nsToUsr"] : w0.m_nsFromUsr;
             } @catch (__unused NSException *e) {}
-            [diag appendFormat:@"chat=%@\n", chat.length ? @"ok" : @"nil"];
             if (okSig && chat.length) {
                 @try {
                     ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, bs, chat, [changedWraps copy]);
                     used = @"batchUpdateAbnormalCreateTimeMsg:arrMsg:";
-                } @catch (NSException *e) { [diag appendFormat:@"write EXC %@\n", e.reason]; err = @"write exception"; }
+                } @catch (__unused NSException *e) { err = @"write exception"; }
             }
-            [diag appendFormat:@"write=%@\n", used ?: @"none"];
             if (!used) err = @"no write selector";
-            // 候选方法清单（对不上时下一版按这个对准）
-            unsigned int mc = 0;
-            Method *ms = class_copyMethodList([mgr class], &mc);
-            NSMutableArray *cands = [NSMutableArray array];
-            for (unsigned int k = 0; k < mc; k++) {
-                NSString *n = NSStringFromSelector(method_getName(ms[k]));
-                NSString *low = n.lowercaseString;
-                if ([low containsString:@"modify"] || [low containsString:@"update"] || [low containsString:@"todb"]) [cands addObject:n];
-            }
-            if (ms) free(ms);
-            [diag appendFormat:@"mgr methods: %@\n", [cands componentsJoinedByString:@" | "]];
         } else err = @"no CMessageMgr";
         // 改屏幕：聊天 VC 里装着这条消息的数组都按新顺序排
         unsigned int nxID = barSide == 1 ? 0 : WCGWrapLocalID(nx), pvID = WCGWrapLocalID(prev);   // 时间条上方：接在前一条后面（时间条之前）
-        NSMutableArray *moved = [NSMutableArray array];
         for (Class c = [chatVC class]; c && c != [UIViewController class]; c = class_getSuperclass(c)) {
             unsigned int ic = 0;
             Ivar *ivs = class_copyIvarList(c, &ic);
@@ -473,21 +439,16 @@ static NSString *WCGSortMove(UIViewController *chatVC, UITableView *tv, CMessage
                 if (![v isKindOfClass:[NSArray class]] || [(NSArray *)v count] == 0 || [(NSArray *)v count] > 5000) continue;
                 NSArray *re = WCGSortReordered(v, srcID, nxID, pvID);
                 if (!re) continue;
-                NSString *name = [NSString stringWithUTF8String:ivar_getName(ivs[k])];
                 if ([v isKindOfClass:[NSMutableArray class]]) [(NSMutableArray *)v setArray:re];
                 else object_setIvar(chatVC, ivs[k], [re copy]);
-                [moved addObject:name];
             }
             if (ivs) free(ivs);
         }
-        [diag appendFormat:@"arrays moved: %@\nmode via: %@\n", [moved componentsJoinedByString:@", "], gWCGSortModeVia];
         [tv reloadData];
         dispatch_async(dispatch_get_main_queue(), ^{ WCGSortReapplyVisible(chatVC); });   // 0.0-6：刷新后马上补回右移
-    } while (0); } @catch (NSException *e) {
+    } while (0); } @catch (__unused NSException *e) {
         err = @"exception";
-        [diag appendFormat:@"EXC %@\n", e.reason];
     }
-    WCGSetPref(kWCGSortDiagKey, diag);
     return err;
 }
 
@@ -571,7 +532,6 @@ static id WCGSortTimeNodeForCell(UITableViewCell *cell) {
 // 时间并写库，这样退出重进时微信按时间间隔重新生成的时间条还在这里；
 // 对不齐（显示时间不比 prev 晚）就只挪屏幕上的位置，重进聊天会恢复。
 static NSString *WCGSortMoveTime(UIViewController *chatVC, UITableView *tv, id timeNode, CMessageWrap *next, CMessageWrap *prevHint) {
-    NSMutableString *diag = [NSMutableString stringWithFormat:@"WCGlow %@ 排序诊断（时间条）\n", kWCGPluginVersion];
     NSString *err = nil;
     @try { do {
         unsigned int nextID = WCGWrapLocalID(next), prevID = WCGWrapLocalID(prevHint);
@@ -620,12 +580,10 @@ static NSString *WCGSortMoveTime(UIViewController *chatVC, UITableView *tv, id t
             }
             if (ivs) free(ivs);
         }
-        [diag appendFormat:@"arrays moved: %@\n", [moved componentsJoinedByString:@", "]];
         if (!moved.count) { err = @"time node not in arrays"; break; }
         double showing = 0;
         @try { showing = [[timeNode valueForKey:@"showingTime"] doubleValue]; } @catch (__unused NSException *e) {}
         unsigned int tp = prevHint ? WCGSortTime(prevHint) : 0;
-        [diag appendFormat:@"showing=%.0f prev=%u next=%u\n", showing, tp, next ? WCGSortTime(next) : 0];
         if (next && showing > 0 && showing > tp) {
             NSArray *W = WCGSortNodeWraps(chatVC);
             NSInteger ni = WCGSortIndexOf(W, nextID);
@@ -645,19 +603,14 @@ static NSString *WCGSortMoveTime(UIViewController *chatVC, UITableView *tv, id t
                 for (NSUInteger k = 0; k < changedWraps.count; k++) {
                     @try { [changedWraps[k] setValue:changedTimes[k] forKey:@"m_uiCreateTime"]; } @catch (__unused NSException *e) {}
                 }
-                NSString *werr = WCGSortWriteTimes(WCGSortChatNameOfWrap(changedWraps[0]), changedWraps);
-                [diag appendFormat:@"time write: %@ changed=%lu\n", werr ?: @"ok", (unsigned long)changedWraps.count];
+                (void)WCGSortWriteTimes(WCGSortChatNameOfWrap(changedWraps[0]), changedWraps);
             }
-        } else {
-            [diag appendString:@"time write skipped, in-memory only\n"];
-        }
+        }   // else: time write skipped, in-memory only
         [tv reloadData];
         dispatch_async(dispatch_get_main_queue(), ^{ WCGSortReapplyVisible(chatVC); });
-    } while (0); } @catch (NSException *e) {
+    } while (0); } @catch (__unused NSException *e) {
         err = @"exception";
-        [diag appendFormat:@"EXC %@\n", e.reason];
     }
-    WCGSetPref(kWCGSortDiagKey, diag);
     return err;
 }
 // 数组里带消息的那些位置按（时间, 本地ID）重排，不带消息的节点（时间条等）留在原位。
@@ -800,7 +753,7 @@ static UIView *WCGSortFindKind(UIView *v, Class cls, int depth) {
 // 输入栏看得见 = 不在多选。
 static BOOL WCGSortInputBarVisible(UIViewController *vc) {
     static Class cls = nil;
-    if (!cls) cls = NSClassFromString(@"MMInputToolView");
+    if (!cls) cls = WCGClsInputTool();
     if (!cls || !vc.isViewLoaded) return NO;
     UIView *found = WCGSortFindKind(vc.view, cls, 8);
     if (!found || !found.window) return NO;
@@ -812,7 +765,7 @@ static BOOL WCGSortInputBarVisible(UIViewController *vc) {
 static char kWCGSortItemOrigCenterKey;
 static UIView *WCGSortFindToolbarContainer(UIView *v, UIView *root, int depth) {
     static Class inputCls = nil;
-    if (!inputCls) inputCls = NSClassFromString(@"MMInputToolView");
+    if (!inputCls) inputCls = WCGClsInputTool();
     if (!v || depth < 0 || v.hidden || v.alpha < 0.01 || [v isKindOfClass:[UITableView class]] || (inputCls && [v isKindOfClass:inputCls])) return nil;
     NSInteger n = 0;
     CGFloat y0 = -1;
@@ -992,7 +945,7 @@ static void WCGSortApplyToCellView(UIView *cellView) {
     if (!cell) return;
     // 0.0-8：排序关着、这一行也没装过拖动手势：不往上找聊天页（结果就是下面 !multi 那一支，没有手势可摘）
     if (!WCGMsgSortEnabled() && !objc_getAssociatedObject(cell, &kWCGSortGestureKey)) return;
-    UIViewController *vc = WCGSortChatVCForView(cell);
+    UIViewController *vc = WCGChatVCOfView(cell);
     BOOL multi = WCGMsgSortEnabled() && vc && WCGSortMultiSelectActiveTitleFirst(vc);
     if (!multi) {
         // 0.0-8 B5：不再每次排版清「旧版排序留下的纯右移」——那是 0.0-4 写的 transform，只在那个进程里存在（transform 不落盘，

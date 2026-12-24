@@ -347,7 +347,7 @@ void WCGSearchOwnFieldSetup(UIViewController *vc) {
         hostV = ntf;
         UIView *up = ntf.superview;
         for (int lv = 0; lv < 4 && up && up != vc.view; lv++, up = up.superview) {
-            if ([NSStringFromClass([up class]) containsString:@"SearchBar"]) { hostV = up; break; }
+            if (WCGClassNameHas([up class], @"SearchBar", 0)) { hostV = up; break; }
         }
     }
     CGRect P = WCGSearchSheetPanelRect(c);

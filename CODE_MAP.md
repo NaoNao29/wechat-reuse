@@ -1,6 +1,6 @@
 # WCGlow 代码地图
 
-当前版本 **0.1-2**（control 0.12.0，基于 0.1-1 `eecee75`；新增 / 改动见文末「0.1-2」一节；**0.1-2b** 是同一版本号上的修补 + 两个新开关，基于 0.1-2 `5f3f94f`，见文末「0.1-2b」一节；**0.1-2c** 同一版本号，基于 0.1-2b `01a88ea`，见文末「0.1-2c」一节；**0.1-2d** 基于 `5670a72`、**0.1-2e** 基于 `2c08db1`、**0.1-2f** 基于 `5f63757`、**0.1-2g** 基于用户上传源码导入提交 `5fa5d9b`、**0.1-2h** 基于 `9a2256a`、**0.1-2i** 基于 `75b1417`、**0.1-2k** 基于 `5628ce6`、**0.1-2l** 基于 `90b4083`、**0.1-2m** 基于 `0c1acbd`，同一版本号，各见文末一节）。0.1-1（control 0.11.0，基于 0.1-0 `f00cf9b`）见「0.1-1」一节。0.1-0（control 0.10.0，基于 0.0-9 `b90e905`）见「0.1-0」一节。0.0-9：插件改名 **WCGlow**（control `com.naonao29.wcglow` 0.9.0；基于 WeChatReuse 0.0-8 r1 `f975537`）。0.0-9 起所有自己的标识符前缀 `Reuse` → `WCG`（函数 / 类 / 全局 `gWCG*` / 常量 `kWCG*` / 宏 `WCG_*` / 方法 `wcg*`、`onWCG*`），头文件 `WCG.h` / `WCGTags.h` / `WCGKeys.h`，偏好键 `WeChatReuse*` → `WCGlow*`（%ctor 一次性迁移）；**本文件里 0.0-8 及更早各节的名字已经跟着脚本换成了新名字**（键名写的 `WCGlow*` 在那些版本里实际是 `WeChatReuse*`）。代码分到多个文件：`Tweak.xm` 只留版本号常量和唯一的 `%ctor`，功能代码在 `src/*.xm`（26 个功能文件，全是 ObjC++ + Logos），跨文件声明在 `WCG.h`，微信类声明 / tag / 偏好键在 `WeChatHeaders.h` / `WCGTags.h` / `WCGKeys.h`；文件分布见「0.0-8 r1」一节，0.0-9 新增 / 改动见文末「0.0-9」一节。**0.0-7 及更早各节里的 `Tweak.xm:行号` 是当时单文件的行号，已经对不上**：按函数名在 `src/` 里搜。改代码先查本表，改完同步更新。微信方法名以 `8.0.80/` 头文件为准，不凭猜测（0.0-9 里没核对过的类名 / 方法名在「0.0-9」一节逐条标了「猜的」）。编号：主.次-补丁，补丁到 9 后次版本+1。
+当前版本 **0.1-2**（control 0.12.0，基于 0.1-1 `eecee75`；新增 / 改动见文末「0.1-2」一节；**0.1-2b** 是同一版本号上的修补 + 两个新开关，基于 0.1-2 `5f3f94f`，见文末「0.1-2b」一节；**0.1-2c** 同一版本号，基于 0.1-2b `01a88ea`，见文末「0.1-2c」一节；**0.1-2d** 基于 `5670a72`、**0.1-2e** 基于 `2c08db1`、**0.1-2f** 基于 `5f63757`、**0.1-2g** 基于用户上传源码导入提交 `5fa5d9b`、**0.1-2h** 基于 `9a2256a`、**0.1-2i** 基于 `75b1417`、**0.1-2k** 基于 `5628ce6`、**0.1-2l** 基于 `90b4083`、**0.1-2m** 基于 `0c1acbd`、**0.1-2n**（代码优化轮，不改功能）基于 `ca1d531`，同一版本号，各见文末一节）。0.1-1（control 0.11.0，基于 0.1-0 `f00cf9b`）见「0.1-1」一节。0.1-0（control 0.10.0，基于 0.0-9 `b90e905`）见「0.1-0」一节。0.0-9：插件改名 **WCGlow**（control `com.naonao29.wcglow` 0.9.0；基于 WeChatReuse 0.0-8 r1 `f975537`）。0.0-9 起所有自己的标识符前缀 `Reuse` → `WCG`（函数 / 类 / 全局 `gWCG*` / 常量 `kWCG*` / 宏 `WCG_*` / 方法 `wcg*`、`onWCG*`），头文件 `WCG.h` / `WCGTags.h` / `WCGKeys.h`，偏好键 `WeChatReuse*` → `WCGlow*`（%ctor 一次性迁移）；**本文件里 0.0-8 及更早各节的名字已经跟着脚本换成了新名字**（键名写的 `WCGlow*` 在那些版本里实际是 `WeChatReuse*`）。代码分到多个文件：`Tweak.xm` 只留版本号常量和唯一的 `%ctor`，功能代码在 `src/*.xm`（26 个功能文件，全是 ObjC++ + Logos），跨文件声明在 `WCG.h`，微信类声明 / tag / 偏好键在 `WeChatHeaders.h` / `WCGTags.h` / `WCGKeys.h`；文件分布见「0.0-8 r1」一节，0.0-9 新增 / 改动见文末「0.0-9」一节。**0.0-7 及更早各节里的 `Tweak.xm:行号` 是当时单文件的行号，已经对不上**：按函数名在 `src/` 里搜。改代码先查本表，改完同步更新。微信方法名以 `8.0.80/` 头文件为准，不凭猜测（0.0-9 里没核对过的类名 / 方法名在「0.0-9」一节逐条标了「猜的」）。编号：主.次-补丁，补丁到 9 后次版本+1。
 
 ## 版本与配置
 
@@ -702,3 +702,57 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 文件：只改 `src/EmojiSearch.xm`、本文件。没有新 %hook / 新键 / 新 tag。
 - **猜的**：微信靠改 InputToolContainerView 自己的 frame/center 升降（诊断里它 y 和高度一起变，像 setFrame）；面板在容器里面，容器冻成 90 高时面板落在屏幕下方，加上 alpha 0 看不到；按钮 → 容器之间的层（输入栏条 `{{0,0},{440,56}}`）类名不是 UI 开头才钩得上（是就 `skip:`，无妨，它在容器里 y=0 不动）。
 - **下次诊断要看**：`emoji freeze v2 on kb= kbVis= bar=<容器窗口坐标，应 {{0,866},{440,90}}> cont=InputToolContainerView{{0,866},{440,90}} via=desc mids=<类{frame},…> tool=MMInputToolView{…} table=… on=1`；`emoji freeze v2 off reason= cont=<放开时容器类 frame，应仍 y=866> blkCont=<应 > 0> blkMid= blkTool= blkTable= board=restored|none|gone dy=<应≈0> anim=<应 0>`；同一轮里 `chat input grow v3 … super=InputToolContainerView{{0,866},{440,90}}`（不再出现 514 / 552）。`cont=none` / `nohook:` / `skip:` = 没冻上（回传）；`blkCont=0` 而录屏输入栏还在动 = 微信动的是 layer / 约束（回传）。录屏：长按到关搜索页，输入栏和消息都不动，面板全程看不到。
+
+## 0.1-2n（代码优化轮；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2m `ca1d531`）
+用户要求：整体优化、删冗余、提流畅度和性能、省资源，**每个功能、样子都和 0.1-2m 一样**。做法：很多个小的、行为不变的提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。没有新开关 / 新键 / 新 tag / 新 %hook；设置行、键名、默认值、调好的数值都没动。设备证实过的难路（气泡 / 退群颜色 v2 钩子、表情冻结、输入栏长高 / 触摸转发、置顶横幅、搜索面板截图 / 盖图流程、右边缘返回）只做纯机械的同义替换。
+
+### 审计（第 1 步，动手前）
+**死代码**
+- `kWCGKeySortDiag`（`WCGlowSortDiag`）：0.0-5 起「复制排序诊断」入口已删，没有任何地方再读它，但还在写——`MMMenuController setTargetRect:inView:`（**每次长按菜单**：读出 ≤4000 字、拼一行、`WCGSetPref` 写回 → cfprefs 写盘 + 全部开关缓存代号失效）、恢复原顺序、拖动排序 `WCGSortMove` / 时间条 `WCGSortMoveBar`（各拼一整段诊断，`WCGSortMove` 还 `class_copyMethodList` 列 CMessageMgr 候选方法）。全部只写不读。
+- `WCG.h` 里 `WCGTabWidthPctGet / WCGTabHeightGet / WCGTabBottomGet` 三个原型：0.1-2g 用户删了 tab 悬浮玻璃后没有定义也没有调用。`src/TabGlass.xm` 只剩一行注释 + import。
+- `WCGTags.h` `kWCGTagLeaveOverlay`（9483）：0.1-2c 起不再创建，没有任何引用（数值区间都是写死的数字，不靠这个名字）。
+- `kWCGKeyLeaveProfileLearn`（`WCGlowLeaveProfileLearn`）：0.1-2c 起不读不写，存过的学习结果一直留在微信的偏好里。
+- 编译器层面：`-Werror -Wunused-function` 已保证没有没人调的 static；目标文件重定位表核对：所有导出函数都有引用。
+
+**重复 helper**
+- 颜色：`WCGColorHex`（Bubble）≡ `WCGLeaveHexOf`（LeaveMonitor）一字不差；`WCGHexColor`（Bubble，严格：正好 7 位、扫描失败 nil）与 `WCGLeaveHexColor`（LeaveMonitor，宽松：≥7 位、扫描失败当 0）。
+- 从视图找聊天页（响应链上第一个 `BaseMsgContentViewController`）：`WCGEmojiChatOf`、`WCGPillChatVC`、`WCGSortChatVCForView`、`WCGCGChatOfTool` 后半、QuoteLocate 两处、MsgActions 一处，各自 `NSClassFromString`。
+- 响应链上第一个 UIViewController：ChatGlass 两处（含聊天表格每帧布局的 `WCGChatGlassTableTick`）、LeaveMonitor、SearchChatEmbed、Settings。
+- 往上找 `MMInputToolView`：`WCGPlusToolOf` ≡ `WCGEmojiToolOf`。
+- 往上找 UITableView：`WCGBubbleTableOf`、Sort / QuoteLocate 里的循环。
+- 液态玻璃效果：`WCGLiquidGlassEffect`（Settings）、`WCGBubbleGlassMake`、QuoteLocate「回原位」按钮各自 `NSClassFromString(@"UIGlassEffect")` + `effectWithStyle:`。
+
+**热路径**
+- 消息 cell 每次 layoutSubviews（`CommonMessageCellView`，滚动时每帧多次）：`WCGBubbleApplyEx` 每次 `NSStringFromClass` + `containsString:@"AppFile"`；`WCGMediaCornerApply` 每次 `NSStringFromClass` 判断图片；`WCGApplyCellExtras` 开着「快速定位 / 引用圆角」时每次广度遍历 ≤400 个子视图、每个都 `NSStringFromClass` + 不分大小写查找，队列 `removeObjectAtIndex:0`（O(n)）；圆角头像每次无条件写 cornerRadius / masksToBounds（头像和它的子视图）。
+- 诊断环：满 40000 字后每记一行都把整段前移（`deleteCharactersInRange` 头部）。
+- `WCGCGOverlay` 1 秒标题 / 头像 / 未读计时器：离开窗口会停，但 App 在后台（微信常驻后台）时照跑。
+- `UIButton layoutSubviews`（新消息胶囊玻璃开着时）：每次无条件写玻璃 cornerRadius。
+- 偏好：读取函数早已缓存（0.0-8 `WCG_PREF_CACHED`）；唯一的失效风暴源是上面的排序诊断写盘。
+- 已经合理、不动的：光标轮询只在编辑时跑；排序 0.1 秒看门狗只在多选时；面板 / 卡片 CADisplayLink 只在面板开着时（后台不触发）；置顶 / 细线滚动兜底已 0.25 / 1.5 秒节流；表情无感 / 冻结计时器是短流程（设备证实的难路，不碰）。
+
+### 做了什么（第 2–5 步，每步一个提交，每个提交 `-Werror` 编过并链接）
+| 步 | 内容 | 位置 |
+|---|---|---|
+| 2 删死代码 | 排序诊断 `WCGlowSortDiag` 全部写入删掉：长按菜单（`MMMenuController setTargetRect:inView:` 里读 ≤4000 字 + 拼 + `WCGSetPref`，`cleaned` 计数随之去掉，`WCGSortCleanStaleShift` 照调）、恢复原顺序弹窗、`WCGSortMove` / `WCGSortMoveTime` 里的整段诊断字符串（`err` 逻辑、写库、写内存、挪数组一行没动；`WCGSortMove` 的 CMessageMgr 方法列表、只给诊断用的 `moved` 去掉；时间条那支 `moved` 还管 `err` 留着；`WCGSortWriteTimes` 照调，返回值不再用）、只给诊断用的 `gWCGSortModeVia`、`kWCGSortDiagKey` 常量和 WCG.h extern。`WCG.h` 删三个没有定义的 `WCGTab*Get` 原型；`WCGTags.h` 删 `kWCGTagLeaveOverlay` 名字（注释留 9483 不复用）；删只剩注释的 `src/TabGlass.xm`（Makefile 按通配符收文件）。`%ctor` 清掉存过的 `WCGlowSortDiag`、`WCGlowLeaveProfileLearn`（键宏都留着，迁移表照旧） | src/Menu.xm、src/Sort.xm、Tweak.xm、WCG.h、WCGTags.h、WCGKeys.h |
+| 3 合并 helper | Common.xm 末尾新共用：`WCGClsBaseMsgVC` / `WCGClsInputTool`（类查找缓存，只缓存找到的；全部 `NSClassFromString(@"BaseMsgContentViewController" / @"MMInputToolView")` 换成它们）、`WCGChatVCOfView`、`WCGOwnerVCOf`、`WCGInputToolOfView`、`WCGTableAbove`、`WCGColorHexString`、`WCGColorFromHex(hex, strict)`（strict = 原气泡规则；NO = 原退群规则，设置页取色器预选也用它，长度先核对 = 7 照旧）、`WCGClassNameHas`、`WCGGRFireTargets`；`WCGLiquidGlassEffect`（Settings.xm）去掉 static 给气泡玻璃 / 「回原位」按钮用（「回原位」的 `glassCls` 判断剪裁照旧留着）。删掉的本地副本：`WCGColorHex`、`WCGHexColor`（Bubble）、`WCGLeaveHexColor`、`WCGLeaveHexOf`（LeaveMonitor）、`WCGEmojiChatOf`、`WCGEmojiToolOf`（EmojiSearch）、`WCGPillChatVC`（Pill）、`WCGSortChatVCForView`（Sort）、`WCGPlusToolOf`（InputBar）、`WCGBubbleTableOf`（Bubble）；QuoteLocate 两处、MsgActions 一处、`WCGCGChatOfTool` 后半的响应链循环；ChatGlass 两处、LeaveMonitor、SearchChatEmbed、Settings、InputBar 的「第一个 UIViewController」循环；ChatGlass `WCGCGFireTapGR` / EmojiSearch 点按里的 `_targets` 调用体；UIKitHooks 三段一样的结果表格处理 → static `WCGResTableChanged` | src/Common.xm 末尾、WCG.h 末尾、各调用文件 |
+| 4a 消息 cell 布局 | 47 处 `[NSStringFromClass([x class]) containsString:/rangeOfString:@"常量"]` → `WCGClassNameHas([x class], @"常量", opt)`（按类指针缓存结果，同样的 `[x class]`，结果一样；含气泡 `AppFile`、图片圆角 `ImageMessageCellView`、引用块 `Refer`（不分大小写）、`WCGMediaCellClass`）；`WCGApplyCellExtras` 引用块广度遍历按下标出队（同顺序、同 400 上限）；圆角头像（头像 + 子视图）、引用块圆角（cornerRadius / cornerCurve / masksToBounds）、新消息胶囊玻璃（`UIButton layoutSubviews`）的圆角值一样就不写 | src/MiscUI.xm、src/Bubble.xm、src/Pill.xm 等 12 个文件 |
+| 4b 诊断环 | 内存环多出 8000 字才裁（不再每记一行就把 40000 字前移），写盘 / 快照前先裁到 40000，文件和复制 / 导出内容不变；每行少建一个临时字符串（nil / 非字符串照旧按 `%@` 转） | src/Diag.xm |
+| 4c 后台 | `WCGCGOverlay` 1 秒计时器（标题 / 头像重试 / 未读数）、平滑光标 0.05 秒轮询在 App 后台时直接返回（离开窗口 / 结束编辑照旧停，回前台下一拍照常） | src/ChatGlass.xm、src/InputBar.xm |
+
+### 钩子核对（第 5 步）
+- `%hook` 方法：编译后 `_logos_method$…` 符号集合（去掉 block 编号）0.1-2m 和 0.1-2n **完全一样**（`/workspace/work/out/wcglow-0.1-2n/logos-before.txt` / `logos-after.txt`）。`%hook` 块 37 个不变。
+- 运行时钩子调用点（`MSHookMessageEx` / `MSHookFunction` / `class_addMethod` / `method_setImplementation`）：20 处，逐行一样。**没有删掉任何钩子**。
+- 设置行：行表里 tag / key / 标题串前后 md5 一样；`WCGKeys.h` / `WCGTags.h` 只改了注释和一个没人用的 tag 名字。
+
+### 故意没动的（风险大或要真机才能证实）
+- 偏好缓存的兜底失效（`NSUserDefaultsDidChangeNotification` 只要微信自己写任何偏好就让全部开关缓存重读）：要么每次通知把 ~90 个键全读一遍比对（不一定更省），要么去掉兜底（外部改键就不马上生效）——都不是零风险，没做。
+- 表情无感打开 / 冻结的 0.05 / 0.1 / 0.25 秒计时器（最长 30 分钟保险）：设备证实过的难路，按要求不碰；理论上搜索页开很久时它们一直跑。
+- 置顶横幅 0.25 秒、细线 1.5 秒滚动兜底，输入栏长高 / 触摸转发、气泡 / 退群颜色 v2 钩子、搜索面板截图流程、右边缘返回：只碰了同义替换（类名缓存、共用 helper），逻辑和时机没动。
+- 退群提示 cell 布局（退群监控开着时所有表格 cell 都进 `WCGLeaveTipCellApply`）的消息视图查找没加缓存：缓存后「第一个符合的视图」可能变，要真机核对。
+- `WCGHideHairlinesIn` 每次 cell 布局 3 层遍历（移除分割线开着）、`WCGCGToolOf` / `WCGChatToolOf` 两个规则略不同的输入栏查找：没合并 / 没缓存（规则不同，合了就不是同义）。
+- 用户删掉的 tab 悬浮玻璃留下的 `WCGlowTabGlass` / `TabWidthPct` / `TabHeight` / `TabBottom` 存值没清（用户可能把功能加回去）。
+- 诊断：日志一直开着（内存环），没有「关」的状态，所以没加惰性格式化宏；长内容早已按「详细诊断」和计数器门控。
+
+### 下次真机看什么
+- 行为应和 0.1-2m 完全一样。重点点一遍：长按消息菜单（距离补偿、复用 / 小丑）、拖动排序 + 恢复原顺序、快速定位引用 / 回原位、圆角头像 / 引用圆角 / 图片圆角、气泡玻璃 + 文件卡片、新消息胶囊玻璃、聊天页浮层标题 / 未读数 / 头像（进后台再回来 1 秒内刷新）、平滑光标、退群提示颜色、长按表情搜索、「+」长按 / 左滑。
+- 诊断：复制 / 导出的诊断仍是最后 40000 字。

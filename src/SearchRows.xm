@@ -483,7 +483,7 @@ static void WCGRowOffsetInstall(Class cls) {
     // r27：不给通用基类 / 控件 / 输入栏相关的类加 layoutSubviews 补丁：输入栏（MMInputToolView）或输入框的父类（如 MMUIView）、
     // UIControl 子类（MMUIButton 等「+」按钮类）、类名含 InputTool / GrowTextView / Button 的。只给单元格类和行内容专用类加。
     {
-        Class itc = NSClassFromString(@"MMInputToolView"), gtc = NSClassFromString(@"MMGrowTextView");
+        Class itc = WCGClsInputTool(), gtc = NSClassFromString(@"MMGrowTextView");
         NSString *cn0 = NSStringFromClass(cls);
         BOOL bad = (itc && [itc isSubclassOfClass:cls]) || (gtc && [gtc isSubclassOfClass:cls]) || [cls isSubclassOfClass:[UIControl class]] ||
                    [cn0 containsString:@"InputTool"] || [cn0 containsString:@"GrowTextView"] || [cn0 containsString:@"Button"];
@@ -566,7 +566,7 @@ static UIView *WCGSearchFindGridImageView(UIView *cv) {
     while (st.count && gd++ < 80) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if (x != cv && [NSStringFromClass([x class]) containsString:@"GridImageView"]) return x;
+        if (x != cv && WCGClassNameHas([x class], @"GridImageView", 0)) return x;
         if (x != cv && !fallback && x.subviews.count >= 2 && x.bounds.size.width >= cv.bounds.size.width * 0.6) {
             // 兜底：一个子视图里有 ≥2 个同尺寸的图片方块
             NSUInteger same = 0; CGSize z0 = CGSizeZero;
@@ -833,7 +833,7 @@ NSString *WCGSearchItemText(UIView *v) {
 }
 static BOOL WCGSearchInBar(UIView *x, UIView *root) {
     for (UIView *p = x; p && p != root; p = p.superview)
-        if ([p isKindOfClass:[UISearchBar class]] || [p isKindOfClass:[UITextField class]] || [NSStringFromClass([p class]) containsString:@"SearchBar"]) return YES;   // r15：功能格子就在结果列表里，列表不再排除
+        if ([p isKindOfClass:[UISearchBar class]] || [p isKindOfClass:[UITextField class]] || WCGClassNameHas([p class], @"SearchBar", 0)) return YES;   // r15：功能格子就在结果列表里，列表不再排除
     return NO;
 }
 void WCGSearchSheetGrid(UIViewController *vc) {
@@ -847,7 +847,7 @@ void WCGSearchSheetGrid(UIViewController *vc) {
     while (stack.count && guard++ < 2000) {
         UIView *v = stack.lastObject; [stack removeLastObject];
         if (v.tag >= kWCGTagSkipLo && v.tag <= kWCGTagSkipHiR14) continue;
-        if ([v isKindOfClass:[UISearchBar class]] || [v isKindOfClass:[UITextField class]] || [NSStringFromClass([v class]) containsString:@"SearchBar"]) continue;
+        if ([v isKindOfClass:[UISearchBar class]] || [v isKindOfClass:[UITextField class]] || WCGClassNameHas([v class], @"SearchBar", 0)) continue;
         if ([v isKindOfClass:[UITableViewCell class]] && v.bounds.size.height < 160) continue;   // r15：普通结果行里的字不算功能项
         NSString *t = WCGSearchItemText(v);
         if ([v isKindOfClass:[UILabel class]] && t && !hint && ([t containsString:@"快速搜索"] || ([t containsString:@"搜索"] && [t containsString:@"内容"] && t.length <= 12))) hint = (UILabel *)v;
@@ -954,7 +954,7 @@ BOOL WCGSearchResultTable(UITableView *tv) {
         BOOL ok = YES;   // 选成员页（RoomContactSelectViewController）不碰
         for (UIResponder *r = tv.nextResponder; r; r = r.nextResponder) {
             if (![r isKindOfClass:[UIViewController class]]) continue;
-            if ([NSStringFromClass([r class]) containsString:@"RoomContactSelect"]) ok = NO;
+            if (WCGClassNameHas([r class], @"RoomContactSelect", 0)) ok = NO;
             break;
         }
         c = @(ok);

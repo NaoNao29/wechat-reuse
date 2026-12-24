@@ -7,7 +7,6 @@
 // 本文件内部的前置声明（原来在 Tweak.xm 开头）
 static BOOL WCGViewHasLabelText(UIView *view, NSString *text);
 static NSArray<NSDictionary *> *WCGSettingsSections(void);
-static UIVisualEffect *WCGLiquidGlassEffect(void);
 static UIViewController *WCGPanelOwner(UIViewController *vc);
 
 // 二级设置页：复用开关 + 隐藏菜单按钮都收在这里。
@@ -633,8 +632,7 @@ static void WCGShowDiagSheet(UIViewController *vc, UIView *source) {
 + (instancetype)shared { static WCGDiagSheetTarget *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGDiagSheetTarget new]; }); return s; }
 - (void)onLongPress:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
-    UIViewController *vc = nil;
-    for (UIResponder *r = g.view; r; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) { vc = (UIViewController *)r; break; }
+    UIViewController *vc = WCGOwnerVCOf(g.view);   // 0.1-2n：共用
     while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) vc = vc.presentedViewController;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
     WCGShowDiagSheet(vc, g.view);
@@ -1208,11 +1206,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         p.supportsAlpha = NO;
         p.title = title;
         NSString *cur = [[NSUserDefaults standardUserDefaults] stringForKey:key];
-        if (cur.length == 7 && [cur hasPrefix:@"#"]) {
-            unsigned v = 0;
-            [[NSScanner scannerWithString:[cur substringFromIndex:1]] scanHexInt:&v];
-            p.selectedColor = [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
-        }
+        if (cur.length == 7 && [cur hasPrefix:@"#"]) p.selectedColor = WCGColorFromHex(cur, NO);   // 0.1-2n：共用解析（长度已核对 = 7，扫描失败按 0，和原来一样）
         p.delegate = weakSelf;
         objc_setAssociatedObject(p, &kWCGBubblePickerSideKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [weakSelf presentViewController:p animated:YES completion:nil];
@@ -1369,7 +1363,7 @@ UIVisualEffectView *WCGMakeGlassView(UIBlurEffectStyle fallback) {
     UIVisualEffect *g = WCGLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:fallback];
     return [[UIVisualEffectView alloc] initWithEffect:g];
 }
-static UIVisualEffect *WCGLiquidGlassEffect(void) {
+UIVisualEffect *WCGLiquidGlassEffect(void) {
     Class gc = NSClassFromString(@"UIGlassEffect");
     SEL sel = NSSelectorFromString(@"effectWithStyle:");
     if (gc && [gc respondsToSelector:sel]) {

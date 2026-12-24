@@ -163,6 +163,7 @@ static void WCGClearDictationIconBackground(UIView *icon) {
     __weak typeof(self) weakSelf = self;
     self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:WCGCursorPollInterval() repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground) return;   // 0.1-2n：后台看不见，不轮询
         if (strongSelf) [strongSelf checkCaretPosition];
     }];
 }
@@ -400,14 +401,6 @@ char kWCGPlusR21RefKey;    // 输入栏上：当前「+」（弱引用盒子）
 static char kWCGPlusR21TimeKey;   // 输入栏上：上次查找时间
 // r27：日志上限按输入栏实例（不再是整个进程 12 条）；树每个输入栏记一次
 static char kWCGPlusLogFindKey, kWCGPlusLogInstKey, kWCGPlusTreeKey;
-static UIView *WCGPlusToolOf(UIView *v) {
-    Class tc = NSClassFromString(@"MMInputToolView");
-    if (!tc) return nil;
-    for (UIView *x = v; x; x = x.superview) {
-        if ([x isKindOfClass:tc]) return x;
-    }
-    return nil;
-}
 @interface WCGPlusHandler : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
 - (void)onLongPress:(UILongPressGestureRecognizer *)g;
@@ -450,16 +443,14 @@ static UIView *WCGPlusToolOf(UIView *v) {
         }
         if ([pv isKindOfClass:[UIControl class]]) [(UIControl *)pv cancelTrackingWithEvent:nil];
         WCGHapticTick();
-        UIView *tool = WCGPlusToolOf(pv);
+        UIView *tool = WCGInputToolOfView(pv);
         UIViewController *chatVC = nil;
         if (tool && [tool respondsToSelector:@selector(baseMsgContentViewController)]) {
             id vc = [(MMInputToolView *)tool baseMsgContentViewController];
             if ([vc isKindOfClass:[UIViewController class]]) chatVC = (UIViewController *)vc;
         }
         if (!chatVC) {
-            UIResponder *r = pv;
-            while (r && ![r isKindOfClass:[UIViewController class]]) r = [r nextResponder];
-            if ([r isKindOfClass:[UIViewController class]]) chatVC = (UIViewController *)r;
+            chatVC = WCGOwnerVCOf(pv);   // 0.1-2n：共用
         }
         if (!chatVC) { WCGDiagLog(@"plus lp push top=none"); return; }
         UIViewController *top = chatVC.navigationController ?: chatVC;
@@ -478,7 +469,7 @@ static UIView *WCGPlusToolOf(UIView *v) {
     if (g.state != UIGestureRecognizerStateEnded) return;
     @try {
         if (!WCGPlusSwipeClearEnabled()) return;
-        UIView *tool = WCGPlusToolOf(g.view);
+        UIView *tool = WCGInputToolOfView(g.view);
         if (!tool) { WCGDiagLog(@"plus swipe clear: no input bar"); return; }
         WCGHapticTick();
         WCGClearInputBoxFromToolView(tool);
@@ -514,7 +505,7 @@ static BOOL WCGPlusLabelMatch(NSString *s) {
 }
 static BOOL WCGPlusSkipSubtree(UIView *x) {
     if ([x isKindOfClass:[UITextView class]] || [x isKindOfClass:[UITextField class]]) return YES;
-    return [NSStringFromClass([x class]) containsString:@"GrowTextView"];
+    return WCGClassNameHas([x class], @"GrowTextView", 0);
 }
 static BOOL WCGPlusTappable(UIView *x) {
     if ([x isKindOfClass:[UIControl class]]) return ((UIControl *)x).enabled;
@@ -701,7 +692,7 @@ static void WCGInputBarHeal(UIView *tool, NSString *from) {
 }
 // r27：聊天页里看得见的输入栏（先问聊天页自己，再按层找；要在窗口里）
 static UIView *WCGChatToolOf(UIViewController *vc) {
-    Class tc = NSClassFromString(@"MMInputToolView");
+    Class tc = WCGClsInputTool();
     if (!tc || !vc.isViewLoaded) return nil;
     for (NSString *k in @[@"inputToolView", @"m_inputToolView", @"toolView", @"m_toolView"]) {
         BOOL has = [vc respondsToSelector:NSSelectorFromString(k)] || class_getInstanceVariable([vc class], k.UTF8String) != NULL ||
@@ -1037,7 +1028,7 @@ UITextView *WCGFindChatInputTextView(void) {
 //      找到 MMInputToolView 就是聊天输入框；搜索框里的输入框不在工具栏里，
 //      那圈黑框就出在它身上，聊天输入框才画边框，搜索框里不画。
 static BOOL WCGIsInsideInputToolView(UIView *view) {
-    Class toolClass = NSClassFromString(@"MMInputToolView");
+    Class toolClass = WCGClsInputTool();
     if (!toolClass) return YES;
     UIView *v = view;
     while (v) {

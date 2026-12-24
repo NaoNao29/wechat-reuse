@@ -16,13 +16,8 @@ static BOOL WCGPillText(NSString *t) {
 }
 static char kWCGPillSavedKey;
 static int gWCGPillLogN = 0;
-static UIViewController *WCGPillChatVC(UIView *v) {
-    Class bc = NSClassFromString(@"BaseMsgContentViewController");
-    for (UIResponder *r = v; r; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) { if (bc && [r isKindOfClass:bc]) return (UIViewController *)r; }
-    return nil;
-}
 static UIView *WCGPillHost(UIView *textView) {
-    Class itc = NSClassFromString(@"MMInputToolView");
+    Class itc = WCGClsInputTool();
     for (UIView *y = textView; y; y = y.superview) {
         if ([y isKindOfClass:[UIScrollView class]] || [y isKindOfClass:[UITableViewCell class]]) return nil;   // 消息列表里的（「以下为新消息」分隔条、气泡）不算
         if (itc && [y isKindOfClass:itc]) return nil;   // r27：输入栏里的一律不碰
@@ -52,7 +47,7 @@ static void WCGPillRestore(UIView *pill) {
 static void WCGPillStyle(UIView *textView) {
     if (!textView.window) return;
     UIView *pill = WCGPillHost(textView);
-    if (!pill || !WCGPillChatVC(pill)) return;
+    if (!pill || !WCGChatVCOfView(pill)) return;
     if (!WCGNewMsgPillGlassOn()) { WCGPillRestore(pill); return; }
     NSMutableDictionary *saved = objc_getAssociatedObject(pill, &kWCGPillSavedKey);
     if (!saved) {
@@ -151,7 +146,7 @@ void WCGPillCandLog(UIViewController *vc) {
     %orig;
     // 胶囊按钮重排（尺寸变了）时玻璃跟着
     @try { if (objc_getAssociatedObject(self, &kWCGPillSavedKey)) {
-        for (UIView *g in self.subviews) if (g.tag == kWCGTagPillGlass) { WCGSetFrameIfNeeded(g, self.bounds); g.layer.cornerRadius = self.bounds.size.height / 2.0; }
+        for (UIView *g in self.subviews) if (g.tag == kWCGTagPillGlass) { WCGSetFrameIfNeeded(g, self.bounds); CGFloat cr = self.bounds.size.height / 2.0; if (g.layer.cornerRadius != cr) g.layer.cornerRadius = cr; }   // 0.1-2n：值一样不写
     } } @catch (__unused NSException *e) {}
 }
 %end

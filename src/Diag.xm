@@ -11,6 +11,9 @@
 // 启动后第一次用到时：先读 diag.log；旧版本留在 NSUserDefaults 里的 WCGlowFeatureDiag 先读进内存（放在最前面），再把这个键删掉（只删一次，删了就没了）。
 // 内存环一开始就装着文件里的内容，所以「复制功能诊断」拿到的就是 文件（以前的）+ 内存（这次还没写盘的），不重复。
 static const NSUInteger kWCGDiagCap = 40000;
+// 0.1-2n：内存环允许多出 kWCGDiagSlack 字再裁（满了以后不再每记一行都把 40000 字整段前移）；
+// 写盘 / 快照前一律先裁到 kWCGDiagCap，所以文件和「复制 / 导出」拿到的内容和以前一样。
+static const NSUInteger kWCGDiagSlack = 8000;
 static NSMutableString *gWCGDiagRing = nil;
 static BOOL gWCGDiagDirty = NO, gWCGDiagFlushPending = NO;
 static NSObject *WCGDiagLock(void) {
@@ -55,6 +58,7 @@ static void WCGDiagWriteOnQueue(void) {
         gWCGDiagFlushPending = NO;
         if (!gWCGDiagDirty) return;
         gWCGDiagDirty = NO;
+        WCGDiagTrimLocked(gWCGDiagRing);
         snap = [gWCGDiagRing copy];
     }
     @try { [[snap dataUsingEncoding:NSUTF8StringEncoding] writeToFile:WCGDiagFilePath() atomically:YES]; } @catch (__unused NSException *e) {}
@@ -89,10 +93,11 @@ void WCGDiagSetup(void) {
 void WCGDiagLog(NSString *line) {
     @try {
         WCGDiagSetup();
-        NSString *add = [NSString stringWithFormat:@"%@\n", line];
+        if (![line isKindOfClass:[NSString class]]) line = [NSString stringWithFormat:@"%@", line];   // nil / 非字符串：和以前 stringWithFormat:@"%@\n" 一样
         @synchronized (WCGDiagLock()) {
-            [gWCGDiagRing appendString:add];
-            WCGDiagTrimLocked(gWCGDiagRing);
+            [gWCGDiagRing appendString:line];
+            [gWCGDiagRing appendString:@"\n"];
+            if (gWCGDiagRing.length > kWCGDiagCap + kWCGDiagSlack) WCGDiagTrimLocked(gWCGDiagRing);
             gWCGDiagDirty = YES;
             if (!gWCGDiagFlushPending) {
                 gWCGDiagFlushPending = YES;
@@ -114,7 +119,7 @@ void WCGDiagClear(void) {
 NSString *WCGDiagSnapshot(void) {
     WCGDiagSetup();
     NSString *s = nil;
-    @synchronized (WCGDiagLock()) { s = [gWCGDiagRing copy]; }
+    @synchronized (WCGDiagLock()) { WCGDiagTrimLocked(gWCGDiagRing); s = [gWCGDiagRing copy]; }
     if (!s.length) s = [NSString stringWithContentsOfFile:WCGDiagFilePath() encoding:NSUTF8StringEncoding error:NULL];
     return s ?: @"";
 }

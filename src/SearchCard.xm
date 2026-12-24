@@ -562,7 +562,7 @@ static UIView *WCGSearchFindAvatarIn(UIView *root) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
         if (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR17) continue;
-        if ((hc && [x isKindOfClass:hc]) || [NSStringFromClass([x class]) containsString:@"HeadImage"]) return x;
+        if ((hc && [x isKindOfClass:hc]) || WCGClassNameHas([x class], @"HeadImage", 0)) return x;
         CGSize z = x.bounds.size;
         if (!sq && x != root && [x isKindOfClass:[UIImageView class]] && ((UIImageView *)x).image && z.width >= 20 && z.width <= 64 && fabs(z.width - z.height) <= 4) sq = x;
         if (d < 5) for (UIView *sv in x.subviews) [st addObject:@[sv, @(d + 1)]];
@@ -1078,7 +1078,7 @@ static BOOL WCGMemInstallHeightHook(UITableView *tbl) {
             [self subBgMatch];   // r25：卡片玻璃和主面板一致、多出来的白底 / 底部空模糊去掉
             if (!self.noteDataLogged) {   // r25：笔记页数据摸底（只记日志）：出现 1.2 秒后记一次
                 UIViewController *ntop = [inr isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)inr topViewController] : inr;
-                if ([NSStringFromClass([ntop class]) containsString:@"WeNoteFlutter"]) {
+                if (WCGClassNameHas([ntop class], @"WeNoteFlutter", 0)) {
                     self.noteDataLogged = YES;
                     __weak UIViewController *wn = ntop;
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1375,7 +1375,7 @@ static void WCGScrollTopEdgeHide(UIScrollView *sv) {
             BOOL topBand = ri.origin.y <= 4 && ri.size.width >= IW * 0.9 && ri.size.height >= 30 && ri.size.height <= 140;
             BOOL edge = ([cn containsString:@"ScrollEdgeEffect"] || [cn containsString:@"BarBackground"]) && ri.origin.y < 10;
             BOOL blur = [x isKindOfClass:[UIVisualEffectView class]] && topBand &&
-                        (ps == iv || [NSStringFromClass([ps class]) containsString:@"MagicEmojiLayoutObserverView"]);
+                        (ps == iv || WCGClassNameHas([ps class], @"MagicEmojiLayoutObserverView", 0));
             if (edge || blur) {
                 if (!x.hidden) x.hidden = YES;
                 if (x.alpha > 0.001) x.alpha = 0;
@@ -1480,7 +1480,7 @@ static void WCGScrollTopEdgeHide(UIScrollView *sv) {
                 BOOL topBand = r.origin.y <= 4 && r.size.width >= W * 0.9 && r.size.height >= 30 && r.size.height <= 140;
                 BOOL edge = ([cn containsString:@"ScrollEdgeEffect"] || [cn containsString:@"BarBackground"]) && r.origin.y < 10;
                 BOOL blur = [x isKindOfClass:[UIVisualEffectView class]] && topBand &&
-                            (x.superview == iv || [NSStringFromClass([x.superview class]) containsString:@"MagicEmojiLayoutObserverView"]);
+                            (x.superview == iv || WCGClassNameHas([x.superview class], @"MagicEmojiLayoutObserverView", 0));
                 if (edge || blur) continue;   // r22：这些不往里走（已在 chatTopGeom 里藏了）
             }
             if (d < 3) for (UIView *sv in x.subviews) [st addObject:@[sv, @(d + 1)]];
@@ -1562,7 +1562,7 @@ static void WCGScrollTopEdgeHide(UIScrollView *sv) {
     }
 }
 - (void)noteNativeTick:(UIViewController *)top {
-    BOOL isNote = top && [NSStringFromClass([top class]) containsString:@"WeNoteFlutter"];
+    BOOL isNote = top && WCGClassNameHas([top class], @"WeNoteFlutter", 0);
     if (!WCGNoteNativeEnabled() || !isNote || self.noteNativeOff || !self.content) {
         if (self.noteNative) [self noteNativeRemove:YES];
         if (!isNote) { self.noteNativeTried = NO; self.noteNativeTries = 0; self.noteNativeOff = NO; }
@@ -1819,7 +1819,7 @@ static void WCGScrollTopEdgeHide(UIScrollView *sv) {
                     UIView *y = s2.lastObject; [s2 removeLastObject];
                     if (y.hidden) continue;
                     if ([y isKindOfClass:[UIControl class]] || [y isKindOfClass:[UILabel class]] || [y isKindOfClass:[UITextView class]] ||
-                        ([y isKindOfClass:[UIImageView class]] && ((UIImageView *)y).image) || [NSStringFromClass([y class]) containsString:@"Button"]) { empty = NO; break; }
+                        ([y isKindOfClass:[UIImageView class]] && ((UIImageView *)y).image) || WCGClassNameHas([y class], @"Button", 0)) { empty = NO; break; }
                     [s2 addObjectsFromArray:y.subviews];
                 }
                 if (empty) {
@@ -1890,7 +1890,7 @@ static void WCGScrollTopEdgeHide(UIScrollView *sv) {
     if (tool && (![tool isDescendantOfView:iv] || !tool.window || tool.hidden)) { tool = nil; self.chatTool = nil; }   // r26：不在窗口里的（微信留着的另一个）不算；r27：缓存也清掉
     if (!tool && self.chatToolScanN < 60 && [self every:6 name:@"chatTool"]) {
         self.chatToolScanN++;
-        Class tc = NSClassFromString(@"MMInputToolView");
+        Class tc = WCGClsInputTool();
         // r26：先问聊天页自己（常见键 / 实例变量），再从聊天页视图按层找（≤8 层），要在窗口里、看得见的
         for (NSString *k in @[@"inputToolView", @"m_inputToolView", @"toolView", @"m_toolView"]) {
             if (tool) break;

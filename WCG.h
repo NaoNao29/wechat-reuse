@@ -208,7 +208,6 @@ extern CMessageWrap *gWCGClownWrap;
 extern BOOL gWCGRestoreKeyboard;
 extern char kWCGPlusR21MarkKey;
 extern char kWCGPlusR21RefKey;
-extern NSString * const kWCGSortDiagKey;
 extern char kWCGSwipeInstalledKey;
 extern __weak UIViewController *gWCGSearchVC;
 extern BOOL gWCGSearchIntercept;
@@ -586,6 +585,16 @@ void WCGChatGlassTableTick(UITableView *tv);
 void WCGChatGlassInstall(void);
 CGFloat WCGInGrowExtra(UIView *tool);   // 0.1-2h：输入框自动长高加的量（src/SearchChatEmbed.xm），表格底部 inset 跟着加
 
-CGFloat WCGTabWidthPctGet(void);   // 0.1-2e：tab 胶囊宽 / 高 / 离底（没存 = 自动值）
-CGFloat WCGTabHeightGet(void);
-CGFloat WCGTabBottomGet(void);
+
+// 0.1-2n：共用小工具（src/Common.xm 末尾；原来各文件各一份）
+Class WCGClsBaseMsgVC(void);
+Class WCGClsInputTool(void);
+UIViewController *WCGChatVCOfView(UIResponder *v);
+UIViewController *WCGOwnerVCOf(UIResponder *v);
+UIView *WCGInputToolOfView(UIView *v);
+UITableView *WCGTableAbove(UIView *v);
+NSString *WCGColorHexString(UIColor *c);
+UIColor *WCGColorFromHex(NSString *hex, BOOL strict);
+BOOL WCGClassNameHas(Class c, NSString *needle, NSStringCompareOptions opt);
+UIVisualEffect *WCGLiquidGlassEffect(void);   // src/Settings.xm：iOS 26 UIGlassEffect(style 0)，没有 = nil
+BOOL WCGGRFireTargets(UIGestureRecognizer *g);

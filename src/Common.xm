@@ -770,3 +770,90 @@ BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v)) {
     if (!cb) WCGPinMaybeDrop(v, p);
     return YES;
 }
+
+// ================= 0.1-2n：共用小工具（原来各文件各有一份，行为一字不差） =================
+// 类查找缓存：只缓存找到的（找不到下次再找），结果和每次 NSClassFromString 一样。
+Class WCGClsBaseMsgVC(void) {
+    static Class c = nil;
+    if (!c) c = NSClassFromString(@"BaseMsgContentViewController");
+    return c;
+}
+Class WCGClsInputTool(void) {
+    static Class c = nil;
+    if (!c) c = NSClassFromString(@"MMInputToolView");
+    return c;
+}
+// 响应链上第一个 BaseMsgContentViewController（原 WCGEmojiChatOf / WCGPillChatVC / WCGSortChatVCForView / QuoteLocate、MsgActions 里的循环）
+UIViewController *WCGChatVCOfView(UIResponder *v) {
+    Class cc = WCGClsBaseMsgVC();
+    if (!cc) return nil;
+    for (UIResponder *r = v; r; r = r.nextResponder) if ([r isKindOfClass:cc]) return (UIViewController *)r;
+    return nil;
+}
+// 响应链上第一个 UIViewController（从 v 自己开始；v 是视图时和从 nextResponder 开始一样）
+UIViewController *WCGOwnerVCOf(UIResponder *v) {
+    for (UIResponder *r = v; r; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) return (UIViewController *)r;
+    return nil;
+}
+// 往上（含自己）第一个 MMInputToolView（原 WCGPlusToolOf / WCGEmojiToolOf）
+UIView *WCGInputToolOfView(UIView *v) {
+    Class tc = WCGClsInputTool();
+    if (!tc) return nil;
+    for (UIView *x = v; x; x = x.superview) if ([x isKindOfClass:tc]) return x;
+    return nil;
+}
+// 往上（不含自己）第一个 UITableView（原 WCGBubbleTableOf 和几处循环）
+UITableView *WCGTableAbove(UIView *v) {
+    for (UIView *x = v.superview; x; x = x.superview) if ([x isKindOfClass:[UITableView class]]) return (UITableView *)x;
+    return nil;
+}
+// 颜色 → "#RRGGBB"（nil → "nil"，取不到分量 → "?"；原 Bubble WCGColorHex / LeaveMonitor WCGLeaveHexOf）
+NSString *WCGColorHexString(UIColor *c) {
+    if (!c) return @"nil";
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![c getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 0; if ([c getWhite:&w alpha:&a]) { r = g = b = w; } else return @"?"; }
+    return [NSString stringWithFormat:@"#%02X%02X%02X", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255)];
+}
+// "#RRGGBB" → 颜色。strict（原 Bubble WCGHexColor）：正好 7 位、扫描失败 nil；
+// 否则（原 LeaveMonitor WCGLeaveHexColor）：≥ 7 位、扫描失败按 0 算。
+UIColor *WCGColorFromHex(NSString *hex, BOOL strict) {
+    if (![hex hasPrefix:@"#"] || (strict ? hex.length != 7 : hex.length < 7)) return nil;
+    unsigned int v = 0;
+    BOOL ok = [[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&v];
+    if (strict && !ok) return nil;
+    return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
+}
+// 类名是否含某段字（按类缓存，不再每次 NSStringFromClass 新建字符串）。needle 必须是常量字符串（按指针区分）。
+// 结果和 [NSStringFromClass(c) rangeOfString:needle options:opt].location != NSNotFound 一样。
+BOOL WCGClassNameHas(Class c, NSString *needle, NSStringCompareOptions opt) {
+    if (!c || !needle) return NO;
+    static NSMapTable *byNeedle = nil;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock);
+    if (!byNeedle) byNeedle = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality valueOptions:NSPointerFunctionsStrongMemory];
+    uintptr_t nk = (uintptr_t)(__bridge void *)needle ^ (uintptr_t)opt;
+    NSMapTable *m = [byNeedle objectForKey:(__bridge id)(void *)nk];
+    if (!m) { m = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality valueOptions:NSPointerFunctionsStrongMemory]; [byNeedle setObject:m forKey:(__bridge id)(void *)nk]; }
+    NSNumber *hit = [m objectForKey:(__bridge id)(__bridge void *)c];
+    os_unfair_lock_unlock(&lock);
+    if (hit) return hit.boolValue;
+    BOOL yes = [NSStringFromClass(c) rangeOfString:needle options:opt].location != NSNotFound;
+    os_unfair_lock_lock(&lock);
+    [m setObject:@(yes) forKey:(__bridge id)(__bridge void *)c];
+    os_unfair_lock_unlock(&lock);
+    return yes;
+}
+// 手势的第一个能响应的 target/action 直接调（私有 _targets，@try；调到了返回 YES，异常 = NO）。原 ChatGlass WCGCGFireTapGR / EmojiSearch 点按里各一份。
+BOOL WCGGRFireTargets(UIGestureRecognizer *g) {
+    @try {
+        NSArray *ts = [g valueForKey:@"_targets"];
+        for (id t in ts) {
+            Ivar it = class_getInstanceVariable([t class], "_target"), ia = class_getInstanceVariable([t class], "_action");
+            if (!it || !ia) continue;
+            id target = object_getIvar(t, it);
+            SEL action = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(ia));
+            if (target && action && [target respondsToSelector:action]) { ((void (*)(id, SEL, id))objc_msgSend)(target, action, g); return YES; }
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}

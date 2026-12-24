@@ -56,14 +56,8 @@ static char kWCGMediaThumbKey;    // cell 上：缩略图（弱引用盒子）
 static char kWCGMediaOrigKey;     // 缩略图上：改之前的 @[cornerRadius, masksToBounds]
 static int gWCGMediaLogN = 0;
 static BOOL WCGMediaCellClass(Class c) {
-    static NSMutableDictionary *cache = nil;
-    if (!cache) cache = [NSMutableDictionary dictionary];
-    NSString *cn = NSStringFromClass(c);
-    NSNumber *hit = cache[cn];
-    if (hit) return hit.boolValue;
-    BOOL yes = ([cn containsString:@"ImageMessageCellView"] || [cn containsString:@"VideoMessageCellView"]) && ![cn containsString:@"Emoticon"];
-    cache[cn] = @(yes);
-    return yes;
+    // 0.1-2n：按类缓存（WCGClassNameHas），不再每次布局 NSStringFromClass；规则不变
+    return (WCGClassNameHas(c, @"ImageMessageCellView", 0) || WCGClassNameHas(c, @"VideoMessageCellView", 0)) && !WCGClassNameHas(c, @"Emoticon", 0);
 }
 static UIImageView *WCGMediaFindThumb(UIView *cellView) {
     UIImageView *best = nil; CGFloat area = 0;
@@ -74,7 +68,7 @@ static UIImageView *WCGMediaFindThumb(UIView *cellView) {
         UIView *x = e[0]; int d = [e[1] intValue];
         if (x != cellView) {
             if (x.hidden || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR26) || x.tag == kWCGAntiRecallLabelTag) continue;
-            if ([NSStringFromClass([x class]) containsString:@"Head"]) continue;   // 头像
+            if (WCGClassNameHas([x class], @"Head", 0)) continue;   // 头像
             if ([x isKindOfClass:[UIImageView class]]) {
                 CGSize z = x.bounds.size;
                 CGFloat a = z.width * z.height;
@@ -260,7 +254,7 @@ static void WCGMediaXApply(UIView *cellView, UIView *thumb, CGFloat r) {
         if (v == thumb) continue;   // 缩略图的子孙它自己会剪
         if (v != cellView) {
             if (v.tag >= kWCGTagSkipLo && v.tag <= kWCGTagSkipHiR26) continue;
-            if ([NSStringFromClass([v class]) containsString:@"Head"]) continue;
+            if (WCGClassNameHas([v class], @"Head", 0)) continue;
         }
         BOOL isChain = (v == cellView) || [skip containsObject:[NSValue valueWithNonretainedObject:v]];
         if (!isChain && WCGMediaXNear([v convertRect:v.bounds toView:cellView], tf)) {
@@ -299,7 +293,7 @@ void WCGMediaCornerApply(UIView *cellView) {
     CGFloat r = WCGMediaCornerRadius();
     WCGWeakBox *box = objc_getAssociatedObject(cellView, &kWCGMediaThumbKey);
     UIImageView *thumb = (UIImageView *)box.view;
-    BOOL isImage = [NSStringFromClass([cellView class]) containsString:@"ImageMessageCellView"];   // 0.1-2：只有图片 cell 处理白角
+    BOOL isImage = WCGClassNameHas([cellView class], @"ImageMessageCellView", 0);   // 0.1-2：只有图片 cell 处理白角
     if (r <= 0 && !thumb) { if (isImage) WCGMediaXRestore(cellView); return; }   // 没改过、也不用改（0.1-2：缩略图没了也把周围换回）
     if (!thumb || ![thumb isDescendantOfView:cellView] || thumb.hidden) {
         UIImageView *found = WCGMediaFindThumb(cellView);
@@ -393,11 +387,12 @@ void WCGApplyCellExtras(UIView *cellView) {
         if ([head isKindOfClass:[UIView class]]) {
             UIView *hv = (UIView *)head;
             CGFloat ar = WCGAvatarCornerRadius();   // 0.0-8：读一次
-            hv.layer.cornerRadius = ar;
-            hv.layer.masksToBounds = YES;
+            // 0.1-2n：值一样就不写（每次消息 cell 布局都会进来）
+            if (hv.layer.cornerRadius != ar) hv.layer.cornerRadius = ar;
+            if (!hv.layer.masksToBounds) hv.layer.masksToBounds = YES;
             for (UIView *sub in hv.subviews) {
-                sub.layer.cornerRadius = ar;
-                sub.layer.masksToBounds = YES;
+                if (sub.layer.cornerRadius != ar) sub.layer.cornerRadius = ar;
+                if (!sub.layer.masksToBounds) sub.layer.masksToBounds = YES;
             }
         }
     }
@@ -413,11 +408,13 @@ void WCGApplyCellExtras(UIView *cellView) {
     // 所以在引用块上挂我们自己的点按，并让微信原来的点按等我们失败后才生效。
     UIView *referView = nil;
     if (WCGQuoteLocateEnabled() || WCGQuoteRoundEnabled()) {
+        // 0.1-2n：同样的广度优先顺序和 400 个上限；队列按下标读（不再 removeObjectAtIndex:0 整体前移），类名按类缓存
         NSMutableArray *stack = [NSMutableArray arrayWithArray:cellView.subviews];
+        NSUInteger qi = 0;
         int guard = 0;
-        while (stack.count && guard++ < 400) {
-            UIView *v = stack.firstObject; [stack removeObjectAtIndex:0];
-            if (!v.hidden && [NSStringFromClass([v class]) rangeOfString:@"Refer" options:NSCaseInsensitiveSearch].location != NSNotFound) { referView = v; break; }
+        while (qi < stack.count && guard++ < 400) {
+            UIView *v = stack[qi++];
+            if (!v.hidden && WCGClassNameHas([v class], @"Refer", NSCaseInsensitiveSearch)) { referView = v; break; }
             [stack addObjectsFromArray:v.subviews];
         }
     }
@@ -425,14 +422,17 @@ void WCGApplyCellExtras(UIView *cellView) {
     if (referView && WCGQuoteRoundEnabled()) {
         CGFloat qr = WCGBubbleCornerRadius();
         if (referView.bounds.size.height > 0) qr = MIN(qr, referView.bounds.size.height / 2.0);
-        referView.layer.cornerRadius = qr;
-        referView.layer.cornerCurve = kCACornerCurveContinuous;
-        referView.layer.masksToBounds = YES;
+        // 0.1-2n：值一样就不写（每次消息 cell 布局都会进来）
+        CALayer *rl = referView.layer;
+        if (rl.cornerRadius != qr) rl.cornerRadius = qr;
+        if (![rl.cornerCurve isEqualToString:kCACornerCurveContinuous]) rl.cornerCurve = kCACornerCurveContinuous;
+        if (!rl.masksToBounds) rl.masksToBounds = YES;
         for (UIView *sub in referView.subviews) {
             if (sub.bounds.size.width >= referView.bounds.size.width - 2 && sub.bounds.size.height >= referView.bounds.size.height - 2) {
-                sub.layer.cornerRadius = qr;
-                sub.layer.cornerCurve = kCACornerCurveContinuous;
-                sub.layer.masksToBounds = YES;
+                CALayer *sl = sub.layer;
+                if (sl.cornerRadius != qr) sl.cornerRadius = qr;
+                if (![sl.cornerCurve isEqualToString:kCACornerCurveContinuous]) sl.cornerCurve = kCACornerCurveContinuous;
+                if (!sl.masksToBounds) sl.masksToBounds = YES;
             }
         }
     }

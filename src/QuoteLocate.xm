@@ -34,9 +34,7 @@ static void WCGQuoteTapWillJump(UIView *cellView) {
         while (rowCell && ![rowCell isKindOfClass:[UITableViewCell class]]) rowCell = rowCell.superview;
         if (rowCell) gWCGQuoteAnchorY = rowCell.frame.origin.y - tv.contentOffset.y;
     } @catch (__unused NSException *e) {}
-    for (UIResponder *r = cellView; r; r = r.nextResponder) {
-        if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { gWCGQuoteChatVC = (UIViewController *)r; break; }
-    }
+    { UIViewController *cvc = WCGChatVCOfView(cellView); if (cvc) gWCGQuoteChatVC = cvc; }   // 0.1-2n：共用（找不到时照旧不改）
     UIView *host = nil;
     for (UIResponder *r = cellView; r; r = r.nextResponder) {
         if ([r isKindOfClass:[UIViewController class]]) { host = [(UIViewController *)r view]; break; }
@@ -46,12 +44,10 @@ static void WCGQuoteTapWillJump(UIView *cellView) {
     UIView *old = objc_getAssociatedObject(host, &kWCGReturnBtnKey);
     [old removeFromSuperview];
     // 0.0-7 r2：iOS 26 液态玻璃（UIGlassEffect，可交互）；更早的系统用磨砂
-    UIVisualEffect *eff = nil;
     Class glassCls = NSClassFromString(@"UIGlassEffect");
-    SEL glassSel = NSSelectorFromString(@"effectWithStyle:");
-    if (glassCls && [glassCls respondsToSelector:glassSel]) {
+    UIVisualEffect *eff = WCGLiquidGlassEffect();   // 0.1-2n：共用（UIGlassEffect effectWithStyle:0）
+    if (eff) {
         @try {
-            eff = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassCls, glassSel, 0);
             SEL inter = NSSelectorFromString(@"setInteractive:");
             if ([eff respondsToSelector:inter]) ((void (*)(id, SEL, BOOL))objc_msgSend)(eff, inter, YES);
         } @catch (__unused NSException *e) { eff = nil; }
@@ -507,9 +503,7 @@ void WCGQuoteLocate(UIView *cellView) {
     for (UIView *v = cellView; v; v = v.superview) {
         if ([v isKindOfClass:[UITableView class]]) { tv = (UITableView *)v; break; }
     }
-    for (UIResponder *r = cellView; r; r = r.nextResponder) {
-        if ([r isKindOfClass:NSClassFromString(@"BaseMsgContentViewController")]) { chatVC = (UIViewController *)r; break; }
-    }
+    chatVC = WCGChatVCOfView(cellView);   // 0.1-2n：共用
     unsigned int referTime = WCGQuoteReferTime(cellView);
     WCGDiagLog([NSString stringWithFormat:@"quote locate svrId=%lld vc=%d tv=%d referTime=%u", svrId, chatVC != nil, tv != nil, referTime]);
     if (!svrId || !chatVC || !tv) { WCGShowToast(@"没找到被引用的消息"); return; }

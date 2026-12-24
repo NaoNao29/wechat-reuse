@@ -746,17 +746,6 @@ static void WCGLeaveRenderVerdict(NSString *content, BOOL ok, UIView *mv, UITabl
 //   样式类没 dump 过；诊断里 tsStyles= 列出哪些样式含时间串）。UILabel（带富文本）时：按记录的名字 / 时间串分段改富文本颜色。
 //   颜色全没设 = 取消打标（换回）。按 rich 的特征深浅，深色没设退回浅色。
 // 诊断 `leave tip color v2 cls= text=#… name=#… time=#… ts= via=… main=… tsStyles=…`（变了才记，3 秒最多一行）；`rich v2 dump tag=l …`（一次）。
-static UIColor *WCGLeaveHexColor(NSString *hex) {
-    if (![hex hasPrefix:@"#"] || hex.length < 7) return nil;
-    unsigned v = 0; [[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&v];
-    return [UIColor colorWithRed:((v >> 16) & 255) / 255.0 green:((v >> 8) & 255) / 255.0 blue:(v & 255) / 255.0 alpha:1];
-}
-static NSString *WCGLeaveHexOf(UIColor *c) {
-    if (!c) return @"nil";
-    CGFloat r = 0, g = 0, b = 0, a = 0;
-    if (![c getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 0; if ([c getWhite:&w alpha:&a]) r = g = b = w; else return @"?"; }
-    return [NSString stringWithFormat:@"#%02X%02X%02X", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255)];
-}
 static UIColor *WCGLeaveAttrColor(NSDictionary *a) {
     id c = a[NSForegroundColorAttributeName];
     if ([c isKindOfClass:[UIColor class]]) return c;
@@ -767,7 +756,7 @@ static UIColor *WCGLeaveAttrColor(NSDictionary *a) {
 static UIColor *WCGLeavePartColorDark(NSInteger part, BOOL dark) {
     NSString *hex = WCGPrefCachedObject(WCGLeaveColorKey(part, dark));
     if ((![hex isKindOfClass:[NSString class]] || !hex.length) && dark) hex = WCGPrefCachedObject(WCGLeaveColorKey(part, NO));
-    return [hex isKindOfClass:[NSString class]] ? WCGLeaveHexColor(hex) : nil;
+    return [hex isKindOfClass:[NSString class]] ? WCGColorFromHex(hex, NO) : nil;
 }
 // 名字 / 时间的位置（各自所有出现）
 static void WCGLeaveRangesOf(NSString *s, NSString *sub, NSMutableIndexSet *out) {
@@ -798,12 +787,12 @@ static void WCGLeaveSplit(NSAttributedString *as, NSArray *names, NSString *ts, 
     if (!nameIdx.count) {   // 名字一个都没对上（微信显示的是备注名等）：不是多数色的段算名字（链接色）
         NSMutableDictionary<NSString *, NSNumber *> *cnt = [NSMutableDictionary dictionary];
         [as enumerateAttributesInRange:NSMakeRange(0, as.length) options:0 usingBlock:^(NSDictionary *a, NSRange r, __unused BOOL *stop) {
-            NSString *h = WCGLeaveHexOf(WCGLeaveAttrColor(a)); cnt[h] = @(cnt[h].unsignedIntegerValue + r.length);
+            NSString *h = WCGColorHexString(WCGLeaveAttrColor(a)); cnt[h] = @(cnt[h].unsignedIntegerValue + r.length);
         }];
         NSString *best = nil;
         for (NSString *h in cnt) if (!best || cnt[h].unsignedIntegerValue > cnt[best].unsignedIntegerValue) best = h;
         if (cnt.count > 1) [as enumerateAttributesInRange:NSMakeRange(0, as.length) options:0 usingBlock:^(NSDictionary *a, NSRange r, __unused BOOL *stop) {
-            if (![WCGLeaveHexOf(WCGLeaveAttrColor(a)) isEqualToString:best]) [nameIdx addIndexesInRange:r];
+            if (![WCGColorHexString(WCGLeaveAttrColor(a)) isEqualToString:best]) [nameIdx addIndexesInRange:r];
         }];
     }
     [nameIdx removeIndexes:tsIdx];
@@ -826,7 +815,7 @@ static NSAttributedString *WCGLeaveRecolorAS(NSAttributedString *as, NSDictionar
     if (now - last > 3) {
         last = now;
         WCGDiagLog([NSString stringWithFormat:@"leave tip color v2 cls=UILabel via=%s names=%lu nameHit=%lu nameIdx=%lu tsHit=%lu len=%lu dark=%d name=%@ time=%@ text=%@", via ?: "?", (unsigned long)[ctx[@"names"] count], (unsigned long)nameHit,
-            (unsigned long)nameIdx.count, (unsigned long)tsIdx.count, (unsigned long)as.length, [ctx[@"dark"] boolValue], WCGLeaveHexOf(nameC), WCGLeaveHexOf(timeC), WCGLeaveHexOf(textC)]);
+            (unsigned long)nameIdx.count, (unsigned long)tsIdx.count, (unsigned long)as.length, [ctx[@"dark"] boolValue], WCGColorHexString(nameC), WCGColorHexString(timeC), WCGColorHexString(textC)]);
     }
     return m;
 }
@@ -851,7 +840,7 @@ static void WCGLeaveRecolorV2(UIView *x, NSString *ts, NSArray *names, int d) {
         CFTimeInterval now = CACurrentMediaTime();
         if (sp && r && ![r hasPrefix:@"via=same"] && (![r isEqualToString:lastR ?: @""] || now - last > 30) && now - last > 3) {
             lastR = r; last = now;
-            WCGDiagLog([NSString stringWithFormat:@"leave tip color v2 cls=%@ dark=%d text=%@ name=%@ time=%@ ts=%@ %@", NSStringFromClass([x class]), dark, WCGLeaveHexOf(textC), WCGLeaveHexOf(nameC), WCGLeaveHexOf(timeC), ts ?: @"-", r]);
+            WCGDiagLog([NSString stringWithFormat:@"leave tip color v2 cls=%@ dark=%d text=%@ name=%@ time=%@ ts=%@ %@", NSStringFromClass([x class]), dark, WCGColorHexString(textC), WCGColorHexString(nameC), WCGColorHexString(timeC), ts ?: @"-", r]);
         }
         return;   // RichTextView 里面不再往下找
     }
@@ -870,9 +859,8 @@ static void WCGLeaveRecolorV2(UIView *x, NSString *ts, NSArray *names, int d) {
 }
 void WCGLeaveTipCellApply(UITableViewCell *cell) {
     if (!WCGLeaveMonitorEnabled() || !cell.window) return;
-    Class cc = NSClassFromString(@"BaseMsgContentViewController");
-    UIViewController *vc = nil;
-    for (UIResponder *r = cell.nextResponder; r && !vc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) vc = (UIViewController *)r;
+    Class cc = WCGClsBaseMsgVC();
+    UIViewController *vc = WCGOwnerVCOf(cell);   // 0.1-2n：共用
     if (!cc || ![vc isKindOfClass:cc]) return;   // 只管聊天页
     id wrap = nil;
     UIView *mv = WCGLeaveMsgViewOf(cell, &wrap);

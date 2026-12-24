@@ -180,7 +180,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
     if (sheetVC && vc && !gWCGSearchSubVC.view.window && sheetVC.view.window && !vc.isBeingPresented &&
         (self == sheetVC || [self.view isDescendantOfView:sheetVC.view]) &&
         ![vc isKindOfClass:[UIAlertController class]] && vc.modalPresentationStyle != UIModalPresentationPopover &&
-        ![NSStringFromClass([vc class]) containsString:@"Alert"] && ![NSStringFromClass([vc class]) containsString:@"ActionSheet"]) {
+        !WCGClassNameHas([vc class], @"Alert", 0) && !WCGClassNameHas([vc class], @"ActionSheet", 0)) {
         WCGDiagLog([NSString stringWithFormat:@"search sub page present %@ style=%ld", NSStringFromClass([vc class]), (long)vc.modalPresentationStyle]);
         UIImage *bd = nil;
         UIWindow *w = sheetVC.view.window;
@@ -350,6 +350,13 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
 // 改为：单元格进窗口 / 布局 / 重用时、表格 reloadData / insertRows / endUpdates / performBatchUpdates 之后马上做（同一个 WCGSearchRowsTableCell），
 // 表格和单元格的 setBackgroundColor: 在主面板里一律写透明。0.25 秒那一遍留着兜底（日志 search result late restyle n=）。
 char kWCGResTblKey, kWCGResPendKey, kWCGResDoneKey;
+// insertRows / endUpdates / performBatchUpdates 之后：主面板结果表格记「有新行」并马上按 reload 排一遍（0.0-8 A8）
+static void WCGResTableChanged(UITableView *tv) {
+    @try { if (gWCGSearchSheetVC && WCGSearchResultTable(tv)) {
+        objc_setAssociatedObject(tv, &kWCGResPendKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try { WCGSearchResultTableKeep(tv, @"reload"); } @catch (__unused NSException *e) {}
+    } } @catch (__unused NSException *e) {}
+}
 
 %hook UITableView
 - (void)layoutSubviews {
@@ -382,24 +389,15 @@ char kWCGResTblKey, kWCGResPendKey, kWCGResDoneKey;
 }
 - (void)insertRowsAtIndexPaths:(NSArray *)ips withRowAnimation:(UITableViewRowAnimation)a {
     %orig;
-    @try { if (gWCGSearchSheetVC && WCGSearchResultTable(self)) {   // 0.0-8 A8
-        objc_setAssociatedObject(self, &kWCGResPendKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        @try { WCGSearchResultTableKeep(self, @"reload"); } @catch (__unused NSException *e) {}
-    } } @catch (__unused NSException *e) {}
+    WCGResTableChanged(self);   // 0.1-2n：三处一样的代码合成一个函数
 }
 - (void)endUpdates {
     %orig;
-    @try { if (gWCGSearchSheetVC && WCGSearchResultTable(self)) {   // 0.0-8 A8
-        objc_setAssociatedObject(self, &kWCGResPendKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        @try { WCGSearchResultTableKeep(self, @"reload"); } @catch (__unused NSException *e) {}
-    } } @catch (__unused NSException *e) {}
+    WCGResTableChanged(self);   // 0.1-2n：三处一样的代码合成一个函数
 }
 - (void)performBatchUpdates:(void (^)(void))updates completion:(void (^)(BOOL))completion {
     %orig;
-    @try { if (gWCGSearchSheetVC && WCGSearchResultTable(self)) {   // 0.0-8 A8
-        objc_setAssociatedObject(self, &kWCGResPendKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        @try { WCGSearchResultTableKeep(self, @"reload"); } @catch (__unused NSException *e) {}
-    } } @catch (__unused NSException *e) {}
+    WCGResTableChanged(self);   // 0.1-2n：三处一样的代码合成一个函数
 }
 %end
 

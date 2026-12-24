@@ -606,19 +606,18 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
 }
 %end
 
-// 菜单弹出前再清一遍残留右移，并把锚点记进排序诊断，
-// 万一菜单还是远，复制诊断就能看到锚点对不对。
+// 菜单弹出前再清一遍残留右移，并记下锚点（菜单距离补偿用）。
+// 0.1-2n：不再把锚点写进排序诊断（WCGlowSortDiag，0.0-5 起没有地方读；每次长按菜单都写偏好 + 让开关缓存失效）。
 %hook MMMenuController
 - (void)setTargetRect:(CGRect)rect inView:(id)view {
     @try {
-        NSInteger cleaned = 0;
         UIView *v = [view isKindOfClass:[UIView class]] ? (UIView *)view : nil;
         int depth = 0;
         for (UIView *x = v; x && depth < 8; x = x.superview, depth++) {
             if ([x isKindOfClass:[UITableView class]]) break;
-            cleaned += WCGSortCleanStaleShift(x);
+            WCGSortCleanStaleShift(x);
             if ([x isKindOfClass:[UITableViewCell class]]) {
-                cleaned += WCGSortCleanStaleShift(((UITableViewCell *)x).contentView);
+                WCGSortCleanStaleShift(((UITableViewCell *)x).contentView);
                 break;
             }
         }
@@ -627,11 +626,6 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
             gWCGMenuTargetAt = [NSDate timeIntervalSinceReferenceDate];
         }
         gWCGMenuShiftApplied = 0;
-        NSString *old = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGSortDiagKey] ?: @"";
-        NSString *line = [NSString stringWithFormat:@"menu target=%@ in=%@ cleaned=%ld\n", NSStringFromCGRect(rect), NSStringFromClass([view class]), (long)cleaned];
-        NSString *all = [old stringByAppendingString:line];
-        if (all.length > 4000) all = [all substringFromIndex:all.length - 4000];
-        WCGSetPref(kWCGSortDiagKey, all);
     } @catch (__unused NSException *e) {}
     %orig;
 }

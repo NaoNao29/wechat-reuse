@@ -114,7 +114,7 @@ static UINavigationController *WCGNavOfView(UIView *v) {
 // r21：手指落在聊天输入栏（MMInputToolView，含右下角「+」）上时右边缘返回不接这次触摸，「+」长按 / 左滑交给输入栏
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     if (![g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) return YES;
-    Class tc = NSClassFromString(@"MMInputToolView");
+    Class tc = WCGClsInputTool();
     if (!tc) return YES;
     for (UIView *x = touch.view; x; x = x.superview) {
         if ([x isKindOfClass:tc]) {

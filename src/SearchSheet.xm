@@ -334,7 +334,7 @@ BOOL WCGSearchSectionHeaderClear(UIView *hf) {
     while (st.count && gd++ < 40) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if (x != hf && [NSStringFromClass([x class]) containsString:@"SystemBackgroundView"]) {
+        if (x != hf && WCGClassNameHas([x class], @"SystemBackgroundView", 0)) {
             nsys++;
             if (!x.hidden) { x.hidden = YES; did = YES; }
             if (x.alpha > 0.001) { x.alpha = 0; did = YES; }
@@ -434,7 +434,7 @@ NSUInteger WCGSearchHideScrollEdge(UIView *tv) {
     while (st.count && gd++ < 400) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if (x != tv && [NSStringFromClass([x class]) containsString:@"ScrollEdgeEffect"]) {
+        if (x != tv && WCGClassNameHas([x class], @"ScrollEdgeEffect", 0)) {
             if (!x.hidden || x.alpha > 0.001) n++;
             if (!x.hidden) x.hidden = YES;
             if (x.alpha > 0.001) x.alpha = 0;
@@ -537,7 +537,7 @@ void WCGSearchSheetClear(UIViewController *vc) {
         if ([v isKindOfClass:[UISearchBar class]]) { ((UISearchBar *)v).backgroundImage = [UIImage new]; }
         if ([v isKindOfClass:[UITableViewCell class]]) { UITableViewCell *cl = (UITableViewCell *)v; if (cl.backgroundView.tag != kWCGTagRowGlass) cl.backgroundView = nil; cl.backgroundColor = [UIColor clearColor]; cl.contentView.backgroundColor = [UIColor clearColor]; continue; }
         // r15：分组标题（「本周」那条白底）
-        if ([v isKindOfClass:[UITableViewHeaderFooterView class]] || [NSStringFromClass([v class]) containsString:@"SectionHeader"]) {
+        if ([v isKindOfClass:[UITableViewHeaderFooterView class]] || WCGClassNameHas([v class], @"SectionHeader", 0)) {
             WCGSearchSectionHeaderClear(v);   // r19：每次都查（含 _UISystemBackgroundView）
             WCGSearchClearHeaderBand(v);
         }
@@ -584,7 +584,7 @@ static void WCGSearchBarClear(UIView *bar) {
 // r17 误把选成员页 RoomContactSelectViewController 也当成了它（日志 avatar=none），那一页恢复 r17 之前的样子。
 BOOL WCGSearchIsMemMsgList(UIViewController *vc) {
     UIViewController *t = [vc isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)vc topViewController] : vc;
-    return t && [NSStringFromClass([t class]) containsString:@"MemMsgList"];
+    return t && WCGClassNameHas([t class], @"MemMsgList", 0);
 }
 
 void WCGSearchSheetField(UIViewController *vc) {
@@ -636,7 +636,7 @@ void WCGSearchSheetField(UIViewController *vc) {
     if (!CGRectEqualToRect(cap.frame, want)) { cap.frame = want; cap.layer.cornerRadius = h / 2.0; cap.layer.cornerCurve = kCACornerCurveContinuous; cap.layer.borderWidth = 0.5; cap.layer.borderColor = WCGSearchTileBorder().CGColor; }
     // r15：搜索栏自己的灰底清掉，并放到同层最上面（表情页那层灰底压住了搜索框下半截）
     UIView *bar = tf;
-    while (bar && bar != vr && ![bar isKindOfClass:[UISearchBar class]] && ![NSStringFromClass([bar class]) containsString:@"SearchBar"]) bar = bar.superview;
+    while (bar && bar != vr && ![bar isKindOfClass:[UISearchBar class]] && !WCGClassNameHas([bar class], @"SearchBar", 0)) bar = bar.superview;
     if (bar && bar != vr) {
         WCGSearchBarClear(bar);
         if (bar.superview && bar.superview.subviews.lastObject != bar && WCGSearchPushedSubOrCard(vc)) [bar.superview bringSubviewToFront:bar];

@@ -31,13 +31,12 @@ static NSMutableDictionary<NSString *, NSValue *> *gWCGCGOrig = nil;
 static int gWCGCGLogN = 0;
 
 static UIViewController *WCGCGChatOfTool(UIView *tool) {
-    Class cc = NSClassFromString(@"BaseMsgContentViewController");
+    Class cc = WCGClsBaseMsgVC();
     if (!cc) return nil;
     id vc = nil;
     @try { if ([tool respondsToSelector:@selector(baseMsgContentViewController)]) vc = [(MMInputToolView *)tool baseMsgContentViewController]; } @catch (__unused NSException *e) { vc = nil; }
     if ([vc isKindOfClass:cc]) return vc;
-    for (UIResponder *r = tool; r; r = r.nextResponder) if ([r isKindOfClass:cc]) return (UIViewController *)r;
-    return nil;
+    return WCGChatVCOfView(tool);   // 0.1-2n：共用
 }
 // 输入栏在普通聊天页里（不在查找面板的卡片里）
 // 0.1-1：0.1-0 设备上底部玻璃一次都没装上（input audit glassOn=0），这里不说原因。改成按条件逐个给出「为什么不」（诊断里每种原因记一次），
@@ -52,8 +51,7 @@ static NSString *WCGChatGlassToolWhyNot(UIView *tool) {
     WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGCGToolChatKey);
     UIView *mv = box.view;
     if (mv.window && [tool isDescendantOfView:mv]) {
-        UIViewController *mvc = nil;
-        for (UIResponder *r = mv; r && !mvc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) mvc = (UIViewController *)r;
+        UIViewController *mvc = WCGOwnerVCOf(mv);   // 0.1-2n：共用
         if ([mvc.parentViewController isKindOfClass:[WCGSearchCardHost class]]) return @"cardHost";
         return nil;
     }
@@ -136,7 +134,7 @@ void WCGChatGlassBarHook(UIView *tool) {
     UIView *P = child.superview;
     if (P) for (UIView *c in P.subviews) {
         if (c == child || [c isKindOfClass:[UITableView class]] || c.frame.origin.y < child.frame.origin.y - 2 || c.bounds.size.height > child.bounds.size.height * 3) continue;
-        if ([NSStringFromClass([c class]) containsString:@"Emoticon"] || [NSStringFromClass([c class]) containsString:@"Panel"]) continue;   // 表情 / 加号面板自己的底不碰
+        if (WCGClassNameHas([c class], @"Emoticon", 0) || WCGClassNameHas([c class], @"Panel", 0)) continue;   // 表情 / 加号面板自己的底不碰
         n += WCGCGClearOne(m, c, TW);
     }
     if (n && gWCGCGLogN < 6) { gWCGCGLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass bar cleared n=%lu saved=%lu tool=%@", (unsigned long)n, (unsigned long)m.count, NSStringFromClass([tool class])]); }
@@ -146,7 +144,7 @@ void WCGChatGlassBarHook(UIView *tool) {
 // ================= 表格：往上伸到窗口顶、往下伸到输入栏底边 =================
 // 记：base = 微信设的 frame，set = 我们设的；当前 frame 不等于 set 就当微信改过、重新以它为 base。inset 同理（加上的量按 adjustedContentInset 算，系统自动加的安全区部分扣掉）。
 static UIView *WCGCGToolOf(UIViewController *vc) {
-    Class tc = NSClassFromString(@"MMInputToolView");
+    Class tc = WCGClsInputTool();
     if (!tc || !vc.isViewLoaded) return nil;
     NSMutableArray *q = [NSMutableArray arrayWithObject:@[vc.view, @0]];
     NSUInteger i = 0;
@@ -274,8 +272,7 @@ void WCGChatGlassTableTick(UITableView *tv) {
     WCGWeakBox *box = objc_getAssociatedObject(tv, &kWCGCGTableMarkKey);
     if (!box) return;
     UIView *iv = box.view;
-    UIViewController *vc = nil;
-    for (UIResponder *r = iv; r && !vc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) vc = (UIViewController *)r;
+    UIViewController *vc = WCGOwnerVCOf(iv);   // 0.1-2n：共用
     if (!WCGChatGlassEnabled() || !vc || WCGSearchEmbedChatHostFor(tv)) { WCGCGTableRestore(tv); return; }
     @try { WCGCGTableApply(tv, vc); } @catch (__unused NSException *e) {}
     @try { WCGCGHairScrollTick(vc); } @catch (__unused NSException *e) {}   // 0.1-2d：滚动（表格每帧 layoutSubviews）时细线再藏
@@ -379,6 +376,7 @@ static void WCGCGBackBadgeApply(WCGCGOverlay *ov);    // 0.1-2k 第 8 项
     self.titleTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
         WCGCGOverlay *s = ws;
         if (!s || !s.window) { [t invalidate]; return; }
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground) return;   // 0.1-2n：微信在后台时看不见，不刷（回前台下一秒照常）
         @try { WCGCGOverlayRefreshTitle(s); } @catch (__unused NSException *e) {}
         @try { WCGCGMoreAvatarApply(s); } @catch (__unused NSException *e) {}   // 0.1-2i：头像没取到时每秒重试（节流见函数里）
         @try { WCGCGBackBadgeApply(s); } @catch (__unused NSException *e) {}   // 0.1-2k 第 8 项：未读数每秒对一次
@@ -394,16 +392,7 @@ static UIView *WCGCGFindBar(UIViewController *vc) {
 static BOOL WCGCGFireTapGR(UIView *v) {
     for (UIGestureRecognizer *g in v.gestureRecognizers) {
         if (![g isKindOfClass:[UITapGestureRecognizer class]] || !g.enabled) continue;
-        @try {
-            NSArray *ts = [g valueForKey:@"_targets"];
-            for (id t in ts) {
-                Ivar it = class_getInstanceVariable([t class], "_target"), ia = class_getInstanceVariable([t class], "_action");
-                if (!it || !ia) continue;
-                id target = object_getIvar(t, it);
-                SEL action = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(ia));
-                if (target && action && [target respondsToSelector:action]) { ((void (*)(id, SEL, id))objc_msgSend)(target, action, g); return YES; }
-            }
-        } @catch (__unused NSException *e) {}
+        if (WCGGRFireTargets(g)) return YES;   // 0.1-2n：共用
     }
     return NO;
 }
@@ -1003,7 +992,7 @@ static NSHashTable *WCGCGBarsOf(UIViewController *vc) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
         if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]]) continue;
-        if (x != iv && [NSStringFromClass([x class]) containsString:@"NavigationBar"]) {
+        if (x != iv && WCGClassNameHas([x class], @"NavigationBar", 0)) {
             CGRect r = [x convertRect:x.bounds toView:iv];
             if (r.origin.y <= 4 && r.size.width >= W * 0.9) [bars addObject:x];
             continue;
@@ -1160,7 +1149,7 @@ static void WCGCGHair2Apply(UIViewController *vc, NSMutableDictionary *sv, NSMap
     if (!win) return;
     NSHashTable *bars = WCGCGBarsOf(vc);
     NSMutableArray *navBars = [NSMutableArray array];
-    for (UIView *c in iv.subviews) if ([NSStringFromClass([c class]) rangeOfString:@"NavBar"].location != NSNotFound || [NSStringFromClass([c class]) rangeOfString:@"NavigationBar"].location != NSNotFound) [navBars addObject:c];
+    for (UIView *c in iv.subviews) if (WCGClassNameHas([c class], @"NavBar", 0) || WCGClassNameHas([c class], @"NavigationBar", 0)) [navBars addObject:c];
     // 栏底（窗口 y）：微信导航栏的底边，没有就安全区顶 + 44
     CGFloat y0 = win.safeAreaInsets.top + 44;
     for (UIView *b in bars) { CGRect r = [b convertRect:b.bounds toView:nil]; if (r.size.height >= 30 && r.size.height <= 120) { y0 = CGRectGetMaxY(r); break; } }
@@ -1338,7 +1327,7 @@ static UIView *WCGCGPinBarFind(UIViewController *vc) {
     while (i < q.count && i < 300) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if (x != vc.view && [NSStringFromClass([x class]) containsString:@"NewMsgContentNavBar"]) return x;
+        if (x != vc.view && WCGClassNameHas([x class], @"NewMsgContentNavBar", 0)) return x;
         if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]]) continue;
         if (d < 3) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
     }
@@ -1681,7 +1670,7 @@ static id WCGEdgeVariableFilter(UIImage *mask) {
     return f;
 }
 static UIView *WCGEdgeBackdropOf(UIVisualEffectView *ev) {
-    for (UIView *s in ev.subviews) if ([NSStringFromClass([s class]) containsString:@"Backdrop"]) return s;
+    for (UIView *s in ev.subviews) if (WCGClassNameHas([s class], @"Backdrop", 0)) return s;
     return ev.subviews.firstObject;
 }
 static BOOL WCGEdgeIsVariable(id f) {
@@ -1969,7 +1958,7 @@ void WCGChatGlassInstall(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         gWCGCGOrig = [NSMutableDictionary dictionary];
-        Class c = NSClassFromString(@"BaseMsgContentViewController");
+        Class c = WCGClsBaseMsgVC();
         NSMutableArray *done = [NSMutableArray array];
         for (NSArray *e in @[@[@"viewDidLayoutSubviews", @2], @[@"viewWillAppear:", @3], @[@"viewWillDisappear:", @3]]) {
             SEL sel = NSSelectorFromString(e[0]);

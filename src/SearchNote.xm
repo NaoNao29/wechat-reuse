@@ -69,7 +69,7 @@ CGFloat WCGSearchNoteFlutterClear(UIViewController *inr) {
     while (st.count && gd++ < 200 && !fv) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if ([NSStringFromClass([x class]) containsString:@"FlutterView"]) { fv = x; break; }
+        if (WCGClassNameHas([x class], @"FlutterView", 0)) { fv = x; break; }
         if (d < 4) for (UIView *sv in x.subviews) [st addObject:@[sv, @(d + 1)]];
     }
     if (!fv) return 0;
@@ -97,7 +97,7 @@ CGFloat WCGSearchNoteFlutterClear(UIViewController *inr) {
     if (!fv.backgroundColor) fv.backgroundColor = [UIColor clearColor];
     NSString *metalCls = nil;
     for (CALayer *l in fv.layer.sublayers) {
-        if (![NSStringFromClass([l class]) containsString:@"Metal"]) continue;
+        if (!WCGClassNameHas([l class], @"Metal", 0)) continue;
         if (!metalCls) metalCls = NSStringFromClass([l class]);
         if (l.opaque) l.opaque = NO;
     }
@@ -491,7 +491,7 @@ UIView *WCGNoteFindFlutter(UIView *root) {
     while (st.count && gd++ < 200) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if ([NSStringFromClass([x class]) containsString:@"FlutterView"]) return x;
+        if (WCGClassNameHas([x class], @"FlutterView", 0)) return x;
         if (d < 4) for (UIView *sv in x.subviews) [st addObject:@[sv, @(d + 1)]];
     }
     return nil;
@@ -516,7 +516,7 @@ UIView *WCGNoteFindFlutter(UIView *root) {
 // r19：笔记列表页 MsgBrowserTabController：和其他卡片页一样做原生近白清底（白色单元格 / 整宽白块）
 BOOL WCGSearchIsNoteList(UIViewController *inr) {
     UIViewController *top = [inr isKindOfClass:[UINavigationController class]] ? [(UINavigationController *)inr topViewController] : inr;
-    return top && [NSStringFromClass([top class]) containsString:@"MsgBrowserTab"];
+    return top && WCGClassNameHas([top class], @"MsgBrowserTab", 0);
 }
 // r26：主面板真视图从窗口上的那一组放回 presentation 容器（容器回到窗口里，或最多 40 帧）
 void WCGMainLiveReturnTry(UIView *holder, NSArray *sorted, UIView *sup, int tries) {
