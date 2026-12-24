@@ -33,6 +33,7 @@ void WCGEdgeTabCache(UITabBar *tb, BOOL force) {
     if (iv.image) { gWCGTabSnapImg = iv.image; gWCGTabSnapFrame = [tb convertRect:tb.bounds toView:nil]; }
 }
 UIImageView *WCGEdgeTabCachedView(void) {
+    if (WCGTabGlassEnabled()) return nil;   // 系统 tab 栏在时不用截图盖层
     if (!gWCGTabSnapImg || CGRectIsEmpty(gWCGTabSnapFrame)) return nil;
     UIImageView *iv = [[UIImageView alloc] initWithImage:gWCGTabSnapImg];
     iv.frame = gWCGTabSnapFrame;
