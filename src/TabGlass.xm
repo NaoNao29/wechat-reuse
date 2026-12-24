@@ -248,6 +248,9 @@ void WCGTabGlassInstall(void) {
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
             if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
         }];
+        [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(__unused NSTimer *t) {
+            if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
+        }];   // 返回后栏被过渡视图带走时，0.4 秒内自己补回来
         // 3 秒后窗口里还没认到主 tab 栏：记一下类名像 TabBar 的视图，看微信用的是不是 UITabBar
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gWCGTabTreeLogged || !WCGTabGlassEnabled()) return;
