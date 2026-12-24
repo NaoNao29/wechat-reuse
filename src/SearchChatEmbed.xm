@@ -189,11 +189,6 @@ void WCGChatInputGlassStripIfStale(UIView *tool) {
 // 只在 gate=chatglass（聊天页液态玻璃开着的普通聊天页）、输入框看得见、认到了表情按钮时做；按钮还是微信原来的那几个对象（表情长按搜索、
 // + 长按 / 滑动、输入框滑动手势都在原对象上），只挪 center / 改输入框 frame；图标大小不动，只有后面的玻璃变大（圆 48pt、胶囊高 48pt）。
 // 微信每次 layoutSubviews 会排回去：MMInputToolView layoutSubviews %orig 之后这里再排一次（同一轮布局里，不会闪）。
-static void WCGInSetCenter(UIView *v, CGPoint toolPt, UIView *tool) {
-    if (!v.superview) return;
-    CGPoint c = [tool convertPoint:toolPt toView:v.superview];
-    if (fabs(v.center.x - c.x) > 0.5 || fabs(v.center.y - c.y) > 0.5) v.center = c;
-}
 // 0.1-2d 第 1 项：设备截图（键盘弹起）：光标贴着胶囊左边、听写麦克风和表情跑到胶囊右边外面——微信在 layoutSubviews 之外（键盘弹起 / 打字）
 // 又把表情和输入框直接 setFrame 回原位（表情中心回到 362，诊断里我们排的是 350）。现在：
 //   • 表情右边离胶囊右边 10pt（中心 = 胶囊右 − 10 − 宽/2），输入框左边 = 胶囊左 + 10、右边 = 表情左 − 4（听写麦克风在文字视图里面靠右，跟着输入框宽度留在胶囊里）；
@@ -381,53 +376,83 @@ static void WCGInTalkRestore(UIView *tool) {
 @implementation WCGInVoiceTrig
 + (instancetype)shared { static WCGInVoiceTrig *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [WCGInVoiceTrig new]; }); return t; }
 - (void)tap:(UIView *)b {
+    // 0.1-2e 第 1 项：不再 0.3 秒后再排（录屏里的跳就是它）：微信的点按处理先跑（它的 target 先加），这里紧跟着同步排一次，
+    // 再在本轮 runloop 末尾（提交渲染前）补一次，按住说话的样式 / 位置在第一帧就是对的，不会先闪白底
     WCGWeakBox *bx = objc_getAssociatedObject(b, &kWCGInVoiceTrigKey);
     __weak UIView *wt = bx.view;
-    for (int k = 0; k < 2; k++) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(k * 0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ UIView *t = wt; if (t) { @try { WCGChatInputGlassApplyEx(t, nil); } @catch (__unused NSException *e) {} } });
-    }
+    UIView *t0 = wt;
+    if (t0) { @try { WCGChatInputGlassApplyEx(t0, nil); } @catch (__unused NSException *e) {} }
+    dispatch_async(dispatch_get_main_queue(), ^{ UIView *t = wt; if (t) { @try { WCGChatInputGlassApplyEx(t, nil); } @catch (__unused NSException *e) {} } });
 }
 @end
 // 0.1-2d 第 2 项：talk = 「按住 说话」按钮（语音模式）：胶囊高 48、竖直中心跟着它；它铺满胶囊去掉右边表情区（钉 X/Y/宽/高），输入框不动
+// 0.1-2e 第 1 项：录屏：点语音 / 表情 / + 时图标跳、错位，面板弹出时胶囊和图标位置不对。改成：
+//   • 只用按钮那一行自己的容器（表情按钮的父视图，通常是 InputToolContainerView）的 bounds 算，不经过窗口 / 整个输入栏坐标；
+//     容器被微信挪（面板弹出 / 键盘）时我们的东西都是它的子视图，跟着一起动；
+//   • 竖直中心：键盘模式单行时记下这一行的中心（kWCGInRowCYKey，容器坐标），语音模式 / 面板模式都用它，不再跟着按住说话的 frame 漂；
+//   • 语音 / + 也钉中心（以前只在 layoutSubviews 里挪，微信布局之外 setFrame 回去 → 下一轮布局我们再挪 = 跳）；微信换图标（键盘↔语音、表情↔键盘）只换图，frame 不动；
+//   • 都在 MMInputToolView layoutSubviews %orig 之后同一轮做；微信在动画块里布局时我们的改动也在同一个动画块里，一起动。
+static char kWCGInRowCYKey;   // 输入栏上：@(这一行的竖直中心，行容器坐标)
+static UIView *WCGInRowOf(UIView *tool, UIView *emoji) {
+    UIView *r = emoji.superview;
+    if (r && r != tool && r.bounds.size.width >= 300 && [r isDescendantOfView:tool]) return r;
+    return tool;
+}
 static CGRect WCGInMsgLayout(UIView *tool, UIView *voice, UIView *emoji, UIView *plus, UIView *grow, UIView *talk) {
     UIView *fv = talk ?: grow;
     if (!fv.superview || !emoji.superview) return CGRectNull;
-    CGFloat W = tool.bounds.size.width, side = 48, m = 10, gap = 8;
-    CGRect g = [fv.superview convertRect:fv.frame toView:tool];
-    if (g.size.height < 20) return CGRectNull;
-    if (talk) {   // 我们钉过它的 frame：竖直中心用记着的原 frame（不然会跟着自己漂）
-        NSDictionary *td = objc_getAssociatedObject(talk, &kWCGInTalkSavedKey);
-        if (td[@"f"]) g = [talk.superview convertRect:[td[@"f"] CGRectValue] toView:tool];
-        g.size.height = MIN(g.size.height, side - 8);
+    UIView *R = WCGInRowOf(tool, emoji);   // 0.1-2e：行容器
+    CGFloat W = R.bounds.size.width, side = 48, m = 10, gap = 8;
+    CGRect g = [grow.superview convertRect:grow.frame toView:R];
+    NSNumber *rc = objc_getAssociatedObject(tool, &kWCGInRowCYKey);
+    if (!talk && g.size.height >= 20 && g.size.height <= 42) {   // 键盘模式单行：记这一行的中心
+        CGFloat cy0 = CGRectGetMidY(g);
+        if (!rc || fabs(rc.doubleValue - cy0) > 0.5) { rc = @(cy0); objc_setAssociatedObject(tool, &kWCGInRowCYKey, rc, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     }
+    if (talk) {   // 语音模式：用记着的行中心（没有就用按住说话原 frame）
+        NSDictionary *td = objc_getAssociatedObject(talk, &kWCGInTalkSavedKey);
+        CGRect tf = td[@"f"] ? [talk.superview convertRect:[td[@"f"] CGRectValue] toView:R] : [talk.superview convertRect:talk.frame toView:R];
+        CGFloat cy0 = rc ? rc.doubleValue : CGRectGetMidY(tf);
+        g = CGRectMake(tf.origin.x, cy0 - 20, tf.size.width, 40);
+    } else if (g.size.height < 20) return CGRectNull;
     CGFloat pillH = MAX(side, g.size.height + 8);
-    CGFloat pillY = (g.size.height + 8 <= side) ? CGRectGetMidY(g) - side / 2.0 : g.origin.y - 4;
+    CGFloat pillY = (g.size.height + 8 <= side) ? (rc && !talk && g.size.height <= 42 ? rc.doubleValue : CGRectGetMidY(g)) - side / 2.0 : g.origin.y - 4;
     CGFloat leftX = voice ? m + side + gap : m;
     CGFloat rightX = plus ? W - m - side - gap : W - m;
     if (rightX - leftX < 120) return CGRectNull;
-    CGRect pill = CGRectMake(leftX, pillY, rightX - leftX, pillH);
+    CGRect pill = CGRectMake(leftX, pillY, rightX - leftX, pillH);   // 行容器坐标
     CGFloat cy = CGRectGetMaxY(pill) - side / 2.0;   // 多行时按钮跟最后一行
-    if (voice) WCGInSetCenter(voice, CGPointMake(m + side / 2.0, cy), tool);
-    if (plus) WCGInSetCenter(plus, CGPointMake(W - m - side / 2.0, cy), tool);
+    // 0.1-2e：语音 / + 钉中心（行容器坐标 → 各自父视图坐标）
+    if (voice) { CGPoint c = [R convertPoint:CGPointMake(m + side / 2.0, cy) toView:voice.superview]; WCGInPinOrSet(tool, voice, kWCGPinCX | kWCGPinCY, CGRectMake(c.x, c.y, 0, 0)); }
+    if (plus) { CGPoint c = [R convertPoint:CGPointMake(W - m - side / 2.0, cy) toView:plus.superview]; WCGInPinOrSet(tool, plus, kWCGPinCX | kWCGPinCY, CGRectMake(c.x, c.y, 0, 0)); }
     // 0.1-2d：表情右边离胶囊右边 10pt（钉住）
     CGFloat ew = MAX(20, emoji.bounds.size.width);
-    CGPoint ec = [tool convertPoint:CGPointMake(CGRectGetMaxX(pill) - 10 - ew / 2.0, cy) toView:emoji.superview];
+    CGPoint ec = [R convertPoint:CGPointMake(CGRectGetMaxX(pill) - 10 - ew / 2.0, cy) toView:emoji.superview];
     WCGInPinOrSet(tool, emoji, kWCGPinCX | kWCGPinCY, CGRectMake(ec.x, ec.y, 0, 0));
+    CGRect pillT = [R convertRect:pill toView:tool];   // 返回值照旧是输入栏坐标（调用方再换到各自父视图）
     if (talk) {   // 0.1-2d 第 2 项：按住说话铺满胶囊（去掉表情区）
-        CGRect tr = [tool convertRect:CGRectMake(pill.origin.x, pill.origin.y, CGRectGetMaxX(pill) - 10 - ew - 4 - pill.origin.x, pill.size.height) toView:talk.superview];
+        CGRect tr = [R convertRect:CGRectMake(pill.origin.x, pill.origin.y, CGRectGetMaxX(pill) - 10 - ew - 4 - pill.origin.x, pill.size.height) toView:talk.superview];
         WCGInPinOrSet(tool, talk, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, tr);
         if (!(talk.frame.size.width == tr.size.width && talk.frame.size.height == tr.size.height)) WCGSetFrameIfNeeded(talk, tr);   // 钉不了：直接设
-        return pill;
+        return pillT;
     }
     // 输入框：左 = 胶囊左 + 10，右 = 表情左 − 4（字和听写麦克风不会跑到表情底下 / 胶囊外面；钉住 X 和宽）
     CGFloat gl = pill.origin.x + 10, gr = CGRectGetMaxX(pill) - 10 - ew - 4;
-    CGRect ngs = [tool convertRect:CGRectMake(gl, g.origin.y, gr - gl, g.size.height) toView:grow.superview];
+    CGRect ngs = [R convertRect:CGRectMake(gl, g.origin.y, gr - gl, g.size.height) toView:grow.superview];
     WCGInPinOrSet(tool, grow, kWCGPinX | kWCGPinW, ngs);
-    WCGInTextInset(tool, grow, pill);
-    return pill;
+    WCGInTextInset(tool, grow, pillT);
+    return pillT;
 }
 static void WCGChatInputGlassApply(UIView *tool) { WCGChatInputGlassApplyEx(tool, nil); }
+static int gWCGInApplyDepth = 0;   // 0.1-2e：hidden 回调改成同步后防重入
+static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate);
 void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
+    if (!tool || gWCGInApplyDepth > 0) return;
+    gWCGInApplyDepth++;
+    @try { WCGChatInputGlassApplyEx0(tool, forcedGate); } @catch (__unused NSException *e) {}
+    gWCGInApplyDepth--;
+}
+static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     if (!tool) return;
     NSString *gate = nil;
     if (WCGChatInputLiveEmbed(tool)) gate = forcedGate ?: (WCGChatInputGate(tool) ?: @"content");   // r27：forced 也要先过核对
@@ -526,10 +551,13 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     }
     BOOL msgStyle = !CGRectIsNull(msgPill);
     if (!msgStyle) { WCGInTalkRestore(tool); WCGInMsgUnpin(tool); }   // 0.1-2d：不再用「信息」排法：解钉、inset 换回、按住说话换回
-    if (msgStyle && voice) {   // 0.1-2d 第 2 项：切语音 / 键盘的时机
-        if ([voice isKindOfClass:[UIControl class]] && !objc_getAssociatedObject(voice, &kWCGInVoiceTrigKey)) [(UIControl *)voice addTarget:[WCGInVoiceTrig shared] action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
-        WCGWeakBox *vb = [WCGWeakBox new]; vb.view = tool;
-        objc_setAssociatedObject(voice, &kWCGInVoiceTrigKey, vb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (msgStyle) {   // 0.1-2d 第 2 项：切语音 / 键盘的时机；0.1-2e：表情 / + 也一样（表情↔键盘、面板弹出）：点完同步排
+        for (UIView *tb in @[voice ?: [NSNull null], emoji ?: [NSNull null], plus ?: [NSNull null]]) {
+            if (![tb isKindOfClass:[UIControl class]]) continue;
+            if (!objc_getAssociatedObject(tb, &kWCGInVoiceTrigKey)) [(UIControl *)tb addTarget:[WCGInVoiceTrig shared] action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+            WCGWeakBox *vb = [WCGWeakBox new]; vb.view = tool;
+            objc_setAssociatedObject(tb, &kWCGInVoiceTrigKey, vb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         __weak UIView *wtool = tool;
         void (^cb)(UIView *) = ^(__unused UIView *v) { UIView *t = wtool; if (t) WCGChatInputGlassApplyEx(t, nil); };
         if (WCGPinOnHidden(grow, cb)) WCGInPinNote(tool, grow);

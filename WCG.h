@@ -556,6 +556,8 @@ void WCGLeaveResetRecord(void);   // 0.1-2b：清空退群监控的持久基线 
 // 0.1-0：聊天页液态玻璃（src/ChatGlass.xm；开关 tag 62）
 extern NSUInteger gWCGChatGlassTouchedN;
 BOOL WCGChatGlassEnabled(void);
+BOOL WCGEdgeBlurEnabled(void);         // 0.1-2e：tag 65
+void WCGEdgeBlurRefresh(void);         // 0.1-2e：开关切了让聊天页重排
 BOOL WCGChatGlassWantsTool(UIView *tool);
 void WCGChatGlassBarHook(UIView *tool);
 void WCGChatGlassTableTick(UITableView *tv);
@@ -567,3 +569,6 @@ BOOL WCGTabGlassEnabled(void);
 void WCGTabGlassLayout(UITabBar *bar);
 void WCGTabGlassInstall(void);
 void WCGTabGlassRefresh(void);
+CGFloat WCGTabWidthPctGet(void);   // 0.1-2e：tab 胶囊宽 / 高 / 离底（没存 = 自动值）
+CGFloat WCGTabHeightGet(void);
+CGFloat WCGTabBottomGet(void);

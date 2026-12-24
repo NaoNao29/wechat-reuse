@@ -489,7 +489,26 @@ static char kWCGPressTargetsKey, kWCGPressInstalledKey;
 @interface WCGPressAnim : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
 @end
+static char kWCGPressDownKey, kWCGPressGRKey;
+static void WCGPressSet(UIView *trigger, BOOL down);
+// 0.1-2e 第 1 项：按下后抬起事件可能没来（按钮被微信换图 / 挪走 / 手势被别的手势抢走），缩放动画 fillMode forwards 不移除 → 卡在 0.9。
+// 按下后每 0.3 秒看一次：控件不在跟踪也不高亮、我们的手势不在 Began/Changed、或已不在窗口上 → 当抬起处理（最多 10 秒）。
+static void WCGPressWatch(UIView *trigger, int left) {
+    __weak UIView *wt = trigger;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *t = wt;
+        if (!t || ![objc_getAssociatedObject(t, &kWCGPressDownKey) boolValue]) return;
+        BOOL live = t.window != nil;
+        if (live && [t isKindOfClass:[UIControl class]]) live = ((UIControl *)t).isTracking || ((UIControl *)t).isHighlighted;
+        else if (live) { UIGestureRecognizer *g = objc_getAssociatedObject(t, &kWCGPressGRKey); live = g && (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged); }
+        if (!live || left <= 0) { @try { WCGPressSet(t, NO); } @catch (__unused NSException *e) {} return; }
+        WCGPressWatch(t, left - 1);
+    });
+}
 static void WCGPressSet(UIView *trigger, BOOL down) {
+    BOOL wasDown = [objc_getAssociatedObject(trigger, &kWCGPressDownKey) boolValue];
+    objc_setAssociatedObject(trigger, &kWCGPressDownKey, @(down), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (down && !wasDown) WCGPressWatch(trigger, 33);
     NSPointerArray *pa = objc_getAssociatedObject(trigger, &kWCGPressTargetsKey);
     static int logN = 0;   // 0.1-2d：哪些按钮真的触发了（前 8 次按下）
     if (down && logN < 8) {
@@ -504,6 +523,7 @@ static void WCGPressSet(UIView *trigger, BOOL down) {
         CATransform3D model = l.transform;
         CATransform3D to = down ? CATransform3DScale(model, 0.9, 0.9, 1) : model;
         CATransform3D from = l.presentationLayer ? l.presentationLayer.transform : model;
+        if (!down && !t.window) { [l removeAnimationForKey:@"wcgPress"]; continue; }   // 0.1-2e：不在窗口上直接拿掉
         if (down) {
             CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform"];
             a.fromValue = [NSValue valueWithCATransform3D:from]; a.toValue = [NSValue valueWithCATransform3D:to];
@@ -566,6 +586,7 @@ void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets) {
         g.cancelsTouchesInView = NO; g.delaysTouchesBegan = NO; g.delaysTouchesEnded = NO;
         g.delegate = p;
         [trigger addGestureRecognizer:g];
+        objc_setAssociatedObject(trigger, &kWCGPressGRKey, g, OBJC_ASSOCIATION_ASSIGN);   // 0.1-2e：看门狗用（手势挂在 trigger 上，跟它同生命周期）
     }
 }
 
@@ -623,7 +644,8 @@ static void WCGPinSetHidden(UIView *self, SEL _cmd, BOOL h) {
     BOOL was = self.hidden;
     if (p.invisible) { p.wHidden = h; h = YES; }
     ((void (*)(id, SEL, BOOL))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, h);
-    if (p.onHidden && was != h) { void (^cb)(UIView *) = p.onHidden; __weak UIView *ws = self; dispatch_async(dispatch_get_main_queue(), ^{ UIView *s = ws; if (s) { @try { cb(s); } @catch (__unused NSException *e) {} } }); }
+    // 0.1-2e 第 1 项：回调改成同步（以前 dispatch_async → 晚一拍才排，切语音时先闪一下白底 / 原位置）；调用方自己防重入
+    if (p.onHidden && was != h) { void (^cb)(UIView *) = p.onHidden; @try { cb(self); } @catch (__unused NSException *e) {} }
 }
 static void WCGPinSetAlpha(UIView *self, SEL _cmd, CGFloat a) {
     WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);

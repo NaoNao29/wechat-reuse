@@ -82,6 +82,7 @@ static void WCGCGSave(NSMapTable *m, UIView *x) {
 }
 static NSUInteger WCGCGClearOne(NSMapTable *m, UIView *x, CGFloat refW) {
     if (WCGChatBarKeep(x) || x.bounds.size.width < refW * 0.9) return 0;
+    if (x.tag == kWCGTagEdgeBlur || x.superview.tag == kWCGTagEdgeBlur) return 0;   // 0.1-2e：我们的渐变模糊不清
     if ([x isKindOfClass:[UIVisualEffectView class]]) {
         if (((UIVisualEffectView *)x).contentView.subviews.count == 0 && !x.hidden) { WCGCGSave(m, x); x.hidden = YES; return 1; }
         return 0;
@@ -106,6 +107,7 @@ static void WCGCGRestoreMap(NSMapTable *m) {
     [m removeAllObjects];
 }
 // MMInputToolView layoutSubviews 调（InputBar.xm）：开关开着且在普通聊天页 → 清底；否则改过的换回
+static void WCGCGEdgeBlurUpdate(UIViewController *vc);   // 0.1-2e 第 6 项
 void WCGChatGlassBarHook(UIView *tool) {
     NSMapTable *m = objc_getAssociatedObject(tool, &kWCGCGBarSavedKey);
     if (!WCGChatGlassWantsTool(tool)) {
@@ -138,6 +140,7 @@ void WCGChatGlassBarHook(UIView *tool) {
         n += WCGCGClearOne(m, c, TW);
     }
     if (n && gWCGCGLogN < 6) { gWCGCGLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass bar cleared n=%lu saved=%lu tool=%@", (unsigned long)n, (unsigned long)m.count, NSStringFromClass([tool class])]); }
+    if (WCGEdgeBlurEnabled()) { UIViewController *cvc = WCGCGChatOfTool(tool); if (cvc) { @try { WCGCGEdgeBlurUpdate(cvc); } @catch (__unused NSException *e) {} } }   // 0.1-2e 第 6 项：输入栏重排（键盘 / 面板）时底部模糊跟上
 }
 
 // ================= 表格：往上伸到窗口顶、往下伸到输入栏底边 =================
@@ -265,6 +268,7 @@ static void WCGCGTableApply(UITableView *tv, UIViewController *vc) {
 }
 // UITableView layoutSubviews 调（UIKitHooks.xm）：只管记过号的聊天页消息表格
 static void WCGCGHairScrollTick(UIViewController *vc);   // 0.1-2d 第 3 项
+static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv);   // 0.1-2e 第 4 项
 void WCGChatGlassTableTick(UITableView *tv) {
     WCGWeakBox *box = objc_getAssociatedObject(tv, &kWCGCGTableMarkKey);
     if (!box) return;
@@ -999,7 +1003,7 @@ static void WCGCGHairScrollTick(UIViewController *vc) {
     sv[@"hairTick"] = @(now);
     NSMapTable *saved = sv[@"hair"];
     if (saved.count) WCGCGHairReassert(saved);
-    if (now - [sv[@"hairAt"] doubleValue] >= 1.5) WCGCGHairApply(vc, sv);
+    if (now - [sv[@"hairAt"] doubleValue] >= 1.5) { WCGCGHairApply(vc, sv); @try { WCGCGPinBarApply(vc, sv); } @catch (__unused NSException *e) {} }   // 0.1-2e：横幅后来才出现也接得上
 }
 static void WCGCGHookBarLayout(UIView *self, SEL _cmd) {
     IMP o = WCGCGOrigFor(self, _cmd);
@@ -1024,7 +1028,7 @@ static void WCGCGBandApply(UIViewController *vc) {
     while (i < q.count && i < 400) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]] || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagNavGlass)) continue;
+        if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]] || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagNavGlass) || x.tag == kWCGTagEdgeBlur) continue;   // 0.1-2e：渐变模糊不当 band 藏
         if (x != iv && [x isKindOfClass:[UIVisualEffectView class]]) {
             CGRect r = [x convertRect:x.bounds toView:iv];
             if (!x.hidden && r.origin.y <= 4 && r.size.width >= W * 0.8 && r.size.height >= 30 && r.size.height <= 160) { x.hidden = YES; [hid addObject:x]; n++; }
@@ -1034,12 +1038,309 @@ static void WCGCGBandApply(UIViewController *vc) {
     }
     if (n && gWCGCGLogN < 12) { gWCGCGLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass top band hidden n=%lu", (unsigned long)n]); }
 }
+// ================= 0.1-2e 第 4 项：置顶消息横幅（tag 62）=================
+// 截图：导航下面的置顶消息横幅是不透明白底，顶部区域整块不透明。设备树：聊天页视图里 MMNewMsgContentNavBar{0,0,440,165}：
+//   UIView{0,0,440,165} > UIVisualEffectView（整块磨砂底，高 165 > 0.1-1 藏顶部 band 的上限 160，所以没藏）+ UIView{0,165,440,0.33}（细线），
+//   UIView{0,0,440,0} > MMMsgCommonTipsView > UIView{0,8,424,45}（横幅本体：UIView H 底、UIButton 盖满、图标、两行 MMUILabel …）。
+// 现在：栏（类名含 NewMsgContentNavBar，聊天页视图 3 层内）里整宽、高 ≥ 60% 的底（是 / 含 UIVisualEffectView 或有底色、不包着横幅）钉成隐身（WCGPinInvisible，钉不了就 hidden），
+//   栏和横幅祖先的底色清掉；横幅 = 类名含 TipsView / TopMsg / PinMsg / Notice / Pin 的视图里（或它自己）看得见、高 30–70、宽 ≥ 200 的那块：
+//   左右各缩到窗口 16pt（WCGPinFrame X/宽），自己底色 / 铺满它的有底色子视图清掉、阴影 / 边框去掉，最底下垫玻璃胶囊（tag 9488，圆角 min(高/2, 24)），
+//   盖满它的按钮（没有就横幅自己）挂按下动画（整块缩）。原值全记在聊天页 sv[@"pin"]，关掉 / 换回全部恢复。诊断 `chat glass pinbar …`（前 3 次）+ 第一次的树。
+static UIView *WCGCGPinBarFind(UIViewController *vc) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[vc.view, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 300) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != vc.view && [NSStringFromClass([x class]) containsString:@"NewMsgContentNavBar"]) return x;
+        if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]]) continue;
+        if (d < 3) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    return nil;
+}
+static BOOL WCGCGPinIsTipsCls(UIView *x) {
+    NSString *cn = NSStringFromClass([x class]);
+    for (NSString *k in @[@"TipsView", @"TopMsg", @"PinMsg", @"Notice", @"Pinned", @"TopBar"]) if ([cn rangeOfString:k].location != NSNotFound) return YES;
+    return NO;
+}
+static UIView *WCGCGPinBannerIn(UIView *bar) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[bar, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 300) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != bar && WCGCGPinIsTipsCls(x) && !x.hidden && x.alpha >= 0.01) {
+            UIView *best = nil;
+            for (UIView *c in x.subviews) {
+                if (c.hidden || c.alpha < 0.01 || c.tag == kWCGTagPinGlass) continue;
+                CGSize z = c.bounds.size;
+                if (z.height >= 30 && z.height <= 70 && z.width >= 200 && (!best || z.width * z.height > best.bounds.size.width * best.bounds.size.height)) best = c;
+            }
+            if (!best && x.bounds.size.height >= 30 && x.bounds.size.height <= 70 && x.bounds.size.width >= 200) best = x;
+            if (best) return best;
+        }
+        if (d < 4) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    return nil;
+}
+static NSMutableDictionary *WCGCGPinSaved(NSMutableDictionary *sv) {
+    NSMutableDictionary *ps = sv[@"pin"];
+    if (!ps) {
+        ps = [@{@"bg": [NSMapTable weakToStrongObjectsMapTable], @"inv": [NSHashTable weakObjectsHashTable], @"hid": [NSHashTable weakObjectsHashTable],
+                @"pinF": [NSHashTable weakObjectsHashTable], @"lay": [NSMapTable weakToStrongObjectsMapTable], @"glass": [NSHashTable weakObjectsHashTable]} mutableCopy];
+        sv[@"pin"] = ps;
+    }
+    return ps;
+}
+static void WCGCGPinClearBg(NSMutableDictionary *ps, UIView *x) {
+    if (!WCGColorVisible(x.backgroundColor)) return;
+    NSMapTable *bg = ps[@"bg"];
+    if (![bg objectForKey:x]) [bg setObject:x.backgroundColor forKey:x];
+    x.backgroundColor = [UIColor clearColor];
+}
+static void WCGCGPinBarRestore(NSMutableDictionary *sv) {
+    NSMutableDictionary *ps = sv[@"pin"];
+    if (!ps) return;
+    for (UIView *g in [(NSHashTable *)ps[@"glass"] allObjects]) [g removeFromSuperview];
+    for (UIView *x in [(NSHashTable *)ps[@"pinF"] allObjects]) { WCGPinFrame(x, 0, CGRectZero); [x.superview setNeedsLayout]; }
+    for (UIView *x in [(NSHashTable *)ps[@"inv"] allObjects]) WCGPinInvisible(x, NO);
+    for (UIView *x in [(NSHashTable *)ps[@"hid"] allObjects]) x.hidden = NO;
+    NSMapTable *bg = ps[@"bg"];
+    for (UIView *x in [[bg keyEnumerator] allObjects]) x.backgroundColor = [bg objectForKey:x];
+    NSMapTable *lay = ps[@"lay"];
+    for (UIView *x in [[lay keyEnumerator] allObjects]) { NSArray *v = [lay objectForKey:x]; x.layer.shadowOpacity = [v[0] floatValue]; x.layer.borderWidth = [v[1] doubleValue]; }
+    [sv removeObjectForKey:@"pin"];
+}
+static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv) {
+    UIView *bar = WCGCGPinBarFind(vc);
+    if (!bar || !bar.window) return;
+    NSMutableDictionary *ps = WCGCGPinSaved(sv);
+    UIView *banner = WCGCGPinBannerIn(bar);
+    CGFloat W = bar.bounds.size.width, H = bar.bounds.size.height;
+    // 1) 栏的底
+    WCGCGPinClearBg(ps, bar);
+    int invN = 0;
+    for (UIView *x in bar.subviews) {
+        if (x.tag == kWCGTagPinGlass || (banner && [banner isDescendantOfView:x])) continue;
+        if (x.bounds.size.width < W * 0.9 || x.bounds.size.height < MAX(30, H * 0.6)) continue;
+        BOOL ve = [x isKindOfClass:[UIVisualEffectView class]] || WCGColorVisible(x.backgroundColor);
+        for (UIView *c in x.subviews) if ([c isKindOfClass:[UIVisualEffectView class]]) ve = YES;
+        if (!ve) continue;
+        if ([(NSHashTable *)ps[@"inv"] containsObject:x]) { invN++; continue; }
+        if (WCGPinInvisible(x, YES)) { [(NSHashTable *)ps[@"inv"] addObject:x]; invN++; }
+        else if (!x.hidden) { x.hidden = YES; [(NSHashTable *)ps[@"hid"] addObject:x]; invN++; }
+    }
+    if (!banner) return;
+    // 2) 横幅祖先的底色
+    for (UIView *v = banner.superview; v && v != bar; v = v.superview) WCGCGPinClearBg(ps, v);
+    // 3) 横幅本体：底色 / 铺满的底 / 阴影 / 边框
+    WCGCGPinClearBg(ps, banner);
+    NSMapTable *lay = ps[@"lay"];
+    if (banner.layer.shadowOpacity > 0 || banner.layer.borderWidth > 0) {
+        if (![lay objectForKey:banner]) [lay setObject:@[@(banner.layer.shadowOpacity), @(banner.layer.borderWidth)] forKey:banner];
+        banner.layer.shadowOpacity = 0; banner.layer.borderWidth = 0;
+    }
+    UIControl *cover = nil;
+    for (UIView *c in banner.subviews) {
+        if (c.tag == kWCGTagPinGlass) continue;
+        BOOL full = c.bounds.size.width >= banner.bounds.size.width * 0.9 && c.bounds.size.height >= banner.bounds.size.height * 0.8;
+        if (!full) continue;
+        if ([c isKindOfClass:[UIControl class]]) { if (!cover) cover = (UIControl *)c; if ([c isKindOfClass:[UIButton class]]) { UIButton *b = (UIButton *)c; if ([b backgroundImageForState:UIControlStateNormal]) WCGCGPinClearBg(ps, b); } WCGCGPinClearBg(ps, c); continue; }
+        if ([c isKindOfClass:[UIImageView class]] || !c.subviews.count) {
+            WCGCGPinClearBg(ps, c);
+            if ([c isKindOfClass:[UIImageView class]] && !c.hidden && ![(NSHashTable *)ps[@"inv"] containsObject:c]) { if (WCGPinInvisible(c, YES)) [(NSHashTable *)ps[@"inv"] addObject:c]; else { c.hidden = YES; [(NSHashTable *)ps[@"hid"] addObject:c]; } }
+        }
+    }
+    // 4) 左右各 16pt（窗口坐标）
+    UIWindow *win = bar.window;
+    CGFloat ww = win.bounds.size.width;
+    CGRect want = [win convertRect:CGRectMake(16, 0, ww - 32, 1) toView:banner.superview];
+    if (WCGPinFrame(banner, kWCGPinX | kWCGPinW, want)) [(NSHashTable *)ps[@"pinF"] addObject:banner];
+    else { CGRect f = banner.frame; f.origin.x = want.origin.x; f.size.width = want.size.width; WCGSetFrameIfNeeded(banner, f); }
+    // 5) 玻璃胶囊
+    UIVisualEffectView *g = nil;
+    for (UIView *c in banner.subviews) if (c.tag == kWCGTagPinGlass) g = (UIVisualEffectView *)c;
+    if (!g) {
+        g = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
+        g.tag = kWCGTagPinGlass; g.userInteractionEnabled = NO; g.clipsToBounds = YES;
+        g.layer.cornerCurve = kCACornerCurveContinuous;
+        g.layer.borderWidth = 0.5; g.layer.borderColor = WCGSearchTileBorder().CGColor;
+        g.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [banner insertSubview:g atIndex:0];
+        [(NSHashTable *)ps[@"glass"] addObject:g];
+    } else if ([banner.subviews indexOfObject:g] != 0) [banner insertSubview:g atIndex:0];
+    WCGSetFrameIfNeeded(g, banner.bounds);
+    CGFloat r = MIN(banner.bounds.size.height / 2.0, 24);
+    if (fabs(g.layer.cornerRadius - r) > 0.1) g.layer.cornerRadius = r;
+    if (banner.clipsToBounds) banner.clipsToBounds = NO;
+    // 6) 按下动画
+    WCGPressAnimAttach(cover ?: banner, @[banner]);
+    static int logN = 0;
+    if (logN < 3 && ![ps[@"logged"] boolValue]) {
+        logN++; ps[@"logged"] = @YES;
+        NSMutableString *ms = [NSMutableString stringWithFormat:@"chat glass pinbar bar=%@ banner=%@%@ bgInv=%d cleared=%lu pinned=%d cover=%@", NSStringFromClass([bar class]), NSStringFromClass([banner class]), NSStringFromCGRect([banner convertRect:banner.bounds toView:nil]),
+            invN, (unsigned long)[(NSMapTable *)ps[@"bg"] count], [(NSHashTable *)ps[@"pinF"] containsObject:banner], cover ? NSStringFromClass([cover class]) : @"-"];
+        if (logN == 1) { [ms appendString:@" tree:"]; WCGCGHair2Dump(bar, ms, 0); }
+        WCGDiagLog(ms);
+    }
+}
+// ================= 0.1-2e 第 6 项：顶部 / 底部渐变模糊（tag 65，聊天页液态玻璃开着时）=================
+// 照录屏（iOS 26）：越靠屏幕边缘越模糊。两块，都不接触摸（userInteractionEnabled NO），在消息表格上面、我们的玻璃按钮下面：
+//   • 顶部：聊天页视图里，从 y = 0 到浮层（‹ / 标题 / 🔍…）底边 + 20，插在消息表格（它在聊天页视图里的那一层）正上方——置顶横幅 / 浮层都在它上面；
+//   • 底部：输入栏胶囊玻璃（9474）的父视图（按钮那一行的容器，不裁剪时；裁剪就再往上一层）最底下，从胶囊顶 − 28 往下一直到屏幕底再多 400，
+//     容器被微信挪（键盘 / 面板）时跟着动，按钮 / 胶囊 / 面板都在它上面。
+// 做法：UIVisualEffectView（UIBlurEffect Regular），私有 CAFilter「variableBlur」（NSClassFromString + respondsToSelector:filterWithType: 核对）
+// 设在它的 backdrop 子视图图层的 filters 上（KVC），inputRadius 20、inputMaskImage = 竖向渐变（边缘 alpha 1 → 里面 0）、inputNormalizeEdges YES，其余子视图 alpha 0；
+// 没有 → 退回普通模糊 + 渐变 maskView。尺寸变了重画遮罩。诊断 `edge blur via=variableBlur|mask top= bot= host=`（每种前 2 次）。
+static BOOL WCGEdgeBlurEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyEdgeBlur]; }
+BOOL WCGEdgeBlurEnabled(void) { WCG_PREF_CACHED(BOOL, WCGEdgeBlurEnabledRead()); }
+static char kWCGCGEdgeTopKey, kWCGCGEdgeBotKey;   // 聊天页上：顶部 / 底部模糊层（强引用；视图挂在各自父视图上）
+static char kWCGEdgeMetaKey;                       // 模糊层上：@{top, h, via}
+static UIImage *WCGEdgeMask(CGFloat h, BOOL top, CGFloat grad) {   // grad：渐变长度（底部：看得见的那截；其余全模糊）
+    CGFloat H = MAX(4, round(h));
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.scale = 1; fmt.opaque = NO;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(4, H) format:fmt];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[8] = {0, 0, 0, 1, 0, 0, 0, 0};   // 边缘：不透明 → 里面：透明
+        CGFloat locs[2] = {0, 1};
+        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
+        CGFloat G = MIN(H, MAX(4, round(grad)));
+        CGPoint a = top ? CGPointMake(0, 0) : CGPointMake(0, G), b = top ? CGPointMake(0, H) : CGPointMake(0, 0);
+        CGContextDrawLinearGradient(ctx.CGContext, g, a, b, top ? 0 : kCGGradientDrawsBeforeStartLocation);
+        CGGradientRelease(g); CGColorSpaceRelease(cs);
+    }];
+}
+static id WCGEdgeVariableFilter(UIImage *mask) {
+    Class cf = NSClassFromString(@"CAFilter");
+    SEL fs = NSSelectorFromString(@"filterWithType:");
+    if (!cf || ![cf respondsToSelector:fs]) return nil;
+    id f = nil;
+    @try {
+        f = ((id (*)(id, SEL, id))objc_msgSend)(cf, fs, @"variableBlur");
+        if (!f) return nil;
+        [f setValue:@20 forKey:@"inputRadius"];
+        [f setValue:(__bridge id)mask.CGImage forKey:@"inputMaskImage"];
+        [f setValue:@YES forKey:@"inputNormalizeEdges"];
+    } @catch (__unused NSException *e) { f = nil; }
+    return f;
+}
+static UIView *WCGEdgeBackdropOf(UIVisualEffectView *ev) {
+    for (UIView *s in ev.subviews) if ([NSStringFromClass([s class]) containsString:@"Backdrop"]) return s;
+    return ev.subviews.firstObject;
+}
+// 建 / 更新一块（尺寸变了重做遮罩）
+static void WCGEdgeBlurShape(UIView *host, BOOL top, CGFloat grad) {
+    UIVisualEffectView *ev = (UIVisualEffectView *)host.subviews.firstObject;
+    if (![ev isKindOfClass:[UIVisualEffectView class]]) return;
+    NSMutableDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
+    CGFloat h = host.bounds.size.height;
+    if (meta && fabs([meta[@"h"] doubleValue] - h) < 1 && fabs([meta[@"g"] doubleValue] - grad) < 1) return;
+    UIImage *mask = WCGEdgeMask(h, top, grad);
+    NSString *via = nil;
+    UIView *bd = WCGEdgeBackdropOf(ev);
+    id f = bd ? WCGEdgeVariableFilter(mask) : nil;
+    if (f) {
+        @try { [bd.layer setValue:@[f] forKey:@"filters"]; via = @"variableBlur"; } @catch (__unused NSException *e) { via = nil; }
+        if (via) { for (UIView *s in ev.subviews) if (s != bd && s.alpha > 0) s.alpha = 0; ev.maskView = nil; }
+    }
+    if (!via) {   // 退回：普通模糊 + 渐变遮罩
+        UIImageView *mv = [ev.maskView isKindOfClass:[UIImageView class]] ? (UIImageView *)ev.maskView : nil;
+        if (!mv) { mv = [UIImageView new]; mv.contentMode = UIViewContentModeScaleToFill; ev.maskView = mv; }
+        mv.image = mask; mv.frame = ev.bounds;
+        via = @"mask";
+    }
+    if (!meta) { meta = [NSMutableDictionary dictionary]; objc_setAssociatedObject(host, &kWCGEdgeMetaKey, meta, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    meta[@"h"] = @(h); meta[@"g"] = @(grad); meta[@"via"] = via;
+}
+static UIView *WCGEdgeBlurMake(void) {
+    UIView *host = [UIView new];
+    host.tag = kWCGTagEdgeBlur; host.userInteractionEnabled = NO; host.clipsToBounds = YES; host.backgroundColor = [UIColor clearColor];
+    UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular]];
+    ev.userInteractionEnabled = NO;
+    ev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [host addSubview:ev];
+    return host;
+}
+static void WCGCGEdgeBlurRemove(UIViewController *vc) {
+    const void *keys[2] = {&kWCGCGEdgeTopKey, &kWCGCGEdgeBotKey};
+    for (int i = 0; i < 2; i++) {
+        const void *k = keys[i];
+        UIView *v = objc_getAssociatedObject(vc, k);
+        [v removeFromSuperview];
+        objc_setAssociatedObject(vc, k, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static void WCGCGEdgeLog(UIView *host, NSString *which, UIView *parent) {
+    static int nTop = 0, nBot = 0;
+    int *n = [which isEqualToString:@"top"] ? &nTop : &nBot;
+    if (*n >= 2) return;
+    (*n)++;
+    NSDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
+    WCGDiagLog([NSString stringWithFormat:@"edge blur via=%@ %@=%@ host=%@ clip=%d", meta[@"via"] ?: @"?", which, NSStringFromCGRect([host convertRect:host.bounds toView:nil]), NSStringFromClass([parent class]), parent.clipsToBounds]);
+}
+static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
+    if (!vc.isViewLoaded || !vc.view.window) return;
+    if (!WCGEdgeBlurEnabled() || !WCGChatGlassEnabled()) { WCGCGEdgeBlurRemove(vc); return; }
+    UIView *iv = vc.view;
+    UIWindow *win = iv.window;
+    // 顶部
+    UITableView *tv = WCGCGTableOf(vc);
+    UIView *tA = tv;
+    while (tA && tA.superview != iv) tA = tA.superview;
+    if (tA) {
+        UIView *top = objc_getAssociatedObject(vc, &kWCGCGEdgeTopKey);
+        if (!top) { top = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeTopKey, top, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        if (top.superview != iv || [iv.subviews indexOfObject:top] != [iv.subviews indexOfObject:tA] + 1) [iv insertSubview:top aboveSubview:tA];
+        NSMutableDictionary *sv = objc_getAssociatedObject(vc, &kWCGCGVCSavedKey);
+        CGFloat ovB = sv[@"ovB"] ? [sv[@"ovB"] doubleValue] : win.safeAreaInsets.top + 60;
+        CGFloat h = [iv convertPoint:CGPointMake(0, ovB + 20) fromView:nil].y;
+        WCGSetFrameIfNeeded(top, CGRectMake(0, 0, iv.bounds.size.width, MAX(20, h)));
+        WCGEdgeBlurShape(top, YES, top.bounds.size.height);
+        WCGCGEdgeLog(top, @"top", iv);
+    }
+    // 底部：跟着输入栏那一行
+    UIView *tool = WCGCGToolOf(vc);
+    UIView *fg = nil;
+    if (tool) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:tool];
+        NSUInteger i = 0;
+        while (i < q.count && i < 200) { UIView *x = q[i++]; if (x.tag == kWCGTagInputFieldGlass) { fg = x; break; } [q addObjectsFromArray:x.subviews]; }
+    }
+    UIView *P = fg.superview;
+    if (P && P.clipsToBounds && P.superview && !P.superview.clipsToBounds && [P.superview isDescendantOfView:tool]) P = P.superview;
+    UIView *bot = objc_getAssociatedObject(vc, &kWCGCGEdgeBotKey);
+    if (!P || fg.hidden) { [bot removeFromSuperview]; return; }
+    if (!bot) { bot = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeBotKey, bot, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (bot.superview != P || [P.subviews indexOfObject:bot] != 0) [P insertSubview:bot atIndex:0];
+    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMinY(fg.frame) - 28) toView:P].y;
+    CGFloat winBottomInP = [P convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
+    CGFloat x0 = [P convertPoint:CGPointZero fromView:nil].x;
+    CGFloat vis = MAX(40, winBottomInP - y);
+    WCGSetFrameIfNeeded(bot, CGRectMake(x0, y, win.bounds.size.width, vis + 400));
+    // 遮罩渐变只铺看得见的那截（胶囊顶 − 28 到屏幕底）：上面不模糊 → 屏幕底最模糊；多出来的 400 在屏幕外 / 面板后面，全模糊
+    WCGEdgeBlurShape(bot, NO, vis);
+    WCGCGEdgeLog(bot, @"bot", P);
+}
+void WCGEdgeBlurRefresh(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                UIViewController *vc = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                if (vc.isViewLoaded) { [vc.view setNeedsLayout]; WCGCGEdgeBlurUpdate(vc); }
+            }
+        } @catch (__unused NSException *e) {}
+    });
+}
 static void WCGCGVCRestore(UIViewController *vc) {
     NSMutableDictionary *sv = WCGCGVCSaved(vc, NO);
     if (!sv) return;
     WCGCGBarsRestore(sv, nil, nil);
     for (UIView *x in [(NSHashTable *)sv[@"band"] allObjects]) x.hidden = NO;
     WCGCGHairRestore(sv, vc);   // 0.1-2b 第 1 项
+    WCGCGPinBarRestore(sv);   // 0.1-2e 第 4 项
+    WCGCGEdgeBlurRemove(vc);   // 0.1-2e 第 6 项
     WCGCGOverlayRemove(vc);
     UITableView *tv = WCGCGTableOf(vc);
     if (tv) WCGCGTableRestore(tv);
@@ -1068,8 +1369,10 @@ static void WCGCGLayout(UIViewController *vc) {
     if ([vc.parentViewController isKindOfClass:[WCGSearchCardHost class]]) { WCGCGVCRestore(vc); return; }   // 查找面板卡片里的聊天页不碰（它有自己的样子）
     @try { WCGCGNavApply(vc); } @catch (__unused NSException *e) {}
     @try { WCGCGBandApply(vc); } @catch (__unused NSException *e) {}
+    @try { WCGCGPinBarApply(vc, WCGCGVCSaved(vc, YES)); } @catch (__unused NSException *e) {}   // 0.1-2e 第 4 项
     @try { UITableView *tv = WCGCGTableOf(vc); if (tv) WCGCGTableApply(tv, vc); } @catch (__unused NSException *e) {}
     @try { WCGCGBottomApply(vc); } @catch (__unused NSException *e) {}
+    @try { WCGCGEdgeBlurUpdate(vc); } @catch (__unused NSException *e) {}   // 0.1-2e 第 6 项（在底部玻璃之后：要用输入框胶囊玻璃的位置）
 }
 
 // ---------- 运行时钩子（开关开着才装，只装一次）----------

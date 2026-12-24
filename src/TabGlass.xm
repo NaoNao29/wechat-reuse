@@ -111,7 +111,8 @@ static void WCGTabPillMove(UITabBar *bar, BOOL animated) {
     CGRect f = CGRectMake(cap.origin.x + 6 + slot * si + 2, cap.origin.y + 5, slot - 4, cap.size.height - 10);
     if (CGRectEqualToRect(pill.frame, f)) return;
     pill.layer.cornerRadius = f.size.height / 2.0;
-    if (animated && !CGRectIsEmpty(pill.frame)) [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ pill.frame = f; } completion:nil];
+    // 0.1-2e 第 3 项：选中变了 → 弹簧滑过去（阻尼 0.72，约 0.45 秒，像 iOS 26）
+    if (animated && !CGRectIsEmpty(pill.frame)) [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ pill.frame = f; } completion:nil];
     else pill.frame = f;
 }
 static void WCGTabRestore(UITabBar *bar) {
@@ -341,17 +342,38 @@ static NSInteger WCGTabCSelIndex(UIView *cont, NSArray *items, NSString **via) {
 }
 // 0.1-2d 第 6 项：胶囊高度固定（有 home 条 62，没有 56），只按窗口安全区算，贴容器底边；0.1-2c 按容器高算，微信把容器在 90 / 83 之间来回设，
 // 胶囊就在 66 / 59 之间跳（诊断 cap= 两种高度交替）。
+// 0.1-2e 第 3 项：宽 / 高 / 离底可调（设置页 tab 悬浮玻璃下三根滑杆，没存 = 自动 = 0.1-2d 的值）。胶囊水平居中。
+// 高 + 离底超过容器高时，胶囊顶贴容器顶（容器外面点不到 tab 项）。
+static CGFloat WCGTabSafeBottom(UIView *v) {
+    if (v.window) return v.window.safeAreaInsets.bottom;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) if (w.isKeyWindow) return w.safeAreaInsets.bottom;
+    return v.safeAreaInsets.bottom;
+}
+static CGFloat WCGTabPrefOr(NSString *key, CGFloat lo, CGFloat hi, CGFloat dflt) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    if (![v respondsToSelector:@selector(doubleValue)]) return dflt;
+    return MIN(MAX([v doubleValue], lo), hi);
+}
+static CGFloat WCGTabWidthPctFor(CGFloat W) { return WCGTabPrefOr(kWCGKeyTabWidthPct, 60, 100, W > 64 ? (W - 32) / W * 100.0 : 100); }
+static CGFloat WCGTabHeightFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabHeight, 44, 80, sb > 0 ? 62 : 56); }
+static CGFloat WCGTabBottomFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabBottom, 0, 40, sb > 0 ? MAX(8, sb - 13) : 8); }
+CGFloat WCGTabWidthPctGet(void) { return WCGTabWidthPctFor([UIScreen mainScreen].bounds.size.width); }
+CGFloat WCGTabHeightGet(void) { return WCGTabHeightFor(WCGTabSafeBottom(nil)); }
+CGFloat WCGTabBottomGet(void) { return WCGTabBottomFor(WCGTabSafeBottom(nil)); }
 static CGRect WCGTabCCapsule(UIView *cont) {
     CGFloat W = cont.bounds.size.width, H = cont.bounds.size.height;
-    CGFloat sb = cont.window ? cont.window.safeAreaInsets.bottom : cont.safeAreaInsets.bottom;
-    CGFloat capH = sb > 0 ? 62 : 56;
-    CGFloat bm = sb > 0 ? MAX(8, sb - 13) : 8;
+    CGFloat sb = WCGTabSafeBottom(cont);
+    CGFloat capH = WCGTabHeightFor(sb);
+    CGFloat bm = WCGTabBottomFor(sb);
+    CGFloat capW = round(W * WCGTabWidthPctFor(W) / 100.0);
     CGFloat y = MAX(0, H - bm - capH);
-    return CGRectMake(16, y, W - 32, MIN(capH, H));
+    return CGRectMake(round((W - capW) / 2.0), y, capW, MIN(capH, H));
 }
+static char kWCGTabCDragKey;   // 容器上：@YES = 正在拖选中胶囊（布局不动它）
 static void WCGTabCPillMove(UIView *cont, BOOL animated) {
     UIView *pill = WCGTabSub(cont, kWCGTagTabPill);
-    if (!pill) return;
+    if (!pill || [objc_getAssociatedObject(cont, &kWCGTabCDragKey) boolValue]) return;
+    if (!CATransform3DIsIdentity(pill.layer.transform)) pill.transform = CGAffineTransformIdentity;
     NSArray *items = WCGTabCItems(cont);
     NSString *via = nil;
     NSInteger si = WCGTabCSelIndex(cont, items, &via);
@@ -362,7 +384,8 @@ static void WCGTabCPillMove(UIView *cont, BOOL animated) {
     CGRect f = CGRectMake(cap.origin.x + 6 + slot * si + 2, cap.origin.y + 5, slot - 4, cap.size.height - 10);
     if (CGRectEqualToRect(pill.frame, f)) return;
     pill.layer.cornerRadius = f.size.height / 2.0;
-    if (animated && !CGRectIsEmpty(pill.frame)) [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ pill.frame = f; } completion:nil];
+    // 0.1-2e 第 3 项：选中变了 → 弹簧滑过去（阻尼 0.72，约 0.45 秒，像 iOS 26）
+    if (animated && !CGRectIsEmpty(pill.frame)) [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ pill.frame = f; } completion:nil];
     else pill.frame = f;
 }
 @interface WCGTabCTap : NSObject <UIGestureRecognizerDelegate>
@@ -376,6 +399,156 @@ static void WCGTabCPillMove(UIView *cont, BOOL animated) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ UIView *c = cont; if (c && objc_getAssociatedObject(c, &kWCGTabCSavedKey)) { @try { WCGTabCPillMove(c, YES); } @catch (__unused NSException *e) {} } });
 }
 @end
+// ================= 0.1-2e 第 3 项：iOS 26 式拖动选择 =================
+// 在胶囊上长按（0.25 秒）或横向拖：选中胶囊放大到 1.15 跟着手指走（夹在胶囊里），手指下面的 tab 项按距离放大（≤ 1.12，图层 sublayerTransform，
+// 不动 frame / transform，钉住的 frame 不受影响），松手 → 胶囊弹簧缩回并吸到最近的一项，走微信选 tab 的路选中它。点按照旧（我们的手势不吞单击）。
+// 选中路径（按顺序，核对存在）：项是 UIControl → sendActions(TouchUpInside)；项上微信自己的点按手势 → 直接调它的 target/action；
+// 容器的 selectItemAtIndex: / setSelectedIndex:（v@:q）；tab 控制器 setSelectedIndex: + delegate didSelect。诊断 `tab drag select idx= via=`（前 6 次），
+// 第一次另记 `tab drag paths item=<类> grs=… cont sel=…`。
+@interface WCGTabCDrag : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+@end
+static NSString *WCGTabCSelect(UIView *cont, NSArray<UIView *> *items, NSInteger idx) {
+    if (idx < 0 || idx >= (NSInteger)items.count) return @"none";
+    UIView *it = items[idx];
+    static BOOL dumped = NO;
+    if (!dumped) {
+        dumped = YES;
+        NSMutableArray *gs = [NSMutableArray array];
+        for (UIGestureRecognizer *g in it.gestureRecognizers) [gs addObject:NSStringFromClass([g class])];
+        NSMutableArray *ms = [NSMutableArray array];
+        for (Class c = [cont class]; c && c != [UIView class]; c = class_getSuperclass(c)) {
+            unsigned n = 0; Method *ml = class_copyMethodList(c, &n);
+            for (unsigned i = 0; i < n && ms.count < 40; i++) { NSString *nm = NSStringFromSelector(method_getName(ml[i])); if ([nm rangeOfString:@"select" options:NSCaseInsensitiveSearch].location != NSNotFound || [nm rangeOfString:@"click" options:NSCaseInsensitiveSearch].location != NSNotFound || [nm rangeOfString:@"tap" options:NSCaseInsensitiveSearch].location != NSNotFound) [ms addObject:[NSString stringWithFormat:@"%@(%s)", nm, method_getTypeEncoding(ml[i])]]; }
+            free(ml);
+        }
+        WCGDiagLog([NSString stringWithFormat:@"tab drag paths item=%@ control=%d grs=%@ cont sel=%@", NSStringFromClass([it class]), [it isKindOfClass:[UIControl class]], [gs componentsJoinedByString:@","], [ms componentsJoinedByString:@" "]]);
+    }
+    if ([it isKindOfClass:[UIControl class]]) { [(UIControl *)it sendActionsForControlEvents:UIControlEventTouchUpInside]; return @"control"; }
+    for (UIGestureRecognizer *g in it.gestureRecognizers) {
+        if (![g isKindOfClass:[UITapGestureRecognizer class]] || g.delegate == (id)[WCGTabCTap shared] || !g.enabled) continue;
+        NSArray *ts = nil;
+        @try { ts = [g valueForKey:@"_targets"]; } @catch (__unused NSException *e) { ts = nil; }
+        BOOL fired = NO;
+        for (id t in ts) {
+            Ivar ti = class_getInstanceVariable([t class], "_target"), ai = class_getInstanceVariable([t class], "_action");
+            if (!ti || !ai) continue;
+            id tg = object_getIvar(t, ti);
+            SEL act = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(ai));
+            if (!tg || !act || ![tg respondsToSelector:act]) continue;
+            NSMethodSignature *sig = [tg methodSignatureForSelector:act];
+            @try {
+                if (sig.numberOfArguments == 2) ((void (*)(id, SEL))objc_msgSend)(tg, act);
+                else if (sig.numberOfArguments == 3 && strcmp([sig getArgumentTypeAtIndex:2], "@") == 0) ((void (*)(id, SEL, id))objc_msgSend)(tg, act, g);
+                else continue;
+                fired = YES;
+            } @catch (__unused NSException *e) {}
+        }
+        if (fired) return [NSString stringWithFormat:@"gesture:%@", NSStringFromClass([g class])];
+    }
+    for (NSString *sn in @[@"selectItemAtIndex:", @"setSelectedIndex:", @"selectIndex:"]) {
+        SEL sel = NSSelectorFromString(sn);
+        Method m = class_getInstanceMethod([cont class], sel);
+        if (!m) continue;
+        char at[8] = {0};
+        method_getArgumentType(m, 2, at, sizeof(at));
+        if (at[0] != 'q' && at[0] != 'Q' && at[0] != 'i' && at[0] != 'l') continue;
+        @try { ((void (*)(id, SEL, NSInteger))objc_msgSend)(cont, sel, idx); return [@"cont:" stringByAppendingString:sn]; } @catch (__unused NSException *e) {}
+    }
+    UITabBarController *tbc = WCGTabCController(cont);
+    if (tbc && (NSInteger)tbc.viewControllers.count == (NSInteger)items.count) {
+        UIViewController *vc = tbc.viewControllers[idx];
+        id<UITabBarControllerDelegate> dg = tbc.delegate;
+        if ([dg respondsToSelector:@selector(tabBarController:shouldSelectViewController:)] && ![dg tabBarController:tbc shouldSelectViewController:vc]) return @"tbc(refused)";
+        tbc.selectedIndex = (NSUInteger)idx;
+        if ([dg respondsToSelector:@selector(tabBarController:didSelectViewController:)]) [dg tabBarController:tbc didSelectViewController:vc];
+        return @"tbc";
+    }
+    return @"none";
+}
+static void WCGTabCLens(UIView *cont, NSArray<UIView *> *items, CGFloat x, CGFloat slot, BOOL reset) {
+    for (UIView *it in items) {
+        CGFloat k = 1;
+        if (!reset && slot > 1) { CGFloat d = fabs(CGRectGetMidX(it.frame) - x); k = 1 + 0.12 * MAX(0, 1 - d / slot); }
+        CATransform3D t = CATransform3DMakeScale(k, k, 1);
+        if (reset) {
+            CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"sublayerTransform"];
+            a.fromValue = [NSValue valueWithCATransform3D:it.layer.presentationLayer ? it.layer.presentationLayer.sublayerTransform : it.layer.sublayerTransform];
+            a.toValue = [NSValue valueWithCATransform3D:t]; a.duration = 0.25;
+            [it.layer addAnimation:a forKey:@"wcgLens"];
+        }
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        it.layer.sublayerTransform = t;
+        [CATransaction commit];
+    }
+}
+@implementation WCGTabCDrag
++ (instancetype)shared { static WCGTabCDrag *d; static dispatch_once_t o; dispatch_once(&o, ^{ d = [WCGTabCDrag new]; }); return d; }
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    UIView *cont = g.view;
+    if (!objc_getAssociatedObject(cont, &kWCGTabCSavedKey)) return NO;
+    CGPoint p = [g locationInView:cont];
+    if (!CGRectContainsPoint(CGRectInset(WCGTabCCapsule(cont), -4, -8), p)) return NO;
+    if ([objc_getAssociatedObject(cont, &kWCGTabCDragKey) boolValue]) return NO;   // 另一个已经在拖
+    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) { CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:cont]; return fabs(v.x) > fabs(v.y) * 1.2; }
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return o.delegate != (id)self; }
+- (void)drag:(UIGestureRecognizer *)g {
+    UIView *cont = g.view;
+    UIView *pill = WCGTabSub(cont, kWCGTagTabPill);
+    NSArray<UIView *> *items = WCGTabCItems(cont);
+    if (!pill || items.count < 2) return;
+    CGRect cap = WCGTabCCapsule(cont);
+    CGFloat slot = (cap.size.width - 12) / items.count;
+    CGFloat x = [g locationInView:cont].x;
+    CGFloat half = (slot - 4) / 2.0;
+    CGFloat cx = MIN(MAX(x, cap.origin.x + 6 + 2 + half), CGRectGetMaxX(cap) - 6 - 2 - half);
+    UIGestureRecognizerState st = g.state;
+    if (st == UIGestureRecognizerStateBegan) {
+        objc_setAssociatedObject(cont, &kWCGTabCDragKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        pill.hidden = NO;
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+            pill.transform = CGAffineTransformMakeScale(1.15, 1.15);
+            pill.center = CGPointMake(cx, pill.center.y);
+        } completion:nil];
+        WCGTabCLens(cont, items, cx, slot, NO);
+    } else if (st == UIGestureRecognizerStateChanged) {
+        pill.center = CGPointMake(cx, pill.center.y);
+        WCGTabCLens(cont, items, cx, slot, NO);
+    } else if (st == UIGestureRecognizerStateEnded || st == UIGestureRecognizerStateCancelled || st == UIGestureRecognizerStateFailed) {
+        if (![objc_getAssociatedObject(cont, &kWCGTabCDragKey) boolValue]) return;
+        NSInteger idx = (NSInteger)floor((cx - cap.origin.x - 6) / slot);
+        idx = MIN(MAX(idx, 0), (NSInteger)items.count - 1);
+        WCGTabCLens(cont, items, cx, slot, YES);
+        objc_setAssociatedObject(cont, &kWCGTabCDragKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSString *via = @"cancel";
+        if (st == UIGestureRecognizerStateEnded) { @try { via = WCGTabCSelect(cont, items, idx); } @catch (NSException *e) { via = [@"EXC " stringByAppendingString:e.reason ?: @"?"]; } }
+        CGRect f = CGRectMake(cap.origin.x + 6 + slot * idx + 2, cap.origin.y + 5, slot - 4, cap.size.height - 10);
+        NSString *sv0 = nil;
+        NSInteger si = WCGTabCSelIndex(cont, items, &sv0);
+        if (si >= 0 && si != idx) f = CGRectMake(cap.origin.x + 6 + slot * si + 2, cap.origin.y + 5, slot - 4, cap.size.height - 10);   // 没选上：回到真正选中的那项
+        NSMutableDictionary *svd = objc_getAssociatedObject(cont, &kWCGTabCSavedKey);
+        if (svd) svd[@"si"] = @(si);
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+            pill.transform = CGAffineTransformIdentity;
+            pill.frame = f;
+        } completion:nil];
+        static int ln = 0;
+        if (ln < 6) { ln++; WCGDiagLog([NSString stringWithFormat:@"tab drag select idx=%ld via=%@ sel=%ld(%@) st=%ld", (long)idx, via, (long)si, sv0, (long)st]); }
+    }
+}
+@end
+static void WCGTabCDragInstall(UIView *cont) {
+    for (UIGestureRecognizer *g in cont.gestureRecognizers) if (g.delegate == (id)[WCGTabCDrag shared]) return;
+    WCGTabCDrag *d = [WCGTabCDrag shared];
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:d action:@selector(drag:)];
+    lp.minimumPressDuration = 0.25; lp.allowableMovement = 10000; lp.delegate = d;
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:d action:@selector(drag:)];
+    pan.maximumNumberOfTouches = 1; pan.delegate = d;
+    [cont addGestureRecognizer:lp];
+    [cont addGestureRecognizer:pan];
+}
 static void WCGTabCTreeDump(UIView *cont) {
     static BOOL logged = NO;
     if (logged) return;
@@ -432,6 +605,9 @@ static void WCGTabCRestore(UIView *cont) {
     UITabBar *bar = WCGTabCBarOf(cont);
     if (bar && sv[@"tr"] && bar.translucent != [sv[@"tr"] boolValue]) bar.translucent = [sv[@"tr"] boolValue];
     for (UIView *it in cont.subviews) for (UIGestureRecognizer *g in [it.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCTap shared]) [it removeGestureRecognizer:g];
+    for (UIGestureRecognizer *g in [cont.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCDrag shared]) [cont removeGestureRecognizer:g];   // 0.1-2e
+    for (UIView *it in WCGTabCItems(cont)) it.layer.sublayerTransform = CATransform3DIdentity;
+    objc_setAssociatedObject(cont, &kWCGTabCDragKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (UIView *it in WCGTabCItems(cont)) WCGPressAnimAttach(it, @[]);   // 0.1-2c：关掉后按下不再动画（手势留着，没有目标就什么都不做）
     objc_setAssociatedObject(cont, &kWCGTabCSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (gWCGTabGlassTouchedN) gWCGTabGlassTouchedN--;
@@ -524,7 +700,15 @@ static void WCGTabCApply(UIView *cont) {
             [b addGestureRecognizer:t];
         }
     }
-    WCGTabCPillMove(cont, NO);
+    // 0.1-2e 第 3 项：选中变了（点 tab / 微信自己切）→ 动画滑过去；没变 → 直接放（布局 / 尺寸变了）
+    {
+        NSString *v0 = nil;
+        NSInteger si0 = WCGTabCSelIndex(cont, items, &v0);
+        BOOL changed = sv[@"si"] && [sv[@"si"] integerValue] != si0;
+        sv[@"si"] = @(si0);
+        WCGTabCPillMove(cont, changed);
+    }
+    WCGTabCDragInstall(cont);   // 0.1-2e 第 3 项
     WCGTabCPostDump(cont);   // 0.1-2d
     if (!sv[@"logged"]) {
         sv[@"logged"] = @YES;

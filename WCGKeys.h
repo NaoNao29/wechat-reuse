@@ -82,8 +82,12 @@
 #define kWCGKeyLeave10002Empty              @"WCGlowLeave10002Empty"        // 0.1-2c：设备上见过我们插的系统模板消息（10002）显示成空 → 退群提示直接插 10000；「重新开始记录」清掉
 #define kWCGKeyEmojiDirectLearn             @"WCGlowEmojiDirectLearn"       // 0.1-1：学到的表情搜索页弹出方式（根 / 导航 / 容器类、现场变量、常量），直接弹用
 #define kWCGKeyChatGlass                    @"WCGlowChatGlass"              // 0.1-0：tag 62，聊天页液态玻璃，默认关
+#define kWCGKeyEdgeBlur                     @"WCGlowEdgeBlur"               // 0.1-2e：tag 65，顶部 / 底部渐变模糊（聊天页液态玻璃开着时），默认关
 #define kWCGKeyBubbleGlass                  @"WCGlowBubbleGlass"            // 0.1-2b：tag 63，气泡液态玻璃，默认关
 #define kWCGKeyBubbleGlassAlpha             @"WCGlowBubbleGlassAlpha"       // 0.1-2c：我的气泡玻璃浓度（0.1-2d 起删掉：滑杆没了，%ctor 清掉存过的值）
 #define kWCGKeyBubbleTextColorLight         @"WCGlowBubbleTextColorLight"   // 0.1-2d：气泡文字颜色（浅色模式，气泡液态玻璃下）："#RRGGBB"，空 = 自动
 #define kWCGKeyBubbleTextColorDark          @"WCGlowBubbleTextColorDark"    // 0.1-2d：气泡文字颜色（深色模式）："#RRGGBB"，空 = 自动
 #define kWCGKeyTabGlass                     @"WCGlowTabGlass"               // 0.1-2b：tag 64，底部 tab 悬浮玻璃，默认关
+#define kWCGKeyTabWidthPct                  @"WCGlowTabWidthPct"            // 0.1-2e：tab 胶囊宽度（屏宽百分比 60–100；没存 = 自动 = 屏宽 − 32）
+#define kWCGKeyTabHeight                    @"WCGlowTabHeight"              // 0.1-2e：tab 胶囊高度（44–80pt；没存 = 自动 62 / 无 home 条 56）
+#define kWCGKeyTabBottom                    @"WCGlowTabBottom"              // 0.1-2e：tab 胶囊离底部（0–40pt；没存 = 自动 max(8, 安全区 − 13)）
