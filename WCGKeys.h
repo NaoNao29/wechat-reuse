@@ -98,3 +98,4 @@
 #define kWCGKeyMsgTimeFormat                @"WCGlowMsgTimeFormat"          // 0.1-2o：NSDateFormatter 格式串，空 = HH:mm
 #define kWCGKeyMsgTimeColor                 @"WCGlowMsgTimeColor"           // 0.1-2o："#RRGGBB"，空 = 自动（系统次要文字色）
 #define kWCGKeyMsgTimeFontSize              @"WCGlowMsgTimeFontSize"        // 0.1-2o：字号 9–16，默认 11
+#define kWCGKeySysTimeMode                  @"WCGlowSysTimeMode"            // 0.1-2p：微信居中时间条 0 不改（默认）/ 1 隐藏 / 2 移除（找不到证实过的行高路径 = 同隐藏 + 一次 dump）

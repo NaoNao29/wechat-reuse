@@ -791,3 +791,29 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 「回复」字在头像那一列：头像下面空间够才显示；单行气泡 + 单行引用时大多 `label=belowAvatar`。引用块离气泡很近（< 6pt 竖线）不画。
 - 时间「头像上方」会伸进 cell 上边距，前一条消息很近时可能和它的内容挨着；「消息旁边」在很宽的气泡（接近满屏）旁放不下时贴到气泡下面，可能碰到下一条消息。
 - 时间颜色只有一个（不分深浅）；自动 = 次要文字色（自动跟深浅）。
+
+## 0.1-2p（修补 + 1 个新设置；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2o `17b9841`）
+依据设备诊断 `WCGlow-0.1-2-diag-e787cc49bf70.txt` + 截图 IMG_2908–2912。4 个功能提交 + 本文档提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。设备证实过的难路（气泡 / 退群颜色 v2、表情冻结、输入栏长高、置顶横幅、搜索面板、右边缘返回、文件卡片玻璃）**没改**。新挂钩点只有一处：`src/Sort.xm` 已有的 `%hook ChatTimeCellView layoutSubviews` 末尾加一行 `WCGSysTimeApply(self)`（`@try`）。没有新 `%hook`，没有盲调私有方法（getter 都先 `respondsToSelector` / 查方法签名，其余只读 ivar）。
+
+| 项 | 文件 / 函数 | 改了什么 | 可信度 |
+|---|---|---|---|
+| 1a 气泡区 | src/CardGlass.xm `WCGMsgCellBubbleRectEx(cell, &via)`（`WCGMsgCellBubbleRect` = Ex(cell, NULL)，箭头 / 时间都用它） | 设备：视频 cell `bubble={{0,0},{131,220}}`（getBgImageView 不在 cell 树里，convertRect 退化）。现在：① getBgImageView 必须 `isDescendantOfView:cell`、换算后不贴 (0,0) → `via=bg`；② cell ivar（类链到 UIView）名字含 emoticonview / imageview / thumb / videoview / contentview / picview、不含 head/bg/mask/bottom/icon/sending/state/status/avatar/tag/flag/play/sight/blur/source/reply/refer/name/label/select/check/progress/loading/warn 的，在 cell 树里、祖先链都看得见、≥30×30、宽 < cell 85%、不是 / 不包头像、不是我们的视图（tag 9400–9599）→ 取最大 `via=ivar:<名>`（表情 = `m_emoticonView` 132×132，dump 证实存在）；③ 视图树 5 层内类名含 Emoticon/Thumb/Video/ImageView（不含 Head）≥40×40 → `via=tree:<类>`；④ `m_bubbleBorderFrame` → `via=borderFrame` | 表情：高（ivar 名 / 尺寸来自 dump）；视频 / 图片：中（ivar 名没见过，靠名字规则 + 视图树兜底） |
+| 1b wrap 来源 | src/CardGlass.xm `WCGMsgCellWrapEx(cell, &src)`（`WCGMsgCellWrap` = Ex(cell, NULL)，卡片玻璃也用）、`WCGMsgCellViewModel`、`WCGMsgCellWrapDump` | 顺序：`vm.messageWrap` → `cell.getCurrentMessageWrap`（respondsToSelector；Common.xm 一直在用）→ cell 里类型编码 `@"CMessageWrap"`（含子类）的 ivar → vm 里同类型 ivar → vm 名为 m_msgWrap/_msgWrap/msgWrap/m_messageWrap/_messageWrap/messageWrap 的 ivar → vm `msgWrap` getter（respondsToSelector + 方法 2 参数且返回 `@`）；结果都核对 `isKindOfClass:CMessageWrap`。vm 本身：`cell.viewModel`，nil 时取 cell 里 `BaseMessageViewModel` 类型的 ivar。ivar 查找按类缓存 | 中：诊断里表情 cell 既有 `why=nowrap` 也有 `why=nobubble`（后者说明 wrap 有时拿得到，nowrap 可能是 cell 复用时数据还没设）；下一份诊断的 `msg time src=` 会说明走了哪条 |
+| 1c 消息旁边位置 | src/MsgTime.xm | 位置公式不变（区底边外侧 4pt），区换成 1a 的结果，所以图片 / 视频 / 表情的时间贴着可见内容。碰到「回复」箭头外框（`WCGQuoteArrowRectInCell`）就上 / 下让开，上下放不下横向挪出 | 高（依赖 1a） |
+| 2 系统时间 | 键 `WCGlowSysTimeMode`（0 不改默认 / 1 隐藏 / 2 移除）；src/MsgTime.xm `WCGSysTimeMode` / `WCGSysTimeApply`；设置行「系统时间」（引用 / 消息时间那几行下面，`wcgShowSysTimeModePicker` action sheet） | 隐藏：ChatTimeCellView 直接子视图 `WCGPinInvisible`（钉不了 alpha 0 记原值），行高不变；改回 0 换回。**移除 = 隐藏**：repo 里没有证实过的时间条行高路径（没 hook 过 `BaseMsgContentViewController tableView:heightForRowAtIndexPath:`，没用过 ChatTimeViewModel 的量高方法），按规矩不盲调，另记一次 `sys time remove dump`。`WCGMsgCellsRelayoutVisible` 现在也给 ChatTimeCellView `setNeedsLayout` | 隐藏：中高（ChatTimeCellView hook 设备在用，子视图结构没 dump 过）；移除：**只是隐藏** |
+| 3 引用块 + 箭头 | src/QuoteDecor.xm `WCGQuoteShiftApply` / `WCGQuoteShiftRestore` / `WCGQuoteFitChildren`、`WCGQuoteArrowApply`、`WCGQuoteArrowRectInCell` | 箭头开着（71）时引用块缩短 22pt（`kWCGQuoteShift`）：对方消息左边右收、自己的右边左收；引用块上记 @[原, 设] frame，当前 ≈ 设 = 已缩，否则当新原 frame；宽 −22 < 60 不缩。超出新宽的子视图（直接子视图 + 铺满容器再一层）：铺满的收宽、文字类收宽（保留原右边距，<16 不动）、其它（缩略图）左移；原 / 设记在引用块 `NSMapTable`，箭头关掉 / 换了引用块换回。箭头「[」：起点 = 气泡可见边（via=bg 时去尖角 5.5pt）、`ys = max(气泡中线, 气泡底 − 16)`；竖线 x = 边外 8pt（不进头像，头像边 + 2）；拐进 `y1 = 引用块上边 + min(高/2, 22)`，箭头尖 = 引用块边外 1pt、两笔 ≤4pt；圆角 3。「回复」9pt 在括号里（竖线 +3 到箭头尖 −4 之间），横线上方，碰气泡改横线下方，宽不够 / 碰头像不显示。外框（路径 + 字）记在容器上给消息时间让开 | 几何：中（按 diag 里的气泡 / 头像坐标推的，没真机看）；引用块内容收窄：中低（内容怎么排没 dump 过，引用圆角 50 开着时 masksToBounds 会兜住溢出） |
+| 4 音乐卡片 | src/CardGlass.xm `WCGCardSeenDiag`、`WCGCardKindOf`（放宽）、`WCGCardLooksMusic` / `WCGCardColorFill` / `WCGCardMusicSourceRow`、`WCGCardGlassPlaceFill` | 认：类名含 Music；type 49 + appmsg type 3 / 76 / **92**；**内容里有音乐专有 XML 标签**（`<musicurl` `<musicShareItem` `<songalbumurl` `<songlyric` `<musiclowbandurl`）；**按样子**（type 49 或没 wrap 且类名含 App，排除 AppFile/Emoticon/Voice）：卡片下方有文字含「音乐」/Music 的 UILabel + 卡片区内 ≥85% 的非灰整片底（底色饱和度 ≥0.12，或没子视图的图 / 模板图 tintColor / layer.contents CGImage 的 1×1 平均色饱和度 ≥0.12，按图缓存），每条消息最多试 6 次。放：先走原来的内容视图 / 底图路径；都没找到 → `fill:` 兜底（那块整片底：底色锁透明 / 图钉隐身，玻璃同区，是 getBgImageView 时去尖角 5.5pt）。只有来源行或内容带 music/音乐字样但没整片底 → 一次 `card glass dump kind=music-cand`，不改 | 认：中（XML 标签 / 样子规则都没在本机核对；下一份 `cell seen` 会给出真类名和 apptype） |
+
+### 0.1-2p 诊断前缀（同样内容只记一次）
+- `msg time src=<wrap 来源> via=<bg|ivar:名|tree:类|borderFrame> pos= ok=1 side= cls= text= frame= bubble= avatar=`；`ok=0 why=nowrap|zero|nobubble`；全拿不到 wrap 一次 `msg time wrap dump cell= vm=`（vm ivar 名:类型 + cell 里类型含 Wrap/Model 的 ivar）。
+- `sys time mode=1|2 via=hide|hide(no proven height path) ok= subviews= pinned= cls= frame=`；mode 2 一次 `sys time remove dump (height/size/measure methods):`（±ChatTimeViewModel / ±ChatTimeCellView 名字含 height/size/measure 的方法 + 类型编码）。
+- `quote shift side=L|R d=22 ok=1 fixed=0|1 n= orig= set= refer=`；`ok=0 why=narrow`。
+- `quote arrow side=L|R ok=1 label=above|below|none col= refer= bubble=(via) quote= avatar= x= edge= tip= ys= y1=`；`ok=0 why=nobubble|overlap|noroom`。
+- `cell seen cls= type= apptype= wrap=<src|0>`（68/69 开着时，最多 60 种）；`music looks cls= fill=bg|img:<类>`；`music glass cls= bg=<…|fill:bg|img:类> fills= apptype= ok=`；`card glass dump kind=music-cand apptype= src= fill=0 card=`。
+
+### 0.1-2p 风险 / 要真机看的
+- 视频 / 图片：如果 ivar 名不符合规则又没有类名含 Thumb/Video/ImageView 的视图，会退到 `borderFrame`（`via=` 能看出来）。
+- 引用块缩短后微信再排版：每次 cell 布局都会核对并重新缩（frame 一样不重复写子视图）；如果微信不重排子视图而引用块换了消息，子视图沿用上次的收窄结果（宽度同才安全）——看 `quote shift fixed=` 和截图的文字是否被切。
+- 「回复」在单行气泡 + 单行引用时一般是 `label=above`；引用块离气泡 < 8pt 竖直距离时不画箭头（`why=noroom`）。
+- 系统时间「移除」目前**只隐藏**，行高还在；下一份 `sys time remove dump` 若给出 ChatTimeViewModel 的量高方法再做真收起。
+- 音乐按样子认依赖来源行文字是 UILabel（MMCPLabel 是 UILabel 子类，见过）；红包 / 转账等橙色卡片没有「音乐」来源行，不会被误认。

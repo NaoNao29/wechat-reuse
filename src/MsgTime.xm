@@ -7,6 +7,9 @@
 // 格式（kWCGKeyMsgTimeFormat，NSDateFormatter，按格式缓存 formatter）、颜色（kWCGKeyMsgTimeColor，空 = 次要文字色）、字号（9–16，默认 11，等宽数字）。
 // 标签（tag 9496）每个 cell 一个，复用；同一条消息、同一格式不重新格式化；frame 一样不写。微信居中的时间条（ChatTimeCellView）不碰；类名含 System 的系统消息不加。
 // 诊断（同样的内容只记一次）：`msg time via=vm.messageWrap field=m_uiCreateTime pos= ok= side=`。
+// 0.1-2p：wrap 走 WCGMsgCellWrapEx（表情 cell 的 vm.messageWrap 拿不到时依次试 getCurrentMessageWrap / CMessageWrap 类型 ivar / vm 的 msgWrap），
+//   气泡区走 WCGMsgCellBubbleRectEx（getBgImageView 不在 cell 树里或贴 0,0 → 媒体内容视图：表情 m_emoticonView、图片 / 视频缩略图），
+//   消息旁边 = 那块区底边外侧 4pt。诊断改成 `msg time src=<wrap 来源> via=<气泡来源> pos= ok= side= cls=`；全都拿不到记一次 `msg time wrap dump`。
 
 #import "WCG.h"
 
@@ -49,23 +52,28 @@ static void WCGMsgTimeHide(UIView *cell) {
     UILabel *lb = objc_getAssociatedObject(cell, &kWCGMTLabelKey);
     if (lb && !lb.hidden) lb.hidden = YES;
 }
-static void WCGMsgTimeFail(UIView *cell, NSString *why) {
+static void WCGMsgTimeFail(UIView *cell, NSString *why, NSString *src, NSString *bvia) {
     WCGMsgTimeHide(cell);
-    static BOOL dumped = NO;
-    if (!dumped && ![why isEqualToString:@"nobubble"]) { dumped = YES; WCGDiagViewDump([NSString stringWithFormat:@"msg time dump why=%@", why], cell, cell); }
-    WCGDiagOnChange([NSString stringWithFormat:@"msg time via=vm.messageWrap field=m_uiCreateTime pos=%ld ok=0 why=%@ cls=%@", (long)WCGMsgTimePos(), why, NSStringFromClass([cell class])], nil);
+    static BOOL dumped = NO, wdumped = NO;
+    if ([why isEqualToString:@"nowrap"]) {
+        // 0.1-2p：所有来源都拿不到 → 记一次 vm 类 + ivar 类型，标签保持藏着
+        if (!wdumped) { wdumped = YES; WCGMsgCellWrapDump(@"msg time wrap dump", cell); }
+    } else if (!dumped) { dumped = YES; WCGDiagViewDump([NSString stringWithFormat:@"msg time dump why=%@", why], cell, cell); }
+    WCGDiagOnChange([NSString stringWithFormat:@"msg time src=%@ via=%@ pos=%ld ok=0 why=%@ cls=%@", src ?: @"-", bvia ?: @"-", (long)WCGMsgTimePos(), why, NSStringFromClass([cell class])], nil);
 }
 void WCGMsgTimeApply(UIView *cell) {
     if (!WCGMsgTimeEnabled()) { WCGMsgTimeHide(cell); return; }
     if (!cell.window) return;
     if (WCGClassNameHas([cell class], @"System", 0)) { WCGMsgTimeHide(cell); return; }
-    id wrap = WCGMsgCellWrap(cell);
-    if (!wrap) { WCGMsgTimeFail(cell, @"nowrap"); return; }
+    NSString *src = nil;
+    id wrap = WCGMsgCellWrapEx(cell, &src);
+    if (!wrap) { WCGMsgTimeFail(cell, @"nowrap", nil, nil); return; }
     unsigned int t = 0;
     @try { t = [[wrap valueForKey:@"m_uiCreateTime"] unsignedIntValue]; } @catch (__unused NSException *e) { t = 0; }
-    if (!t) { WCGMsgTimeFail(cell, @"zero"); return; }
-    CGRect bubble = WCGMsgCellBubbleRect(cell);
-    if (CGRectIsNull(bubble) || CGRectIsEmpty(bubble)) { WCGMsgTimeFail(cell, @"nobubble"); return; }
+    if (!t) { WCGMsgTimeFail(cell, @"zero", src, nil); return; }
+    NSString *bvia = nil;
+    CGRect bubble = WCGMsgCellBubbleRectEx(cell, &bvia);
+    if (CGRectIsNull(bubble) || CGRectIsEmpty(bubble)) { WCGMsgTimeFail(cell, @"nobubble", src, nil); return; }
     BOOL isSender = WCGMsgCellIsSender(cell);
     CGRect avatar = CGRectNull;
     @try {
@@ -144,11 +152,93 @@ void WCGMsgTimeApply(UIView *cell) {
             if (!moved) break;
         }
     }
+    // 0.1-2p：让开「回复」箭头 + 字（IMG_2912 右边头像旁重叠）：碰到就挪到它下面（头像上方时挪到它上面）
+    CGRect arw = WCGQuoteArrowRectInCell(cell);
+    if (!CGRectIsNull(arw) && CGRectIntersectsRect(arw, lf)) {
+        lf.origin.y = pos == 1 ? CGRectGetMinY(arw) - z.height - 1 : CGRectGetMaxY(arw) + 1;
+        if (lf.origin.y < 0 || CGRectGetMaxY(lf) > cell.bounds.size.height) {   // 上下放不下：横向挪出箭头外
+            lf.origin.y = MIN(MAX(lf.origin.y, 0), cell.bounds.size.height - z.height);
+            lf.origin.x = isSender ? MAX(CGRectGetMaxX(arw) + 1, lf.origin.x) : MIN(CGRectGetMinX(arw) - 1 - z.width, lf.origin.x);
+            if (isSender && CGRectGetMaxX(lf) > W - 2) lf.origin.x = W - 2 - z.width;
+            if (!isSender && lf.origin.x < 2) lf.origin.x = 2;
+        }
+    }
     WCGSetFrameIfNeeded(lb, lf);
     if (lb.hidden) lb.hidden = NO;
     // 只在最上面是微信自己的视图时才提到最上（和「已撤回」标签 / 引用箭头互相不抢，免得来回换顺序）
     NSInteger lt = cell.subviews.lastObject.tag;
     if (lt != kWCGTagMsgTime && lt != kWCGTagQuoteArrow && lt != kWCGAntiRecallLabelTag) [cell bringSubviewToFront:lb];
-    NSString *k = [NSString stringWithFormat:@"msg time via=vm.messageWrap field=m_uiCreateTime pos=%ld ok=1 side=%@ cls=%@", (long)pos, isSender ? @"R" : @"L", NSStringFromClass([cell class])];
+    NSString *k = [NSString stringWithFormat:@"msg time src=%@ via=%@ pos=%ld ok=1 side=%@ cls=%@", src, bvia, (long)pos, isSender ? @"R" : @"L", NSStringFromClass([cell class])];
     WCGDiagOnChange(k, [k stringByAppendingFormat:@" text=%@ frame=%@ bubble=%@ avatar=%@", lb.text, NSStringFromCGRect(lf), NSStringFromCGRect(bubble), NSStringFromCGRect(avatar)]);
+}
+
+// ================= 0.1-2p：微信居中时间条（ChatTimeCellView）=================
+// 设置「系统时间」：0 不改（默认）/ 1 隐藏 / 2 移除。
+//   隐藏：ChatTimeCellView layoutSubviews 之后把它的直接子视图钉隐身（WCGPinInvisible，微信再设 alpha / hidden 也出不来；钉不了就 alpha 0 并记原值），
+//     行高不变（留一条空白）；改回 0 换回原样。我们自己的视图（tag 9400–9599）不碰。
+//   移除（收起行高）：repo 里没有设备证实过的时间条行高路径（没 hook 过 BaseMsgContentViewController tableView:heightForRowAtIndexPath:，
+//     ChatTimeViewModel 的量高方法也没用过），按规矩不盲调 → 先按隐藏处理，另记一次 `sys time remove dump`：ChatTimeViewModel / ChatTimeCellView
+//     名字里带 height / size / measure 的方法（实例 + 类方法，带类型编码），下一轮据此决定。
+// 诊断（同样内容只记一次）：`sys time mode= via= ok=`。
+static NSInteger WCGSysTimeModeRead(void) { NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:kWCGKeySysTimeMode]; return (v >= 0 && v <= 2) ? v : 0; }
+NSInteger WCGSysTimeMode(void) { WCG_PREF_CACHED(NSInteger, WCGSysTimeModeRead()); }
+static char kWCGSTMapKey;   // 时间条 view 上：NSMapTable 子视图(weak) → @"pin" | NSNumber(原 alpha)
+static void WCGSysTimeRestore(UIView *tv) {
+    NSMapTable *m = objc_getAssociatedObject(tv, &kWCGSTMapKey);
+    if (!m) return;
+    for (UIView *x in [[m keyEnumerator] allObjects]) {
+        id how = [m objectForKey:x];
+        if ([how isEqual:@"pin"]) WCGPinInvisible(x, NO);
+        else if ([how isKindOfClass:[NSNumber class]]) x.alpha = [how doubleValue];
+    }
+    objc_setAssociatedObject(tv, &kWCGSTMapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void WCGSysTimeRemoveDump(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSMutableString *ms = [NSMutableString stringWithString:@"sys time remove dump (height/size/measure methods):"];
+    for (NSString *cn in @[@"ChatTimeViewModel", @"ChatTimeCellView"]) {
+        Class c0 = NSClassFromString(cn);
+        if (!c0) { [ms appendFormat:@"\n  %@ = (no class)", cn]; continue; }
+        for (int meta = 0; meta < 2; meta++) {
+            int n = 0;
+            [ms appendFormat:@"\n  %@%@:", meta ? @"+" : @"-", cn];
+            for (Class c = meta ? object_getClass(c0) : c0; c && n < 40; c = class_getSuperclass(c)) {
+                NSString *cname = NSStringFromClass(c);
+                if ([cname isEqualToString:@"NSObject"] || [cname isEqualToString:@"UIView"] || [cname isEqualToString:@"UIResponder"]) break;
+                unsigned int cnt = 0;
+                Method *ml = class_copyMethodList(c, &cnt);
+                for (unsigned int i = 0; i < cnt && n < 40; i++) {
+                    NSString *sn = NSStringFromSelector(method_getName(ml[i]));
+                    NSString *low = sn.lowercaseString;
+                    if (![low containsString:@"height"] && ![low containsString:@"size"] && ![low containsString:@"measure"]) continue;
+                    [ms appendFormat:@" %@[%s]@%@", sn, method_getTypeEncoding(ml[i]) ?: "?", cname];
+                    n++;
+                }
+                if (ml) free(ml);
+            }
+        }
+    }
+    WCGDiagLog(ms);
+}
+void WCGSysTimeApply(UIView *tv) {
+    NSInteger mode = WCGSysTimeMode();
+    if (mode == 0) { WCGSysTimeRestore(tv); return; }
+    if (mode == 2) WCGSysTimeRemoveDump();
+    NSMapTable *m = objc_getAssociatedObject(tv, &kWCGSTMapKey);
+    if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(tv, &kWCGSTMapKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    NSUInteger n = 0, pinned = 0;
+    for (UIView *x in tv.subviews) {
+        if (x.tag >= 9400 && x.tag < 9600) continue;
+        n++;
+        id how = [m objectForKey:x];
+        if ([how isEqual:@"pin"]) { pinned++; continue; }
+        if ([how isKindOfClass:[NSNumber class]]) { if (x.alpha > 0.001) x.alpha = 0; continue; }
+        if (WCGPinIsInvisible(x)) continue;   // 别人钉的不碰
+        if (WCGPinInvisible(x, YES)) { [m setObject:@"pin" forKey:x]; pinned++; }
+        else { [m setObject:@(x.alpha) forKey:x]; x.alpha = 0; }
+    }
+    WCGDiagOnChange([NSString stringWithFormat:@"sys time mode=%ld via=%@ ok=%d", (long)mode, mode == 2 ? @"hide(no proven height path)" : @"hide", n > 0],
+                    [NSString stringWithFormat:@"sys time mode=%ld via=%@ ok=%d subviews=%lu pinned=%lu cls=%@ frame=%@", (long)mode, mode == 2 ? @"hide(no proven height path)" : @"hide", n > 0, (unsigned long)n, (unsigned long)pinned, NSStringFromClass([tv class]), NSStringFromCGRect(tv.frame)]);
 }

@@ -11,6 +11,7 @@
 // 灰底在哪：引用块自己的底色，或者 2 层内铺满它的子视图（类名含 ImageView 且没子视图 → 钉隐身；有看得见的底色 → 底色锁透明）。
 //   一样都没找到 → 不放玻璃（fail-safe），记一次视图树。原值记着，关掉 / cell 复用就换回。圆角 = 气泡圆角（≤ 高 / 2）。
 // 诊断（同样的内容只记一次）：`quote glass cls= bg= ok=`、`quote arrow side=L|R bubble= quote= ok= label= col=`；第一次记 `quote decor dump`。
+// 0.1-2p：箭头改成「[」形 + 字在括号里，箭头开着时引用块缩短 22pt（见下面两节）；0.1-2o 的 L 形 / 字在竖线外侧已换掉。
 
 #import "WCG.h"
 
@@ -128,13 +129,109 @@ static void WCGQuoteGlassApply(UIView *cell, UIView *refer) {
                     [NSString stringWithFormat:@"quote glass cls=%@ bg=%lu (pin=%lu clear=%lu) ok=1 frame=%@", cls, (unsigned long)bgN, (unsigned long)pins.count, (unsigned long)clears.count, NSStringFromCGRect([refer convertRect:refer.bounds toView:cell])]);
 }
 
-// ================= 「回复」箭头 =================
+// ================= 0.1-2p：引用块缩短（照用户 IMG_2910 手绘）=================
+// 箭头开着（tag 71）时，引用块在微信排版之后缩短 22pt：对方消息 = 左边往右收（右边不动），自己的消息镜像 = 右边往左收（左边不动），
+//   给「[」形箭头和「回复」字腾出位置。改的是引用块自己的 frame（在它父视图坐标里），点按区跟着走；我们的引用玻璃是它的子视图（bounds），自动跟着。
+// 幂等：引用块上记 @[原 frame, 我们设的 frame]；当前 frame ≈ 我们设的 → 已经缩过；否则当成微信新排的原 frame 重新算。宽 − 22 < 60 → 不缩。
+// 引用块里的内容（微信按原宽排的）：缩完后直接子视图（和铺满宽度的容器的子视图，再一层）右边超出新宽的——
+//   铺满宽度的（底图 / 容器）宽 = 新宽；文字类（UILabel / UITextView / 类名含 Text / Label）宽收到「原右边距」以内；其它（缩略图）往左挪。原 frame 记着，关掉换回。
+// 诊断（同样内容只记一次）：`quote shift side= d= ok= fixed= why=`。
+static char kWCGQSStateKey;   // 引用块上：@[原 frame, 设的 frame]
+static char kWCGQSSubKey;     // 引用块上：NSMapTable 子视图(weak) → @[原 frame, 设的 frame]
+static const CGFloat kWCGQuoteShift = 22;
+static BOOL WCGRectNear2(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) < 0.5 && fabs(a.origin.y - b.origin.y) < 0.5 && fabs(a.size.width - b.size.width) < 0.5 && fabs(a.size.height - b.size.height) < 0.5;
+}
+static BOOL WCGQuoteIsTextish(UIView *x) {
+    return [x isKindOfClass:[UILabel class]] || [x isKindOfClass:[UITextView class]] || WCGClassNameHas([x class], @"Text", 0) || WCGClassNameHas([x class], @"Label", 0);
+}
+static NSUInteger WCGQuoteFitChildren(UIView *host, CGFloat oldW, CGFloat newW, NSMapTable *m, int depth) {
+    NSUInteger n = 0;
+    for (UIView *x in host.subviews) {
+        if (x.tag == kWCGTagQuoteGlass) continue;
+        CGRect f = x.frame;
+        NSArray *st = [m objectForKey:x];
+        if (st.count == 2 && WCGRectNear2(f, [st[1] CGRectValue])) { if (depth < 1 && f.size.width >= newW - 2) n += WCGQuoteFitChildren(x, oldW, newW, m, depth + 1); continue; }
+        if (CGRectGetMaxX(f) <= newW + 0.5) continue;
+        CGRect nf = f;
+        if (f.origin.x <= 2 && f.size.width >= oldW - 2) nf.size.width = newW - MAX(f.origin.x, 0) - MAX(0, oldW - CGRectGetMaxX(f));   // 铺满宽度
+        else {
+            CGFloat rin = MAX(0, oldW - CGRectGetMaxX(f));
+            if (WCGQuoteIsTextish(x)) { nf.size.width = newW - rin - f.origin.x; if (nf.size.width < 16) continue; }
+            else { nf.origin.x = newW - rin - f.size.width; if (nf.origin.x < 0) continue; }
+        }
+        [m setObject:@[[NSValue valueWithCGRect:f], [NSValue valueWithCGRect:nf]] forKey:x];
+        x.frame = nf;
+        n++;
+        if (depth < 1 && nf.size.width >= newW - 2) n += WCGQuoteFitChildren(x, oldW, newW, m, depth + 1);
+    }
+    return n;
+}
+static void WCGQuoteShiftRestore(UIView *refer) {
+    if (!refer) return;
+    NSArray *st = objc_getAssociatedObject(refer, &kWCGQSStateKey);
+    if (st.count == 2) {
+        if (WCGRectNear2(refer.frame, [st[1] CGRectValue])) refer.frame = [st[0] CGRectValue];
+        NSMapTable *m = objc_getAssociatedObject(refer, &kWCGQSSubKey);
+        for (UIView *x in [[m keyEnumerator] allObjects]) {
+            NSArray *ss = [m objectForKey:x];
+            if (ss.count == 2 && WCGRectNear2(x.frame, [ss[1] CGRectValue])) x.frame = [ss[0] CGRectValue];
+        }
+    }
+    objc_setAssociatedObject(refer, &kWCGQSStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(refer, &kWCGQSSubKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static char kWCGQSLastReferKey;   // cell 上：WCGWeakBox（上次缩过的引用块，换了 / 关掉时换回）
+static void WCGQuoteShiftApply(UIView *cell, UIView *refer, BOOL on) {
+    WCGWeakBox *lb = objc_getAssociatedObject(cell, &kWCGQSLastReferKey);
+    if (lb.view && (lb.view != refer || !on)) { WCGQuoteShiftRestore(lb.view); lb.view = nil; }
+    if (!on || !refer) return;
+    BOOL isSender = WCGMsgCellIsSender(cell);
+    CGRect cur = refer.frame;
+    NSArray *st = objc_getAssociatedObject(refer, &kWCGQSStateKey);
+    CGRect orig, set;
+    if (st.count == 2 && WCGRectNear2(cur, [st[1] CGRectValue])) { orig = [st[0] CGRectValue]; set = cur; }
+    else {
+        orig = cur;
+        if (orig.size.width - kWCGQuoteShift < 60) {
+            objc_setAssociatedObject(refer, &kWCGQSStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            WCGDiagOnChange([NSString stringWithFormat:@"quote shift side=%@ d=0 ok=0 why=narrow", isSender ? @"R" : @"L"], nil);
+            return;
+        }
+        set = orig;
+        set.size.width -= kWCGQuoteShift;
+        if (!isSender) set.origin.x += kWCGQuoteShift;
+        refer.frame = set;
+        objc_setAssociatedObject(refer, &kWCGQSStateKey, @[[NSValue valueWithCGRect:orig], [NSValue valueWithCGRect:set]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!lb) { lb = [WCGWeakBox new]; objc_setAssociatedObject(cell, &kWCGQSLastReferKey, lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    lb.view = refer;
+    NSMapTable *m = objc_getAssociatedObject(refer, &kWCGQSSubKey);
+    if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(refer, &kWCGQSSubKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    NSUInteger fixed = WCGQuoteFitChildren(refer, orig.size.width, set.size.width, m, 0);
+    NSString *k = [NSString stringWithFormat:@"quote shift side=%@ d=%.0f ok=1 fixed=%d", isSender ? @"R" : @"L", kWCGQuoteShift, fixed > 0];
+    WCGDiagOnChange(k, [k stringByAppendingFormat:@" n=%lu orig=%@ set=%@ refer=%@", (unsigned long)fixed, NSStringFromCGRect(orig), NSStringFromCGRect(set), NSStringFromClass([refer class])]);
+}
+
+// ================= 「回复」箭头（0.1-2p：「[」形）=================
+// 照用户 IMG_2910 手绘：细线从回复气泡的侧边（对方消息 = 左边，气泡下半的中线）往外伸一小段 → 拐下 → 拐进引用块左边中间，末端箭头指着引用块；
+//   「回复」小字放在括号里面（竖线和引用块之间、横线上方；上方放不下就放横线下方；宽度不够就不显示字），不进头像那一列。自己的消息镜像到右边。
+// 竖线位置 = 气泡可见边（getBgImageView 的区去掉尖角 5.5pt）外 8pt，但不进头像（头像边 + 2）。容器（tag 9495）不接触摸，点引用照旧跳转。
+// 签名（气泡 / 引用块 / 头像区、左右、深浅、颜色）没变就不重画；箭头 + 字的外框记在 cell 上，消息时间据此让开（WCGQuoteArrowRectInCell）。
+// 诊断：`quote arrow side=L|R ok= label=above|below|none col= refer=`（几何细节在同一行后面）。
 static char kWCGQAContKey;    // cell 上：容器
 static char kWCGQALayerKey;   // 容器上：CAShapeLayer
 static char kWCGQALabelKey;   // 容器上：UILabel
+static char kWCGQARectKey;    // 容器上：NSValue（箭头 + 字的外框，cell 坐标）
 static void WCGQuoteArrowHide(UIView *cell) {
     UIView *c = objc_getAssociatedObject(cell, &kWCGQAContKey);
     if (c && !c.hidden) c.hidden = YES;
+}
+CGRect WCGQuoteArrowRectInCell(UIView *cell) {
+    UIView *c = objc_getAssociatedObject(cell, &kWCGQAContKey);
+    if (!c || c.hidden || c.superview != cell) return CGRectNull;
+    NSValue *v = objc_getAssociatedObject(c, &kWCGQARectKey);
+    return v ? v.CGRectValue : CGRectNull;
 }
 // 引用块文字颜色：3 层内第一个有字的 UILabel / UITextView
 static UIColor *WCGQuoteTextColor(UIView *refer, NSString **via) {
@@ -152,7 +249,8 @@ static UIColor *WCGQuoteTextColor(UIView *refer, NSString **via) {
 }
 static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
     if (!refer) { WCGQuoteArrowHide(cell); return; }
-    CGRect bubble = WCGMsgCellBubbleRect(cell);
+    NSString *bvia = nil;
+    CGRect bubble = WCGMsgCellBubbleRectEx(cell, &bvia);
     CGRect quote = [refer convertRect:refer.bounds toView:cell];
     NSString *rcls = NSStringFromClass([refer class]);
     BOOL isSender = WCGMsgCellIsSender(cell);
@@ -169,27 +267,26 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
         UIView *hv = [cell respondsToSelector:@selector(getHeadImageView)] ? [(CommonMessageCellView *)cell getHeadImageView] : nil;
         if ([hv isKindOfClass:[UIView class]] && !hv.hidden && hv.superview && !CGRectIsEmpty(hv.bounds)) avatar = [hv convertRect:hv.bounds toView:cell];
     } @catch (__unused NSException *e) {}
-    // 竖线位置：左边消息 = 气泡 / 引用块左边再往外 6pt（不进头像）；自己的消息镜像
-    CGFloat x, tip;
+    const CGFloat tail = [bvia isEqualToString:@"bg"] ? 5.5 : 0;   // 尖角（同 CardGlass / Bubble.xm 5.5pt），可见边在它里面
+    CGFloat dir = isSender ? -1 : 1;
+    CGFloat edge, x, tip;
     if (!isSender) {
-        CGFloat edge = MIN(CGRectGetMinX(bubble), CGRectGetMinX(quote));
-        x = edge - 6;
-        if (!CGRectIsNull(avatar) && CGRectGetMaxX(avatar) < edge && x < CGRectGetMaxX(avatar) + 1) x = CGRectGetMaxX(avatar) + 1;
-        if (x > CGRectGetMinX(quote) - 2) x = CGRectGetMinX(quote) - 2;
-        tip = CGRectGetMinX(quote) + 5;
+        edge = CGRectGetMinX(bubble) + tail;
+        x = MIN(edge, CGRectGetMinX(quote)) - 8;
+        if (!CGRectIsNull(avatar) && CGRectGetMaxX(avatar) < edge && x < CGRectGetMaxX(avatar) + 2) x = CGRectGetMaxX(avatar) + 2;
+        tip = CGRectGetMinX(quote) - 1;
     } else {
-        CGFloat edge = MAX(CGRectGetMaxX(bubble), CGRectGetMaxX(quote));
-        x = edge + 6;
-        if (!CGRectIsNull(avatar) && CGRectGetMinX(avatar) > edge && x > CGRectGetMinX(avatar) - 1) x = CGRectGetMinX(avatar) - 1;
-        if (x < CGRectGetMaxX(quote) + 2) x = CGRectGetMaxX(quote) + 2;
-        tip = CGRectGetMaxX(quote) - 5;
+        edge = CGRectGetMaxX(bubble) - tail;
+        x = MAX(edge, CGRectGetMaxX(quote)) + 8;
+        if (!CGRectIsNull(avatar) && CGRectGetMinX(avatar) > edge && x > CGRectGetMinX(avatar) - 2) x = CGRectGetMinX(avatar) - 2;
+        tip = CGRectGetMaxX(quote) + 1;
     }
-    CGFloat y0 = MAX(CGRectGetMidY(bubble), CGRectGetMaxY(bubble) - 12);
-    CGFloat y1 = CGRectGetMinY(quote) + MIN(quote.size.height / 2.0, 12);
-    if (y1 - y0 < 6 || x < 1 || x > cell.bounds.size.width - 1) {
+    CGFloat ys = MAX(CGRectGetMidY(bubble), CGRectGetMaxY(bubble) - 16);
+    CGFloat y1 = CGRectGetMinY(quote) + MIN(quote.size.height / 2.0, 22);
+    if (y1 - ys < 8 || x < 1 || x > cell.bounds.size.width - 1 || (tip - x) * dir < 3 || (edge - x) * dir < 1) {
         WCGQuoteArrowHide(cell);
         NSString *k = [NSString stringWithFormat:@"quote arrow side=%@ ok=0 why=noroom refer=%@", side, rcls];
-        WCGDiagOnChange(k, [k stringByAppendingFormat:@" bubble=%@ quote=%@ x=%.1f", NSStringFromCGRect(bubble), NSStringFromCGRect(quote), x]);
+        WCGDiagOnChange(k, [k stringByAppendingFormat:@" bubble=%@ quote=%@ x=%.1f tip=%.1f", NSStringFromCGRect(bubble), NSStringFromCGRect(quote), x, tip]);
         return;
     }
     NSString *colVia = nil;
@@ -230,48 +327,67 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
         NSInteger lt = cell.subviews.lastObject.tag;
         if (lt != kWCGTagQuoteArrow && lt != kWCGTagMsgTime && lt != kWCGAntiRecallLabelTag) [cell bringSubviewToFront:cont];
     }
-    NSString *sig = [NSString stringWithFormat:@"%@|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%d|%@", side,
+    NSString *sig = [NSString stringWithFormat:@"%@|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%d|%@|%.1f", side,
         bubble.origin.x, bubble.origin.y, bubble.size.width, bubble.size.height, quote.origin.x, quote.origin.y, quote.size.width, quote.size.height,
-        avatar.origin.x, avatar.origin.y, avatar.size.width, avatar.size.height, dark, WCGColorHexString(rc) ?: @"-"];
+        avatar.origin.x, avatar.origin.y, avatar.size.width, avatar.size.height, dark, WCGColorHexString(rc) ?: @"-", tail];
     if ([cont.accessibilityIdentifier isEqualToString:sig]) return;   // 几何、颜色都没变：不重画
     cont.accessibilityIdentifier = sig;
-    // L 形：竖线从 (x, y0) 下到拐角（圆角 3），横线到 tip，箭头两笔 4pt
-    CGFloat dir = isSender ? -1 : 1, cr = MIN(3.0, (y1 - y0) / 2.0);
+    // 「[」：气泡边 (edge, ys) 横出到竖线 → 拐下（圆角 3）→ 拐进引用块 → 箭头两笔 4pt
+    CGFloat cr = MIN(3.0, MIN((y1 - ys) / 2.0, fabs(edge - x)));
     UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:CGPointMake(x, y0)];
+    [p moveToPoint:CGPointMake(edge, ys)];
+    [p addLineToPoint:CGPointMake(x + dir * cr, ys)];
+    [p addQuadCurveToPoint:CGPointMake(x, ys + cr) controlPoint:CGPointMake(x, ys)];
     [p addLineToPoint:CGPointMake(x, y1 - cr)];
     [p addQuadCurveToPoint:CGPointMake(x + dir * cr, y1) controlPoint:CGPointMake(x, y1)];
     [p addLineToPoint:CGPointMake(tip, y1)];
-    [p moveToPoint:CGPointMake(tip - dir * 4, y1 - 3)];
-    [p addLineToPoint:CGPointMake(tip, y1)];
-    [p addLineToPoint:CGPointMake(tip - dir * 4, y1 + 3)];
+    CGFloat ah = MIN(4.0, fabs(tip - x) - cr);
+    if (ah >= 2) {
+        [p moveToPoint:CGPointMake(tip - dir * ah, y1 - ah * 0.75)];
+        [p addLineToPoint:CGPointMake(tip, y1)];
+        [p addLineToPoint:CGPointMake(tip - dir * ah, y1 + ah * 0.75)];
+    }
     sl.frame = cont.bounds;
     sl.path = p.CGPath;
     sl.strokeColor = rc.CGColor;
     lb.textColor = col;
-    // 「回复」：竖线外侧，竖直居中在横线上；碰到头像往下挪到头像下面（不超过横线下 6pt），还不行就不显示字
+    // 「回复」：括号里面（竖线和引用块之间），横线上方；放不下（碰到气泡）就放横线下方；宽度不够就不显示
     CGSize ls = lb.bounds.size;
-    CGRect lf = CGRectMake(isSender ? x + 2 : x - 2 - ls.width, y1 - ls.height / 2.0, ls.width, ls.height);
-    NSString *labelVia = @"side";
-    if (!CGRectIsNull(avatar) && CGRectIntersectsRect(CGRectInset(avatar, -1, -1), lf)) {
-        lf.origin.y = CGRectGetMaxY(avatar) + 1;
-        labelVia = @"belowAvatar";
-        if (lf.origin.y > y1 + 6) labelVia = nil;
+    CGFloat inL = isSender ? tip + 4 : x + 3, inR = isSender ? x - 3 : tip - 4;
+    NSString *labelVia = nil;
+    CGRect lf = CGRectZero;
+    if (inR - inL >= ls.width) {
+        CGFloat lx = isSender ? inR - ls.width : inL;
+        lf = CGRectMake(lx, y1 - ls.height - 1, ls.width, ls.height);
+        BOOL hitsBubble = CGRectIntersectsRect(lf, CGRectInset(bubble, tail, 0)) || CGRectGetMinY(lf) < ys + 1;
+        if (!hitsBubble) labelVia = @"above";
+        else {
+            lf.origin.y = y1 + 1.5;
+            if (CGRectGetMaxY(lf) <= cell.bounds.size.height - 1 && !CGRectIntersectsRect(lf, quote)) labelVia = @"below";
+        }
+        if (labelVia && !CGRectIsNull(avatar) && CGRectIntersectsRect(lf, avatar)) labelVia = nil;
     }
-    if (labelVia && (lf.origin.x < 1 || CGRectGetMaxX(lf) > cell.bounds.size.width - 1)) labelVia = nil;
     if (labelVia) { lb.hidden = NO; WCGSetFrameIfNeeded(lb, lf); } else lb.hidden = YES;
+    CGRect ar = CGRectInset(CGPathGetBoundingBox(p.CGPath), -1, -1);
+    if (labelVia) ar = CGRectUnion(ar, lf);
+    objc_setAssociatedObject(cont, &kWCGQARectKey, [NSValue valueWithCGRect:ar], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *k = [NSString stringWithFormat:@"quote arrow side=%@ ok=1 label=%@ col=%@ refer=%@", side, labelVia ?: @"none", colVia, rcls];
-    WCGDiagOnChange(k, [k stringByAppendingFormat:@" bubble=%@ quote=%@ avatar=%@ x=%.1f y0=%.1f y1=%.1f", NSStringFromCGRect(bubble), NSStringFromCGRect(quote), NSStringFromCGRect(avatar), x, y0, y1]);
+    WCGDiagOnChange(k, [k stringByAppendingFormat:@" bubble=%@(%@) quote=%@ avatar=%@ x=%.1f edge=%.1f tip=%.1f ys=%.1f y1=%.1f", NSStringFromCGRect(bubble), bvia, NSStringFromCGRect(quote), NSStringFromCGRect(avatar), x, edge, tip, ys, y1]);
 }
 // ================= 入口（CommonMessageCellView layoutSubviews）=================
 void WCGQuoteDecorApply(UIView *cell) {
     BOOL glassOn = WCGQuoteGlassEnabled(), arrowOn = WCGQuoteArrowEnabled();
     if (!glassOn && (objc_getAssociatedObject(cell, &kWCGQGMapKey) || objc_getAssociatedObject(cell, &kWCGQGGlassKey))) WCGQuoteGlassRestore(cell);
-    if (!arrowOn) WCGQuoteArrowHide(cell);
+    if (!arrowOn) {
+        WCGQuoteArrowHide(cell);
+        WCGWeakBox *lb = objc_getAssociatedObject(cell, &kWCGQSLastReferKey);
+        if (lb.view) { WCGQuoteShiftRestore(lb.view); lb.view = nil; }   // 0.1-2p：箭头关了，引用块换回原宽
+    }
     if ((!glassOn && !arrowOn) || !cell.window) return;
     UIView *refer = WCGQuoteReferOf(cell);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    @try { WCGQuoteShiftApply(cell, refer, arrowOn); } @catch (__unused NSException *e) {}   // 0.1-2p：先缩引用块，玻璃 / 箭头按缩后的算
     if (glassOn) { @try { WCGQuoteGlassApply(cell, refer); } @catch (__unused NSException *e) {} }
     if (arrowOn) { @try { WCGQuoteArrowApply(cell, refer); } @catch (__unused NSException *e) { WCGQuoteArrowHide(cell); } }
     [CATransaction commit];

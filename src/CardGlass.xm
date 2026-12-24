@@ -14,6 +14,7 @@
 //   圆角 = 「气泡圆角」（同气泡玻璃），不染色，文字 / 封面 / 按钮不动。原值都记着，关掉 / cell 复用成别的消息就换回。
 //   音乐卡片（tag 69）同一套，另外第 3 步把卡片区里整块的封面色底（大图 / 底色）也藏掉；来源行「QQ音乐」在卡片区外，不动。
 // 诊断（同样的内容只记一次）：`fwd glass cls= via= apptype= ok=`、`music glass cls= bg= apptype= ok=`；第一次记 `card glass dump kind=`。
+// 0.1-2p：音乐再认（apptype 92、音乐专有 XML 标签、按样子：来源行含「音乐」+ 封面色整片底）、兜底放法 fill:、`cell seen` / `music looks` / `card glass dump kind=music-cand` 诊断，见下面「音乐卡片再认一次」一节。
 
 #import "WCG.h"
 
@@ -78,12 +79,137 @@ void WCGDiagViewDump(NSString *title, UIView *root, UIView *rel) {
     }
     WCGDiagLog(ms);
 }
-id WCGMsgCellWrap(UIView *cell) {
+// ---- 0.1-2p：wrap 来源（表情 cell 设备上 vm.messageWrap 拿不到：`msg time … why=nowrap cls=AppEmoticonMessageCellView`）----
+// 只读 respondsToSelector 过的 getter 和 ivar（object_getIvar），不盲调。结果都核对是 CMessageWrap。
+static BOOL WCGIsWrap(id w) {
+    static Class wc = nil;
+    if (!wc) wc = NSClassFromString(@"CMessageWrap");
+    return w && (!wc || [w isKindOfClass:wc]);
+}
+// ivar 类型编码 @"X"：X 是 base 或它的子类
+static BOOL WCGIvarTypeIs(Ivar iv, Class base) {
+    const char *ty = ivar_getTypeEncoding(iv);
+    if (!ty || ty[0] != '@' || ty[1] != '"' || !base) return NO;
+    NSString *t = [NSString stringWithUTF8String:ty + 2];
+    NSRange q = [t rangeOfString:@"\""];
+    if (q.location == NSNotFound) return NO;
+    NSRange lt = [t rangeOfString:@"<"];
+    NSUInteger end = (lt.location != NSNotFound && lt.location < q.location) ? lt.location : q.location;
+    Class c = NSClassFromString([t substringToIndex:end]);
+    return c && (c == base || [c isSubclassOfClass:base]);
+}
+// 在 obj 的类链（到 NSObject / UIView 为止）里找第一个类型是 base 的 ivar，按类缓存（NSValue(Ivar) 或 NSNull）
+static Ivar WCGIvarOfType(id obj, Class base, NSMutableDictionary *cache) {
+    if (!obj || !base) return NULL;
+    NSString *ck = NSStringFromClass([obj class]);
+    id hit = cache[ck];
+    if (hit) return [hit isKindOfClass:[NSValue class]] ? (Ivar)[hit pointerValue] : NULL;
+    Ivar found = NULL;
+    for (Class c = [obj class]; c && c != [NSObject class] && c != [UIView class] && !found; c = class_getSuperclass(c)) {
+        unsigned int cnt = 0;
+        Ivar *list = class_copyIvarList(c, &cnt);
+        for (unsigned int i = 0; i < cnt; i++) if (WCGIvarTypeIs(list[i], base)) { found = list[i]; break; }
+        if (list) free(list);
+    }
+    if (cache.count > 120) [cache removeAllObjects];
+    cache[ck] = found ? [NSValue valueWithPointer:found] : [NSNull null];
+    return found;
+}
+static id WCGIvarValue(id obj, Ivar iv) {
+    if (!obj || !iv) return nil;
+    const char *ty = ivar_getTypeEncoding(iv);
+    if (!ty || ty[0] != '@') return nil;
+    @try { return object_getIvar(obj, iv); } @catch (__unused NSException *e) { return nil; }
+}
+static id WCGIvarNamed(id obj, NSArray<NSString *> *names, NSString **got) {
+    for (NSString *n in names) {
+        Ivar iv = class_getInstanceVariable([obj class], n.UTF8String);
+        id v = WCGIvarValue(obj, iv);
+        if (v) { if (got) *got = n; return v; }
+    }
+    return nil;
+}
+id WCGMsgCellViewModel(UIView *cell) {
+    id vm = nil;
+    @try { vm = [cell respondsToSelector:@selector(viewModel)] ? [(CommonMessageCellView *)cell viewModel] : nil; } @catch (__unused NSException *e) { vm = nil; }
+    if (vm) return vm;
+    static NSMutableDictionary *c = nil;
+    if (!c) c = [NSMutableDictionary dictionary];
+    Class bvm = NSClassFromString(@"BaseMessageViewModel");
+    return WCGIvarValue(cell, WCGIvarOfType(cell, bvm, c));
+}
+id WCGMsgCellWrapEx(UIView *cell, NSString **src) {
+    if (src) *src = nil;
+    id vm = WCGMsgCellViewModel(cell);
     @try {
-        id vm = [cell respondsToSelector:@selector(viewModel)] ? [(CommonMessageCellView *)cell viewModel] : nil;
-        if (vm && [vm respondsToSelector:@selector(messageWrap)]) return [(BaseMessageViewModel *)vm messageWrap];
+        if (vm && [vm respondsToSelector:@selector(messageWrap)]) {
+            id w = [(BaseMessageViewModel *)vm messageWrap];
+            if (WCGIsWrap(w)) { if (src) *src = @"vm.messageWrap"; return w; }
+        }
+    } @catch (__unused NSException *e) {}
+    @try {
+        if ([cell respondsToSelector:@selector(getCurrentMessageWrap)]) {   // 文本 cell 设备上一直在用（Common.xm WCGWrapForCellView）
+            id w = [cell performSelector:@selector(getCurrentMessageWrap)];
+            if (WCGIsWrap(w)) { if (src) *src = @"cell.getCurrentMessageWrap"; return w; }
+        }
+    } @catch (__unused NSException *e) {}
+    Class wc = NSClassFromString(@"CMessageWrap");
+    static NSMutableDictionary *cellC = nil, *vmC = nil;
+    if (!cellC) { cellC = [NSMutableDictionary dictionary]; vmC = [NSMutableDictionary dictionary]; }
+    Ivar iv = WCGIvarOfType(cell, wc, cellC);
+    id w = WCGIvarValue(cell, iv);
+    if (WCGIsWrap(w)) { if (src) *src = [NSString stringWithFormat:@"cell.ivar:%s", ivar_getName(iv)]; return w; }
+    if (!vm) return nil;
+    iv = WCGIvarOfType(vm, wc, vmC);
+    w = WCGIvarValue(vm, iv);
+    if (WCGIsWrap(w)) { if (src) *src = [NSString stringWithFormat:@"vm.ivar:%s", ivar_getName(iv)]; return w; }
+    NSString *got = nil;
+    w = WCGIvarNamed(vm, @[@"m_msgWrap", @"_msgWrap", @"msgWrap", @"m_messageWrap", @"_messageWrap", @"messageWrap"], &got);
+    if (WCGIsWrap(w)) { if (src) *src = [@"vm.ivarName:" stringByAppendingString:got]; return w; }
+    @try {
+        SEL mw = NSSelectorFromString(@"msgWrap");
+        Method mm = class_getInstanceMethod([vm class], mw);
+        if (mm && method_getNumberOfArguments(mm) == 2 && [vm respondsToSelector:mw]) {
+            char rt[8] = {0};
+            method_getReturnType(mm, rt, sizeof(rt));
+            w = rt[0] == '@' ? ((id (*)(id, SEL))objc_msgSend)(vm, mw) : nil;
+            if (WCGIsWrap(w)) { if (src) *src = @"vm.msgWrap"; return w; }
+        }
     } @catch (__unused NSException *e) {}
     return nil;
+}
+id WCGMsgCellWrap(UIView *cell) { return WCGMsgCellWrapEx(cell, NULL); }
+// 拿不到 wrap 时一次性记：viewModel 类 + 它的 ivar（名字:类型），cell 里类型带 Wrap / Model 的 ivar
+void WCGMsgCellWrapDump(NSString *title, UIView *cell) {
+    id vm = WCGMsgCellViewModel(cell);
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"%@ cell=%@ vm=%@", title, NSStringFromClass([cell class]), vm ? NSStringFromClass([vm class]) : @"nil"];
+    int n = 0;
+    if (vm) {
+        [ms appendString:@"\n  vm ivars:"];
+        for (Class c = [vm class]; c && c != [NSObject class] && n < 60; c = class_getSuperclass(c)) {
+            unsigned int cnt = 0;
+            Ivar *list = class_copyIvarList(c, &cnt);
+            for (unsigned int i = 0; i < cnt && n < 60; i++, n++) [ms appendFormat:@" %s:%s", ivar_getName(list[i]) ?: "?", ivar_getTypeEncoding(list[i]) ?: "?"];
+            if (list) free(list);
+        }
+    }
+    [ms appendString:@"\n  cell ivars(Wrap/Model):"];
+    n = 0;
+    for (Class c = [cell class]; c && c != [UIView class] && n < 30; c = class_getSuperclass(c)) {
+        unsigned int cnt = 0;
+        Ivar *list = class_copyIvarList(c, &cnt);
+        for (unsigned int i = 0; i < cnt && n < 30; i++) {
+            const char *ty = ivar_getTypeEncoding(list[i]);
+            if (!ty || ty[0] != '@') continue;
+            NSString *t = [NSString stringWithUTF8String:ty];
+            if (![t containsString:@"Wrap"] && ![t containsString:@"Model"]) continue;
+            id v = WCGIvarValue(cell, list[i]);
+            [ms appendFormat:@" %s:%@=%@", ivar_getName(list[i]) ?: "?", t, v ? NSStringFromClass([v class]) : @"nil"];
+            n++;
+        }
+        if (list) free(list);
+    }
+    WCGDiagLog(ms);
 }
 BOOL WCGMsgCellIsSender(UIView *cell) {
     @try {
@@ -92,19 +218,98 @@ BOOL WCGMsgCellIsSender(UIView *cell) {
     } @catch (__unused NSException *e) {}
     return NO;
 }
-CGRect WCGMsgCellBubbleRect(UIView *cell) {
+// ---- 气泡 / 内容区（cell 坐标）----
+// 0.1-2p：设备上视频 cell 的 getBgImageView 换算出 {{0,0},{131,220}}（不在 cell 视图树里，convertRect 退化成自己的坐标）→
+//   1. getBgImageView：必须在 cell 视图树里、看得见（或被我们钉隐身）、换算后不是贴 (0,0) 的；
+//   2. 媒体（图片 / 视频 / 表情，或 1 不成立）：cell ivar 里名字像内容视图的（*emoticonView / *ImageView / *Thumb* / *VideoView / *contentView，
+//      排除头像 / 底 / 遮罩 / 图标 / 状态 / 引用等），在 cell 视图树里、整条祖先链看得见、≥ 30×30、不包住头像、宽 < cell 的 85% → 取最大的；
+//   3. 视图树 5 层内类名含 Emoticon / Thumb / Video / ImageView 的同样条件取最大；
+//   4. m_bubbleBorderFrame（旧兜底）。
+static BOOL WCGViewChainVisible(UIView *v, UIView *root) {
+    for (UIView *x = v; x && x != root; x = x.superview) if (x.hidden || x.alpha < 0.01) return NO;
+    return YES;
+}
+static UIView *WCGMsgCellHeadView(UIView *cell) {
+    @try {
+        UIView *hv = [cell respondsToSelector:@selector(getHeadImageView)] ? [(CommonMessageCellView *)cell getHeadImageView] : nil;
+        if ([hv isKindOfClass:[UIView class]]) return hv;
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+static BOOL WCGMediaCandOK(UIView *v, UIView *cell, UIView *head, CGRect *outR) {
+    if (![v isKindOfClass:[UIView class]] || ![v isDescendantOfView:cell] || v == cell) return NO;
+    if (head && (v == head || [v isDescendantOfView:head] || [head isDescendantOfView:v])) return NO;
+    if (v.tag >= 9400 && v.tag < 9600) return NO;   // 我们自己的视图
+    if (!WCGViewChainVisible(v, cell)) return NO;
+    CGRect r = [v convertRect:v.bounds toView:cell];
+    if (r.size.width < 30 || r.size.height < 30 || r.size.width > cell.bounds.size.width * 0.85) return NO;
+    if (outR) *outR = r;
+    return YES;
+}
+CGRect WCGMsgCellBubbleRectEx(UIView *cell, NSString **via) {
+    if (via) *via = nil;
+    UIView *head = WCGMsgCellHeadView(cell);
     @try {
         UIView *bg = [cell respondsToSelector:@selector(getBgImageView)] ? [(CommonMessageCellView *)cell getBgImageView] : nil;
         // 气泡玻璃把底图 alpha 设 0（不 hidden）、文件卡片把底图钉隐身——位置都还对
-        if ([bg isKindOfClass:[UIView class]] && bg.superview && !CGRectIsEmpty(bg.bounds) && (!bg.hidden || WCGPinIsInvisible(bg)))
-            return [bg convertRect:bg.bounds toView:cell];
+        if ([bg isKindOfClass:[UIView class]] && bg.superview && [bg isDescendantOfView:cell] && !CGRectIsEmpty(bg.bounds) && (!bg.hidden || WCGPinIsInvisible(bg))) {
+            CGRect r = [bg convertRect:bg.bounds toView:cell];
+            if (!(CGRectGetMinX(r) < 1 && CGRectGetMinY(r) < 1)) { if (via) *via = @"bg"; return r; }
+        }
     } @catch (__unused NSException *e) {}
+    // 2. ivar
+    UIView *best = nil; CGRect bestR = CGRectNull; NSString *bestN = nil;
+    static NSArray *want = nil, *skip = nil;
+    if (!want) {
+        want = @[@"emoticonview", @"imageview", @"thumb", @"videoview", @"contentview", @"picview"];
+        skip = @[@"head", @"bg", @"mask", @"bottom", @"icon", @"sending", @"state", @"status", @"avatar", @"tag", @"flag", @"play", @"sight", @"blur", @"source", @"reply", @"refer", @"name", @"label", @"select", @"check", @"progress", @"loading", @"warn"];
+    }
+    for (Class c = [cell class]; c && c != [UIView class]; c = class_getSuperclass(c)) {
+        unsigned int cnt = 0;
+        Ivar *list = class_copyIvarList(c, &cnt);
+        for (unsigned int i = 0; i < cnt; i++) {
+            const char *nm = ivar_getName(list[i]), *ty = ivar_getTypeEncoding(list[i]);
+            if (!nm || !ty || ty[0] != '@') continue;
+            NSString *low = [NSString stringWithUTF8String:nm].lowercaseString;
+            BOOL ok = NO;
+            for (NSString *w in want) if ([low containsString:w]) { ok = YES; break; }
+            if (!ok) continue;
+            for (NSString *w in skip) if ([low containsString:w]) { ok = NO; break; }
+            if (!ok) continue;
+            UIView *v = WCGIvarValue(cell, list[i]);
+            CGRect r;
+            if (!WCGMediaCandOK(v, cell, head, &r)) continue;
+            if (!best || r.size.width * r.size.height > bestR.size.width * bestR.size.height) { best = v; bestR = r; bestN = [NSString stringWithUTF8String:nm]; }
+        }
+        if (list) free(list);
+    }
+    if (best) { if (via) *via = [@"ivar:" stringByAppendingString:bestN]; return bestR; }
+    // 3. 视图树
+    {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:@[cell, @0]];
+        NSUInteger i = 0;
+        while (i < q.count && i < 200) {
+            NSArray *e = q[i++];
+            UIView *x = e[0]; int d = [e[1] intValue];
+            if (x != cell && (x.hidden || x.alpha < 0.01 || x == head)) continue;
+            if (d < 5) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+            if (x == cell) continue;
+            Class xc = [x class];
+            if (!(WCGClassNameHas(xc, @"Emoticon", 0) || WCGClassNameHas(xc, @"Thumb", 0) || WCGClassNameHas(xc, @"Video", 0) || WCGClassNameHas(xc, @"ImageView", 0))) continue;
+            if (WCGClassNameHas(xc, @"Head", 0)) continue;
+            CGRect r;
+            if (!WCGMediaCandOK(x, cell, head, &r) || r.size.width < 40 || r.size.height < 40) continue;
+            if (!best || r.size.width * r.size.height > bestR.size.width * bestR.size.height) { best = x; bestR = r; }
+        }
+        if (best) { if (via) *via = [@"tree:" stringByAppendingString:NSStringFromClass([best class])]; return bestR; }
+    }
     @try {
         NSValue *v = [cell valueForKey:@"m_bubbleBorderFrame"];
-        if ([v isKindOfClass:[NSValue class]] && !CGRectIsEmpty([v CGRectValue])) return [v CGRectValue];
+        if ([v isKindOfClass:[NSValue class]] && !CGRectIsEmpty([v CGRectValue])) { if (via) *via = @"borderFrame"; return [v CGRectValue]; }
     } @catch (__unused NSException *e) {}
     return CGRectNull;
 }
+CGRect WCGMsgCellBubbleRect(UIView *cell) { return WCGMsgCellBubbleRectEx(cell, NULL); }
 void WCGMsgCellsRelayoutVisible(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
@@ -114,14 +319,14 @@ void WCGMsgCellsRelayoutVisible(void) {
                 if (chatVC) break;
             }
             UITableView *tv = chatVC ? WCGFindTableView(chatVC.view) : nil;
-            Class cc = NSClassFromString(@"CommonMessageCellView");
+            Class cc = NSClassFromString(@"CommonMessageCellView"), tc = NSClassFromString(@"ChatTimeCellView");   // 0.1-2p：时间条也重排（系统时间隐藏 / 换回）
             if (!tv || !cc) return;
             for (UITableViewCell *cell in tv.visibleCells) {
                 NSMutableArray *q = [NSMutableArray arrayWithObject:cell.contentView];
                 NSUInteger i = 0;
                 while (i < q.count && i < 40) {
                     UIView *v = q[i++];
-                    if ([v isKindOfClass:cc]) { [v setNeedsLayout]; continue; }
+                    if ([v isKindOfClass:cc] || (tc && [v isKindOfClass:tc])) { [v setNeedsLayout]; continue; }
                     [q addObjectsFromArray:v.subviews];
                 }
             }
@@ -162,11 +367,166 @@ static NSInteger WCGCardKindOf(UIView *cell, id wrap, NSInteger *appType) {
     if (mt == 49) {
         at = WCGAppMsgType(wrap);
         if (at == 19) kind = WCGCardFwd;
-        else if (at == 3 || at == 76) kind = WCGCardMusic;
+        else if (at == 3 || at == 76 || at == 92) kind = WCGCardMusic;   // 0.1-2p：加 92
+        else {
+            // 0.1-2p：音乐 appmsg 才有的 XML 标签（不认域名，免得把普通网页链接卡当音乐）
+            NSString *c = nil;
+            @try { c = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) { c = nil; }
+            if ([c isKindOfClass:[NSString class]])
+                for (NSString *mk in @[@"<musicurl", @"<musicShareItem", @"<songalbumurl", @"<songlyric", @"<musiclowbandurl"])
+                    if ([c rangeOfString:mk options:NSCaseInsensitiveSearch].location != NSNotFound) { kind = WCGCardMusic; break; }
+        }
     }
     objc_setAssociatedObject(wrap, &kWCGCardKindKey, @[@(kind), @(at)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (appType) *appType = at;
     return kind;
+}
+
+// ================= 0.1-2p：音乐卡片再认一次（看得见的样子）=================
+// 设备诊断里音乐卡片（QQ 音乐，封面色底、左边小尖角、下面来源行「QQ音乐」）一条 music glass 都没有 → 上面按类名 / appmsg type 没认出来。
+// 再加一条按样子认（只在 app 消息 type 49、或拿不到 wrap 且类名含 App 的 cell 上试，文件 / 表情 / 聊天记录除外）：
+//   a. 卡片区（WCGMsgCellBubbleRectEx）下面有来源行：UILabel 文字含「音乐」或 Music（不分大小写），上边 ≥ 卡片底 − 2；
+//   b. 卡片区里有一块非灰的整片底（≥ 卡片 85%，不是文字类）：看得见的底色饱和度 ≥ 0.12，或者没子视图的图（UIImageView 的图 / 模板图的 tintColor /
+//      layer.contents 的 CGImage）平均色饱和度 ≥ 0.12（画进 1×1 位图取平均色，按图缓存）。
+//   a + b 都有 → 音乐（记在 wrap 上，不再判断）；没认出来每条消息最多试 6 次（图可能还没加载）。
+//   只有 a 或者消息内容里有 music / 音乐 字样但没有 b → 一次性 `card glass dump kind=music-cand`，什么都不改。
+// 诊断 `cell seen cls= type= apptype= wrap=`：开关 68 / 69 开着时每种 cell 类 + 类型记一次（最多 60 种），下一份诊断就能看到音乐 cell 的真名。
+static void WCGCardSeenDiag(UIView *cell, id wrap, NSString *src) {
+    static NSMutableSet *seen = nil;
+    if (!seen) seen = [NSMutableSet set];
+    if (seen.count >= 60) return;
+    static char kSeenKey;   // wrap 上：这条消息记过了（免得每次排版都拼 key、解析内容）
+    if (wrap && objc_getAssociatedObject(wrap, &kSeenKey)) return;
+    if (wrap) objc_setAssociatedObject(wrap, &kSeenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    unsigned int mt = 0;
+    if (wrap) { @try { mt = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) { mt = 0; } }
+    NSInteger at = mt == 49 ? WCGAppMsgType(wrap) : -1;
+    NSString *k = [NSString stringWithFormat:@"%@|%u|%ld", NSStringFromClass([cell class]), mt, (long)at];
+    if ([seen containsObject:k]) return;
+    [seen addObject:k];
+    WCGDiagLog([NSString stringWithFormat:@"cell seen cls=%@ type=%u apptype=%ld wrap=%@", NSStringFromClass([cell class]), mt, (long)at, wrap ? (src ?: @"1") : @"0"]);
+}
+static CGFloat WCGColorSat(UIColor *c) {
+    if (!c || CGColorGetAlpha(c.CGColor) < 0.5) return -1;
+    CGFloat h = 0, sa = 0, b = 0, a = 0;
+    if (![c getHue:&h saturation:&sa brightness:&b alpha:&a]) return 0;
+    if (b < 0.08) return 0;   // 近黑当灰
+    return sa;
+}
+static char kWCGImgSatKey;   // UIImage / CGImage 宿主上：NSNumber 平均色饱和度
+static CGFloat WCGCGImageSat(CGImageRef cg) {
+    if (!cg) return -1;
+    unsigned char px[4] = {0, 0, 0, 0};
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, 1, 1, 8, 4, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return -1;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 1, 1), cg);
+    CGContextRelease(ctx);
+    if (px[3] < 128) return -1;
+    CGFloat a = px[3] / 255.0;
+    return WCGColorSat([UIColor colorWithRed:MIN(1, px[0] / 255.0 / a) green:MIN(1, px[1] / 255.0 / a) blue:MIN(1, px[2] / 255.0 / a) alpha:1]);
+}
+static CGFloat WCGViewImageSat(UIView *x) {
+    if ([x isKindOfClass:[UIImageView class]]) {
+        UIImage *img = ((UIImageView *)x).image;
+        if (!img) return -1;
+        if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) return WCGColorSat(x.tintColor);
+        NSNumber *n = objc_getAssociatedObject(img, &kWCGImgSatKey);
+        if (!n) { n = @(WCGCGImageSat(img.CGImage)); objc_setAssociatedObject(img, &kWCGImgSatKey, n, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return n.doubleValue;
+    }
+    id c = x.layer.contents;
+    if (c && CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID()) {
+        NSNumber *n = objc_getAssociatedObject(x.layer, &kWCGImgSatKey);
+        NSArray *st = (NSArray *)n;   // @[contents 指针, sat]
+        if ([st isKindOfClass:[NSArray class]] && st.count == 2 && [st[0] unsignedLongValue] == (unsigned long)(__bridge void *)c) return [st[1] doubleValue];
+        CGFloat v = WCGCGImageSat((__bridge CGImageRef)c);
+        objc_setAssociatedObject(x.layer, &kWCGImgSatKey, @[@((unsigned long)(__bridge void *)c), @(v)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return v;
+    }
+    return -1;
+}
+// 卡片区里非灰的整片底；返回那个视图（cell 坐标区在 outR），how = @"bg"（底色）| @"img"（图，没子视图）
+static UIView *WCGCardColorFill(UIView *cell, CGRect card, CGRect *outR, NSString **how) {
+    if (CGRectIsNull(card) || card.size.width < 60 || card.size.height < 30) return nil;
+    CGRect lim = CGRectInset(card, -4, -4);
+    CGFloat need = card.size.width * card.size.height * 0.85;
+    UIView *best = nil; CGFloat bestA = 0;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[cell, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 300) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != cell && (x.tag >= 9400 && x.tag < 9600)) continue;
+        if (x != cell && (x.hidden || x.alpha < 0.01) && !WCGPinIsInvisible(x)) continue;
+        if (d < 6) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+        if (x == cell || WCGPinIsInvisible(x)) continue;
+        if ([x isKindOfClass:[UILabel class]] || [x isKindOfClass:[UITextView class]] || WCGClassNameHas([x class], @"Text", 0) || WCGClassNameHas([x class], @"Label", 0)) continue;
+        CGRect f = [x convertRect:x.bounds toView:cell];
+        CGFloat ar = f.size.width * f.size.height;
+        if (!CGRectContainsRect(lim, f) || ar < need) continue;
+        NSString *h = nil;
+        if (WCGColorSat(x.backgroundColor) >= 0.12) h = @"bg";
+        else if (x.subviews.count == 0 && WCGViewImageSat(x) >= 0.12) h = @"img";
+        if (!h || ar <= bestA) continue;
+        best = x; bestA = ar;
+        if (outR) *outR = f;
+        if (how) *how = h;
+    }
+    return best;
+}
+static BOOL WCGCardMusicSourceRow(UIView *cell, CGRect card) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[cell, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 300) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != cell && (x.hidden || x.alpha < 0.01)) continue;
+        if ([x isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)x).text;
+            if (t.length && ([t containsString:@"音乐"] || [t rangeOfString:@"music" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                CGRect f = [x convertRect:x.bounds toView:cell];
+                if (CGRectGetMinY(f) >= CGRectGetMaxY(card) - 2) return YES;
+            }
+            continue;
+        }
+        if (d < 6) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    return NO;
+}
+static char kWCGCardTryKey;   // wrap（没有 wrap 就 cell）上：NSNumber 已试次数
+static BOOL WCGCardLooksMusic(UIView *cell, id wrap, NSInteger at) {
+    Class cls = [cell class];
+    if (WCGClassNameHas(cls, @"AppFile", 0) || WCGClassNameHas(cls, @"Emoticon", 0) || WCGClassNameHas(cls, @"Voice", 0)) return NO;
+    if (!wrap && !WCGClassNameHas(cls, @"App", 0)) return NO;
+    id holder = wrap ?: cell;
+    NSInteger tries = [objc_getAssociatedObject(holder, &kWCGCardTryKey) integerValue];
+    if (tries >= 6) return NO;
+    objc_setAssociatedObject(holder, &kWCGCardTryKey, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGRect card = WCGMsgCellBubbleRectEx(cell, NULL);
+    if (CGRectIsNull(card)) return NO;
+    BOOL src = WCGCardMusicSourceRow(cell, card);
+    CGRect fr = CGRectNull; NSString *how = nil;
+    UIView *fill = src ? WCGCardColorFill(cell, card, &fr, &how) : nil;
+    if (src && fill) {
+        if (wrap) objc_setAssociatedObject(wrap, &kWCGCardKindKey, @[@(WCGCardMusic), @(at)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGDiagOnChange([NSString stringWithFormat:@"music looks cls=%@ fill=%@:%@", NSStringFromClass(cls), how, NSStringFromClass([fill class])], nil);
+        return YES;
+    }
+    BOOL word = src;
+    if (!word && wrap) {
+        NSString *c = nil;
+        @try { c = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) { c = nil; }
+        word = [c isKindOfClass:[NSString class]] && ([c rangeOfString:@"music" options:NSCaseInsensitiveSearch].location != NSNotFound || [c containsString:@"音乐"]);
+    }
+    static BOOL dumped = NO;
+    if (word && !dumped && tries >= 2) {   // 给图加载留两次
+        dumped = YES;
+        WCGDiagViewDump([NSString stringWithFormat:@"card glass dump kind=music-cand apptype=%ld src=%d fill=0 card=%@", (long)at, src, NSStringFromCGRect(card)], cell, cell);
+    }
+    return NO;
 }
 
 // ================= 放玻璃 / 换回 =================
@@ -310,15 +670,59 @@ static NSString *WCGCardGlassPlace(UIView *cell, NSInteger kind, BOOL isSender, 
     if (outR) *outR = r;
     return via;
 }
+// 0.1-2p：音乐卡片的兜底放法——上面两步都没找到底图时，用 WCGCardColorFill 找到的封面色整片底：底色锁透明 / 没子视图的图钉隐身，
+//   玻璃 = 它的区（它就是 getBgImageView 时照文件卡片去掉尖角那侧 5.5pt），插在它下面。
+static NSString *WCGCardGlassPlaceFill(UIView *cell, BOOL isSender, NSInteger glassTag, CGRect *outR) {
+    CGRect card = WCGMsgCellBubbleRectEx(cell, NULL);
+    CGRect fr = CGRectNull; NSString *how = nil;
+    UIView *fill = WCGCardColorFill(cell, card, &fr, &how);
+    if (!fill || !fill.superview) return nil;
+    NSMapTable *m = objc_getAssociatedObject(cell, &kWCGCardMapKey);
+    if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(cell, &kWCGCardMapKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if ([how isEqualToString:@"bg"]) WCGCardClearBg(m, fill);
+    else WCGCardPinHide(m, fill);
+    UIView *bg = nil;
+    @try { if ([cell respondsToSelector:@selector(getBgImageView)]) bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused NSException *e) { bg = nil; }
+    CGRect r = fr;
+    if (fill == bg) { const CGFloat tail = 5.5; r = isSender ? CGRectMake(r.origin.x, r.origin.y, r.size.width - tail, r.size.height) : CGRectMake(r.origin.x + tail, r.origin.y, r.size.width - tail, r.size.height); }
+    UIView *host = fill.superview;
+    UIVisualEffectView *g = objc_getAssociatedObject(cell, &kWCGCardGlassKey);
+    if (g && (g.superview != host || g.tag != glassTag)) { [g removeFromSuperview]; g = nil; }
+    if (!g) {
+        UIVisualEffect *eff = WCGLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+        g = [[UIVisualEffectView alloc] initWithEffect:eff];
+        g.tag = glassTag;
+        g.userInteractionEnabled = NO;
+        g.clipsToBounds = YES;
+        g.layer.cornerCurve = kCACornerCurveContinuous;
+        [host insertSubview:g belowSubview:fill];
+        objc_setAssociatedObject(cell, &kWCGCardGlassKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        NSUInteger gi = [host.subviews indexOfObject:g], li = [host.subviews indexOfObject:fill];
+        if (gi != NSNotFound && li != NSNotFound && gi > li) [host insertSubview:g belowSubview:fill];
+    }
+    WCGSetFrameIfNeeded(g, [cell convertRect:r toView:host]);
+    CGFloat rad = MIN(WCGBubbleCornerRadius(), r.size.height / 2.0);
+    if (fabs(g.layer.cornerRadius - rad) > 0.01) g.layer.cornerRadius = rad;
+    if (outR) *outR = r;
+    return [NSString stringWithFormat:@"fill:%@:%@", how, NSStringFromClass([fill class])];
+}
 void WCGCardGlassApply(UIView *cell) {
     BOOL fwdOn = WCGFwdGlassEnabled(), musOn = WCGMusicGlassEnabled();
     BOOL had = objc_getAssociatedObject(cell, &kWCGCardMapKey) != nil || objc_getAssociatedObject(cell, &kWCGCardGlassKey) != nil;
     if (!fwdOn && !musOn) { if (had) WCGCardRestore(cell); return; }
     // 文件卡片归气泡玻璃（tag 63）管
     if (WCGClassNameHas([cell class], @"AppFile", 0)) { if (had) WCGCardRestore(cell); return; }
-    id wrap = WCGMsgCellWrap(cell);
+    NSString *wsrc = nil;
+    id wrap = WCGMsgCellWrapEx(cell, &wsrc);
+    if (cell.window) WCGCardSeenDiag(cell, wrap, wsrc);   // 0.1-2p
     NSInteger at = -1;
     NSInteger kind = WCGCardKindOf(cell, wrap, &at);
+    if (kind == WCGCardNone && musOn && cell.window) {   // 0.1-2p：按样子再认一次（type 49 或没 wrap 的 App cell）
+        unsigned int mt = 0;
+        if (wrap) { @try { mt = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) { mt = 0; } }
+        if ((mt == 49 || !wrap) && WCGCardLooksMusic(cell, wrap, at)) kind = WCGCardMusic;
+    }
     BOOL on = (kind == WCGCardFwd && fwdOn) || (kind == WCGCardMusic && musOn);
     if (!on) { if (had) WCGCardRestore(cell); return; }
     if (!cell.window || cell.bounds.size.height < 20) return;
@@ -331,6 +735,7 @@ void WCGCardGlassApply(UIView *cell) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try { via = WCGCardGlassPlace(cell, kind, isSender, kind == WCGCardMusic ? kWCGTagMusicGlass : kWCGTagFwdGlass, &r, &fills); } @catch (__unused NSException *e) { via = nil; }
+    if (!via && kind == WCGCardMusic) { @try { via = WCGCardGlassPlaceFill(cell, isSender, kWCGTagMusicGlass, &r); } @catch (__unused NSException *e) { via = nil; } }   // 0.1-2p
     [CATransaction commit];
     if (!via) WCGCardRestore(cell);   // fail-safe：找不到卡片就什么都不留
     NSString *cls = NSStringFromClass([cell class]);

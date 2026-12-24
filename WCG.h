@@ -602,9 +602,13 @@ BOOL WCGGRFireTargets(UIGestureRecognizer *g);
 // src/CardGlass.xm：共用小工具 + 卡片玻璃
 void WCGDiagOnChange(NSString *key, NSString *line);   // 同一个 key 只记一次（最多记住 200 个，按先后淘汰）
 void WCGDiagViewDump(NSString *title, UIView *root, UIView *rel);   // 一次性：类 + 子视图树 3 层 + 候选 ivar（≤ 3500 字）
-id WCGMsgCellWrap(UIView *cell);   // CommonMessageCellView → viewModel.messageWrap（都核对 respondsToSelector）
+id WCGMsgCellWrap(UIView *cell);   // = WCGMsgCellWrapEx(cell, NULL)
+id WCGMsgCellWrapEx(UIView *cell, NSString **src);   // 0.1-2p：vm.messageWrap → cell getCurrentMessageWrap → cell / vm 里 CMessageWrap 类型的 ivar → vm 名字 msgWrap 的 ivar / getter；src = 哪条路
+id WCGMsgCellViewModel(UIView *cell);   // cell.viewModel（respondsToSelector），没有就 cell 里 BaseMessageViewModel 类型的 ivar
+void WCGMsgCellWrapDump(NSString *title, UIView *cell);   // 一次性诊断：vm 类 + ivar 类型
 BOOL WCGMsgCellIsSender(UIView *cell);
-CGRect WCGMsgCellBubbleRect(UIView *cell);   // cell 坐标：getBgImageView（看得见或被我们钉隐身），没有就 m_bubbleBorderFrame；拿不到 = CGRectNull
+CGRect WCGMsgCellBubbleRect(UIView *cell);   // = WCGMsgCellBubbleRectEx(cell, NULL)
+CGRect WCGMsgCellBubbleRectEx(UIView *cell, NSString **via);   // 0.1-2p：cell 坐标；getBgImageView（在 cell 树里、不贴 0,0）→ 媒体内容视图 ivar → 视图树 → m_bubbleBorderFrame；拿不到 = CGRectNull
 void WCGMsgCellsRelayoutVisible(void);   // 当前聊天页可见消息 cell setNeedsLayout
 BOOL WCGFwdGlassEnabled(void);   // tag 68
 BOOL WCGMusicGlassEnabled(void);   // tag 69
@@ -613,6 +617,7 @@ void WCGCardGlassApply(UIView *cell);
 BOOL WCGQuoteGlassEnabled(void);   // tag 70
 BOOL WCGQuoteArrowEnabled(void);   // tag 71
 void WCGQuoteDecorApply(UIView *cell);
+CGRect WCGQuoteArrowRectInCell(UIView *cell);   // 0.1-2p：「回复」箭头 + 字的外框（cell 坐标），没画 = CGRectNull（消息时间让开用）
 // src/MsgTime.xm：每条消息的时间
 BOOL WCGMsgTimeEnabled(void);   // tag 72
 NSInteger WCGMsgTimePos(void);   // 0 消息旁边 / 1 头像上方 / 2 头像下方
@@ -620,3 +625,5 @@ NSString *WCGMsgTimeFormat(void);   // 空 = HH:mm
 UIColor *WCGMsgTimeColor(void);   // nil = 自动
 CGFloat WCGMsgTimeFontSize(void);   // 9–16，默认 11
 void WCGMsgTimeApply(UIView *cell);
+NSInteger WCGSysTimeMode(void);   // 0.1-2p：0 不改 / 1 隐藏 / 2 移除（目前 = 隐藏 + dump）
+void WCGSysTimeApply(UIView *timeCellView);   // ChatTimeCellView layoutSubviews 里调

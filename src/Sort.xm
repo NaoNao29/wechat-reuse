@@ -995,5 +995,6 @@ static void WCGSortReapplyVisible(UIViewController *chatVC) {
 - (void)layoutSubviews {
     %orig;
     @try { WCGSortApplyToCellView(self); } @catch (__unused NSException *e) {}
+    @try { WCGSysTimeApply(self); } @catch (__unused NSException *e) {}   // 0.1-2p 系统时间条 不改 / 隐藏 / 移除
 }
 %end

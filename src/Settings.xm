@@ -359,6 +359,7 @@ static NSString *WCGBubbleTextColorDetail(BOOL dark) {
 }
 // 0.1-2o：消息时间设置行的说明文字
 static NSArray<NSString *> *WCGMsgTimePosNames(void) { return @[@"消息旁边", @"头像上方", @"头像下方"]; }
+static NSArray<NSString *> *WCGSysTimeModeNames(void) { return @[@"不改", @"隐藏", @"移除"]; }   // 0.1-2p
 static NSArray<NSString *> *WCGMsgTimeFormatPresets(void) { return @[@"HH:mm", @"HH:mm:ss", @"M月d日 HH:mm", @"yyyy-MM-dd HH:mm"]; }
 static NSString *WCGMsgTimeColorDetail(void) {
     NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyMsgTimeColor];
@@ -445,6 +446,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sl", @"t": @"消息时间字号", @"i": @"textformat.size", @"c": teal, @"key": kWCGKeyMsgTimeFontSize, @"min": @9, @"max": @16, @"int": @YES,
               @"get": ^CGFloat { return WCGMsgTimeFontSize(); }, @"fmt": num, @"dep": ^BOOL { return WCGMsgTimeEnabled(); },
               @"after": ^{ WCGMsgCellsRelayoutVisible(); }},
+            // 0.1-2p：微信居中的时间条 不改 / 隐藏 / 移除（移除目前同隐藏，见 CODE_MAP 0.1-2p）
+            @{@"k": @"nav", @"t": @"系统时间", @"i": @"clock.badge.xmark", @"c": teal, @"sel": @"wcgShowSysTimeModePicker",
+              @"detail": ^NSString * { return WCGSysTimeModeNames()[(NSUInteger)WCGSysTimeMode()]; }},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": kWCGKeyEmoticonCornerRadius, @"min": @0, @"max": @30,
               @"get": ^CGFloat { return WCGEmoticonCornerRadius(); }, @"fmt": num},
             // 0.0-9：图片 / 视频消息缩略图圆角，0 = 不动（全屏查看器不受影响）
@@ -1180,6 +1184,21 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     for (NSUInteger i = 0; i < names.count; i++) {
         [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WCGSetPref(kWCGKeyMsgTimePos, i ? @(i) : nil);
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// 0.1-2p：系统时间（微信居中时间条）
+- (void)wcgShowSysTimeModePicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"系统时间" message:@"微信居中的时间条" preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray *names = WCGSysTimeModeNames();
+    for (NSUInteger i = 0; i < names.count; i++) {
+        [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(kWCGKeySysTimeMode, i ? @(i) : nil);
             [weakSelf.tableView reloadData];
             WCGMsgCellsRelayoutVisible();
         }]];
