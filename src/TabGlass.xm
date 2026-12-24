@@ -752,9 +752,23 @@ static NSString *WCGTabBadgeOf(UIView *v, int depth) {
     for (UIView *x in v.subviews) { NSString *b = WCGTabBadgeOf(x, depth + 1); if (b) return b; }
     return nil;
 }
+static IMP gWCGContHitOrig = NULL;
+static UIView *WCGContHit(id self, SEL _cmd, CGPoint pt, UIEvent *ev) {
+    UIView *bar = WCGTabSub((UIView *)self, 9491);
+    if (bar && !bar.hidden && CGRectContainsPoint(bar.frame, pt)) {
+        UIView *hit = [bar hitTest:[bar convertPoint:pt fromView:(UIView *)self] withEvent:ev];
+        if (hit) return hit;
+    }
+    return ((UIView *(*)(id, SEL, CGPoint, UIEvent *))gWCGContHitOrig)(self, _cmd, pt, ev);
+}
+static void WCGTabHookHitTest(UIView *cont) {
+    static BOOL done = NO; if (done) return; done = YES;
+    Method m = class_getInstanceMethod([cont class], @selector(hitTest:withEvent:));
+    if (m) { gWCGContHitOrig = method_getImplementation(m); method_setImplementation(m, (IMP)WCGContHit); }
+}
 static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
-    UIView *parent = cont.superview ?: cont;   // 栏挂容器父级：伸出容器上方也能点（挂容器里超出部分点不到）
-    CGRect capP = (parent == cont) ? cap : [cont convertRect:cap toView:parent];
+    UIView *parent = cont;
+    CGRect capP = cap;
     UITabBar *bar = (UITabBar *)WCGTabSub(parent, 9491);
     static UITabBar *gWCGNativeBar = nil;   // 复用同一根栏：容器重建时搬过去，不新建（新建=闪）
     if (!bar && gWCGNativeBar) bar = gWCGNativeBar;
@@ -767,6 +781,7 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         bar.unselectedItemTintColor = [UIColor secondaryLabelColor];
         WCGDiagLog(@"tab native bar created");
     }
+    WCGTabHookHitTest(cont);   // 栏伸出容器上方也能点
     objc_setAssociatedObject(bar, &kWCGTabNativeContKey, cont, OBJC_ASSOCIATION_ASSIGN);
     if (bar.superview != parent) [parent addSubview:bar];
     { static NSString *last = nil; NSString *cur = [NSString stringWithFormat:@"tab native parent=%@ capP=%@ contWin=%@", NSStringFromClass([parent class]), NSStringFromCGRect(capP), NSStringFromCGRect([cont convertRect:cont.bounds toView:nil])];
