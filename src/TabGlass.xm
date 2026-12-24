@@ -751,8 +751,11 @@ static NSString *WCGTabBadgeOf(UIView *v, int depth) {
 }
 static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
     UITabBar *bar = (UITabBar *)WCGTabSub(cont, 9491);
+    static UITabBar *gWCGNativeBar = nil;   // 复用同一根栏：容器重建时搬过去，不新建（新建=闪）
+    if (!bar && gWCGNativeBar) { bar = gWCGNativeBar; [cont addSubview:bar]; }
     if (!bar) {
         bar = [UITabBar new];
+        gWCGNativeBar = bar;
         bar.tag = 9491;
         bar.delegate = [WCGTabNativeDelegate shared];
         bar.tintColor = [UIColor labelColor];
