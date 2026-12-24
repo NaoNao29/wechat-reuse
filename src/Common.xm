@@ -601,8 +601,10 @@ void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets) {
 @property (nonatomic) NSUInteger mask;
 @property (nonatomic) CGRect rect;
 @property (nonatomic) BOOL invisible, wHidden;
+@property (nonatomic) BOOL clearBg;   // 0.1-2f：只锁底色透明（+ 按钮的背景图 nil），不藏
 @property (nonatomic) CGFloat wAlpha;
 @property (nonatomic, strong) UIColor *wBg;
+@property (nonatomic, strong) NSMutableDictionary *wBgImgs;   // 0.1-2f：状态 → 微信想要的背景图（NSNull = nil）
 @property (nonatomic, copy) void (^onHidden)(UIView *v);
 @end
 @implementation WCGPinPolicy
@@ -654,8 +656,14 @@ static void WCGPinSetAlpha(UIView *self, SEL _cmd, CGFloat a) {
 }
 static void WCGPinSetBg(UIView *self, SEL _cmd, UIColor *c) {
     WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);
-    if (p.invisible) { p.wBg = c; c = [UIColor clearColor]; }
+    if (p.invisible || p.clearBg) { p.wBg = c; c = [UIColor clearColor]; }
     ((void (*)(id, SEL, UIColor *))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, c);
+}
+// 0.1-2f 第 2 项：按钮背景图锁（底色锁开着时微信再设背景图 → 记下、实际设 nil）
+static void WCGPinSetBgImg(UIButton *self, SEL _cmd, UIImage *img, UIControlState st) {
+    WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);
+    if (p.clearBg) { if (!p.wBgImgs) p.wBgImgs = [NSMutableDictionary dictionary]; p.wBgImgs[@(st)] = img ?: (id)[NSNull null]; img = nil; }
+    ((void (*)(id, SEL, UIImage *, UIControlState))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, img, st);
 }
 static Class WCGPinSubclassFor(Class orig) {
     NSString *name = [@"WCGPin_" stringByAppendingString:NSStringFromClass(orig)];
@@ -671,6 +679,10 @@ static Class WCGPinSubclassFor(Class orig) {
         Method m = class_getInstanceMethod(orig, ms[i].s);
         if (!m) { objc_disposeClassPair(sc); return Nil; }
         class_addMethod(sc, ms[i].s, ms[i].i, method_getTypeEncoding(m));
+    }
+    if ([orig isSubclassOfClass:[UIButton class]]) {   // 0.1-2f：按钮多一个背景图锁
+        Method m = class_getInstanceMethod(orig, @selector(setBackgroundImage:forState:));
+        if (m) class_addMethod(sc, @selector(setBackgroundImage:forState:), (IMP)WCGPinSetBgImg, method_getTypeEncoding(m));
     }
     objc_registerClassPair(sc);
     return sc;
@@ -693,7 +705,7 @@ static WCGPinPolicy *WCGPinPolicyOf(UIView *v, BOOL create) {
     return p;
 }
 static void WCGPinMaybeDrop(UIView *v, WCGPinPolicy *p) {
-    if (p.mask || p.invisible || p.onHidden) return;
+    if (p.mask || p.invisible || p.clearBg || p.onHidden) return;
     objc_setAssociatedObject(v, &kWCGPinKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     Class cur = object_getClass(v);
     if (strncmp(class_getName(cur), "WCGPin_", 7) == 0) object_setClass(v, class_getSuperclass(cur));
@@ -721,6 +733,33 @@ BOOL WCGPinInvisible(UIView *v, BOOL on) {
     }
     return YES;
 }
+// 0.1-2f 第 2 项：底色锁（不藏、不动 alpha）：底色永远透明；按钮另外锁普通 / 高亮 / 选中 / 禁用的背景图为 nil。
+// 微信想要的值记着，解锁时换回它最后想要的。返回 NO = 钉不了（KVO 过），调用方自己清
+BOOL WCGPinClearBg(UIView *v, BOOL on) {
+    WCGPinPolicy *p = WCGPinPolicyOf(v, on);
+    if (!p) return !on;
+    if (on && !p.clearBg) {
+        if (!p.invisible) p.wBg = v.backgroundColor;
+        p.clearBg = YES;
+        v.backgroundColor = [UIColor clearColor];
+        if ([v isKindOfClass:[UIButton class]]) {
+            UIButton *b = (UIButton *)v;
+            for (NSNumber *st in @[@(UIControlStateNormal), @(UIControlStateHighlighted), @(UIControlStateSelected), @(UIControlStateDisabled)]) {
+                UIImage *im = [b backgroundImageForState:st.unsignedIntegerValue];
+                if (!im) continue;
+                [b setBackgroundImage:im forState:st.unsignedIntegerValue];   // 经过覆盖的方法：记下、实际设 nil
+            }
+        }
+    } else if (!on && p.clearBg) {
+        p.clearBg = NO;
+        if (!p.invisible) v.backgroundColor = p.wBg;
+        if ([v isKindOfClass:[UIButton class]]) for (NSNumber *st in p.wBgImgs) { id im = p.wBgImgs[st]; [(UIButton *)v setBackgroundImage:[im isKindOfClass:[UIImage class]] ? im : nil forState:st.unsignedIntegerValue]; }
+        p.wBgImgs = nil;
+        WCGPinMaybeDrop(v, p);
+    }
+    return YES;
+}
+BOOL WCGPinIsClearBg(UIView *v) { WCGPinPolicy *p = v ? objc_getAssociatedObject(v, &kWCGPinKey) : nil; return p.clearBg; }
 BOOL WCGPinIsInvisible(UIView *v) { WCGPinPolicy *p = v ? objc_getAssociatedObject(v, &kWCGPinKey) : nil; return p.invisible; }
 BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v)) {
     WCGPinPolicy *p = WCGPinPolicyOf(v, cb != nil);

@@ -317,6 +317,8 @@ enum { kWCGPinX = 1, kWCGPinY = 2, kWCGPinW = 4, kWCGPinH = 8, kWCGPinCX = 16, k
 BOOL WCGPinFrame(UIView *v, NSUInteger mask, CGRect r);
 BOOL WCGPinInvisible(UIView *v, BOOL on);
 BOOL WCGPinIsInvisible(UIView *v);
+BOOL WCGPinClearBg(UIView *v, BOOL on);   // 0.1-2f：底色锁（+ 按钮背景图锁），不藏
+BOOL WCGPinIsClearBg(UIView *v);          // 0.1-2f
 BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v));
 void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets);   // 0.1-2c：玻璃按钮按下缩放 + 提亮（不吞触摸）
 UIVisualEffect *WCGSearchPanelGlassEffect(void);

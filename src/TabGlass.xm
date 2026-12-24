@@ -369,6 +369,69 @@ static CGRect WCGTabCCapsule(UIView *cont) {
     CGFloat y = MAX(0, H - bm - capH);
     return CGRectMake(round((W - capW) / 2.0), y, capW, MIN(capH, H));
 }
+// ================= 0.1-2f 第 6 项：选中胶囊换成真的液态玻璃小胶囊 =================
+// 截图 IMG_2853：选中胶囊是一块平的灰色（0.1-2b 起就是 UIView + 浅灰底色）。现在：胶囊（tag 9486）= 透明容器（0.5pt 浅色边框 + 淡阴影），
+// 里面一块玻璃（UIGlassEffect，有 setInteractive: 就开；没有 → 模糊 + 白 0.25 / 深色白 0.12 的染色），圆角 = 高 / 2 跟着胶囊。
+// 拖的时候（WCGTabCDrag）：胶囊放大 1.15（照旧）、边框变亮变粗（白 0.9、1pt）、阴影加深，手指下的 tab 项按距离放大到 1.12（照旧，镜头感）；
+// 松手弹簧回去，边框 / 阴影换回。选 tab 的路径不变（诊断 tab drag select via=control）。
+static char kWCGTabPillGlassKey;   // 胶囊上：里面那块玻璃
+static UIColor *WCGTabPillBorder(BOOL lit) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        BOOL dk = t.userInterfaceStyle == UIUserInterfaceStyleDark;
+        return [UIColor colorWithWhite:1 alpha:lit ? 0.9 : (dk ? 0.28 : 0.6)];
+    }];
+}
+static UIView *WCGTabPillMake(void) {
+    UIView *pill = [UIView new];
+    pill.tag = kWCGTagTabPill; pill.userInteractionEnabled = NO;
+    pill.backgroundColor = [UIColor clearColor];
+    pill.layer.cornerCurve = kCACornerCurveContinuous;
+    UIVisualEffect *eff = nil;
+    Class gc = NSClassFromString(@"UIGlassEffect");
+    SEL es = NSSelectorFromString(@"effectWithStyle:");
+    if (gc && [gc respondsToSelector:es]) {
+        @try {
+            id e = ((id (*)(id, SEL, NSInteger))objc_msgSend)(gc, es, 0);
+            if ([e isKindOfClass:[UIVisualEffect class]]) {
+                SEL is = NSSelectorFromString(@"setInteractive:");
+                if ([e respondsToSelector:is]) ((void (*)(id, SEL, BOOL))objc_msgSend)(e, is, YES);
+                eff = e;
+            }
+        } @catch (__unused NSException *ex) { eff = nil; }
+    }
+    BOOL liquid = eff != nil;
+    if (!eff) eff = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+    UIVisualEffectView *g = [[UIVisualEffectView alloc] initWithEffect:eff];
+    g.userInteractionEnabled = NO; g.clipsToBounds = YES;
+    g.layer.cornerCurve = kCACornerCurveContinuous;
+    g.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    if (!liquid) g.contentView.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        return [UIColor colorWithWhite:1 alpha:t.userInterfaceStyle == UIUserInterfaceStyleDark ? 0.12 : 0.25];
+    }];
+    [pill addSubview:g];
+    objc_setAssociatedObject(pill, &kWCGTabPillGlassKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    pill.layer.borderWidth = 0.5;
+    pill.layer.borderColor = [WCGTabPillBorder(NO) resolvedColorWithTraitCollection:pill.traitCollection].CGColor;
+    pill.layer.shadowColor = [UIColor blackColor].CGColor;
+    pill.layer.shadowOpacity = 0.12; pill.layer.shadowRadius = 6; pill.layer.shadowOffset = CGSizeMake(0, 2);
+    static BOOL logged = NO;
+    if (!logged) { logged = YES; WCGDiagLog([NSString stringWithFormat:@"tab pill glass via=%@", liquid ? @"glass" : @"blur+tint"]); }
+    return pill;
+}
+// 圆角 / 阴影路径跟着胶囊的大小（frame 变了调）；lit：1 = 拖动中的亮边，0 = 平常，-1 = 只同步形状
+static void WCGTabPillStyle(UIView *pill, int lit) {
+    CGRect b = pill.bounds;
+    CGFloat r = b.size.height / 2.0;
+    if (fabs(pill.layer.cornerRadius - r) > 0.1) pill.layer.cornerRadius = r;
+    UIView *g = objc_getAssociatedObject(pill, &kWCGTabPillGlassKey);
+    if (g) { if (!CGRectEqualToRect(g.frame, b)) g.frame = b; if (fabs(g.layer.cornerRadius - r) > 0.1) g.layer.cornerRadius = r; }
+    if (b.size.width > 0) pill.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:r].CGPath;
+    if (lit < 0 || !g) return;
+    pill.layer.borderColor = [WCGTabPillBorder(lit > 0) resolvedColorWithTraitCollection:pill.traitCollection].CGColor;
+    pill.layer.borderWidth = lit > 0 ? 1 : 0.5;
+    pill.layer.shadowOpacity = lit > 0 ? 0.2 : 0.12;
+    pill.layer.shadowRadius = lit > 0 ? 10 : 6;
+}
 static char kWCGTabCDragKey;   // 容器上：@YES = 正在拖选中胶囊（布局不动它）
 static void WCGTabCPillMove(UIView *cont, BOOL animated) {
     UIView *pill = WCGTabSub(cont, kWCGTagTabPill);
@@ -382,11 +445,12 @@ static void WCGTabCPillMove(UIView *cont, BOOL animated) {
     CGRect cap = WCGTabCCapsule(cont);
     CGFloat slot = (cap.size.width - 12) / items.count;
     CGRect f = CGRectMake(cap.origin.x + 6 + slot * si + 2, cap.origin.y + 5, slot - 4, cap.size.height - 10);
-    if (CGRectEqualToRect(pill.frame, f)) return;
+    if (CGRectEqualToRect(pill.frame, f)) { WCGTabPillStyle(pill, 0); return; }
     pill.layer.cornerRadius = f.size.height / 2.0;
     // 0.1-2e 第 3 项：选中变了 → 弹簧滑过去（阻尼 0.72，约 0.45 秒，像 iOS 26）
     if (animated && !CGRectIsEmpty(pill.frame)) [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ pill.frame = f; } completion:nil];
     else pill.frame = f;
+    WCGTabPillStyle(pill, 0);   // 0.1-2f：玻璃圆角 / 阴影路径 / 边框（玻璃 autoresizing 跟着动画走）
 }
 @interface WCGTabCTap : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
@@ -512,6 +576,9 @@ static void WCGTabCLens(UIView *cont, NSArray<UIView *> *items, CGFloat x, CGFlo
             pill.transform = CGAffineTransformMakeScale(1.15, 1.15);
             pill.center = CGPointMake(cx, pill.center.y);
         } completion:nil];
+        [CATransaction begin]; [CATransaction setAnimationDuration:0.2];
+        WCGTabPillStyle(pill, 1);   // 0.1-2f：拖动中边框变亮、阴影加深
+        [CATransaction commit];
         WCGTabCLens(cont, items, cx, slot, NO);
     } else if (st == UIGestureRecognizerStateChanged) {
         pill.center = CGPointMake(cx, pill.center.y);
@@ -533,7 +600,10 @@ static void WCGTabCLens(UIView *cont, NSArray<UIView *> *items, CGFloat x, CGFlo
         [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
             pill.transform = CGAffineTransformIdentity;
             pill.frame = f;
-        } completion:nil];
+        } completion:^(__unused BOOL fin) { WCGTabPillStyle(pill, -1); }];
+        [CATransaction begin]; [CATransaction setAnimationDuration:0.3];
+        WCGTabPillStyle(pill, 0);   // 0.1-2f：边框 / 阴影换回
+        [CATransaction commit];
         static int ln = 0;
         if (ln < 6) { ln++; WCGDiagLog([NSString stringWithFormat:@"tab drag select idx=%ld via=%@ sel=%ld(%@) st=%ld", (long)idx, via, (long)si, sv0, (long)st]); }
     }
@@ -659,13 +729,9 @@ static void WCGTabCApply(UIView *cont) {
         [cont insertSubview:g atIndex:0];
     }
     UIView *pill = WCGTabSub(cont, kWCGTagTabPill);
+    if (pill && !objc_getAssociatedObject(pill, &kWCGTabPillGlassKey)) { [pill removeFromSuperview]; pill = nil; }   // 0.1-2f：旧的平灰胶囊换掉
     if (!pill) {
-        pill = [UIView new];
-        pill.tag = kWCGTagTabPill; pill.userInteractionEnabled = NO;
-        pill.layer.cornerCurve = kCACornerCurveContinuous;
-        pill.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
-            return t.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.16] : [UIColor colorWithWhite:0 alpha:0.07];
-        }];
+        pill = WCGTabPillMake();   // 0.1-2f 第 6 项：液态玻璃小胶囊
         [cont insertSubview:pill aboveSubview:g];
     }
     // 0.1-2d：玻璃在（藏掉的）底上面、tab 项下面；选中胶囊在玻璃上面；玻璃一定看得见

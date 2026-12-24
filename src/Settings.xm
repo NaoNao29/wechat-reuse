@@ -397,9 +397,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"气泡液态玻璃", @"i": @"bubble.left.fill", @"c": teal, @"tag": @63, @"key": kWCGKeyBubbleGlass, @"on": ^BOOL { return WCGBubbleGlassEnabled(); }},
             // 0.1-2d：「我的气泡玻璃浓度」滑杆删掉；气泡文字颜色（玻璃模式，我的和对方的都管；自动 = 我的按亮度黑 / 白、对方微信原色）
             @{@"k": @"nav", @"t": @"气泡文字颜色（浅色模式）", @"i": @"textformat", @"c": teal, @"sel": @"wcgShowBubbleTextColorLight",
-              @"detail": ^NSString * { return WCGBubbleTextColorDetail(NO); }, @"dep": ^BOOL { return WCGBubbleGlassEnabled(); }},
+              @"detail": ^NSString * { return WCGBubbleTextColorDetail(NO); }},   // 0.1-2f：不再依赖气泡玻璃
             @{@"k": @"nav", @"t": @"气泡文字颜色（深色模式）", @"i": @"textformat", @"c": teal, @"sel": @"wcgShowBubbleTextColorDark",
-              @"detail": ^NSString * { return WCGBubbleTextColorDetail(YES); }, @"dep": ^BOOL { return WCGBubbleGlassEnabled(); }},
+              @"detail": ^NSString * { return WCGBubbleTextColorDetail(YES); }},   // 0.1-2f：不再依赖气泡玻璃
             @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
               @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
             @{@"k": @"nav", @"t": @"我的气泡 · 浅色", @"i": @"sun.max", @"c": teal, @"sel": @"wcgShowSelfLightBubbleColorPicker",
@@ -1155,7 +1155,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
 - (void)wcgShowBubbleTextColorDark:(BOOL)dark {
     NSString *key = dark ? kWCGKeyBubbleTextColorDark : kWCGKeyBubbleTextColorLight;
     NSString *title = dark ? @"气泡文字颜色（深色模式）" : @"气泡文字颜色（浅色模式）";
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:@"气泡液态玻璃开着时，我的和对方的文字都用这个颜色。自动 = 我的气泡按底色深浅选黑 / 白，对方的保持微信原色。" preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:@"文字消息里我的和对方的文字都用这个颜色（不管气泡玻璃开没开）。自动 = 微信原色。" preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"自动" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         WCGSetPref(key, nil);

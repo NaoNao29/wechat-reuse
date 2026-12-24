@@ -61,6 +61,7 @@ enum {
     kWCGTagPressHL            = 9487,   // 0.1-2c：玻璃按钮按下时的提亮层（玻璃 contentView 里）
     kWCGTagPinGlass           = 9488,   // 0.1-2e：聊天页液态玻璃：置顶消息横幅后面的玻璃胶囊
     kWCGTagEdgeBlur           = 9489,   // 0.1-2e：顶部 / 底部渐变模糊层（tag 65）
+    kWCGTagBubbleGrpHost      = 9490,   // 0.1-2f：长消息整条玻璃的容器（消息表格里，压在所有 cell 下面）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

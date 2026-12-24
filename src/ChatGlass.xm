@@ -1195,21 +1195,34 @@ static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv) {
 static BOOL WCGEdgeBlurEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyEdgeBlur]; }
 BOOL WCGEdgeBlurEnabled(void) { WCG_PREF_CACHED(BOOL, WCGEdgeBlurEnabledRead()); }
 static char kWCGCGEdgeTopKey, kWCGCGEdgeBotKey;   // 聊天页上：顶部 / 底部模糊层（强引用；视图挂在各自父视图上）
-static char kWCGEdgeMetaKey;                       // 模糊层上：@{top, h, via}
-static UIImage *WCGEdgeMask(CGFloat h, BOOL top, CGFloat grad) {   // grad：渐变长度（底部：看得见的那截；其余全模糊）
-    CGFloat H = MAX(4, round(h));
+static char kWCGEdgeMetaKey;                       // 模糊层上：@{h, w, via}
+// ================= 0.1-2f 第 1 项：渐变模糊只铺屏幕边缘那一小截，从里到外平滑变强 =================
+// 设备截图（IMG_2849）：顶部模糊一直铺到浮层底 + 20（≈ 134pt）、底部从胶囊顶 − 28 开始，而且是均匀模糊 + 一条硬边。
+// 原因（推断）：0.1-2e 只在建 / 尺寸变了时把 variableBlur 设到 backdrop 图层上一次，UIKit 在视图进窗口 / 特征变了 / 效果更新时
+// 会把 backdrop 的 filters 换回自己的普通高斯模糊 → 遮罩没了 = 整块均匀模糊、边缘一刀切。现在：
+//   • 范围：顶部 y = 0 … 状态栏底（窗口 safeAreaInsets.top，≈ 61pt）；底部 = 输入框胶囊底边 + 2 … 屏幕底（≈ 912 … 956pt），不再往里伸；
+//   • 强度：遮罩 = 4×256 的竖向渐变图（拉伸到层大小），里边 0 → 屏幕边 1，ease-in（t²，里边斜率 0，看不出起点那条线）；
+//   • variableBlur：自己的 UIVisualEffectView 子类 WCGEdgeBlurEV，didMoveToWindow / layoutSubviews / traitCollectionDidChange: 里
+//     核对 backdrop 图层的 filters 还是不是我们的 variableBlur（type 核对），不是就重设（UIKit 换回去也马上改回来），inputNormalizeEdges YES，
+//     其余子视图（染色层）alpha 0；
+//   • 没有 CAFilter / variableBlur：退回 4 层普通模糊叠起来，每层的渐变遮罩起点依次往屏幕边挪（0、¼、½、¾），叠起来越靠边越模糊，
+//     染色层同样 alpha 0（不叠白）。诊断 `edge blur via=variableBlur|stack4 top|bot= host= clip= reapply=`（每次重建，3 秒最多一行）。
+static int gWCGEdgeReapplyN = 0;
+static UIImage *WCGEdgeRamp(BOOL top, CGFloat startFrac, BOOL easeIn) {   // 竖向渐变：屏幕边 alpha 1，里边 0；startFrac = 从里边算起这一截之前全透明
+    const int N = 256;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.scale = 1; fmt.opaque = NO;
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(4, H) format:fmt];
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(4, N) format:fmt];
     return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGFloat comps[8] = {0, 0, 0, 1, 0, 0, 0, 0};   // 边缘：不透明 → 里面：透明
-        CGFloat locs[2] = {0, 1};
-        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
-        CGFloat G = MIN(H, MAX(4, round(grad)));
-        CGPoint a = top ? CGPointMake(0, 0) : CGPointMake(0, G), b = top ? CGPointMake(0, H) : CGPointMake(0, 0);
-        CGContextDrawLinearGradient(ctx.CGContext, g, a, b, top ? 0 : kCGGradientDrawsBeforeStartLocation);
-        CGGradientRelease(g); CGColorSpaceRelease(cs);
+        for (int i = 0; i < N; i++) {
+            CGFloat y = (i + 0.5) / N;                 // 0 = 图片顶
+            CGFloat t = top ? 1 - y : y;               // 0 = 里边，1 = 屏幕边
+            CGFloat u = startFrac >= 1 ? 0 : MIN(1, MAX(0, (t - startFrac) / (1 - startFrac)));
+            CGFloat a = easeIn ? u * u : u;
+            if (a <= 0) continue;
+            [[UIColor colorWithWhite:0 alpha:a] setFill];
+            CGContextFillRect(ctx.CGContext, CGRectMake(0, i, 4, 1));
+        }
     }];
 }
 static id WCGEdgeVariableFilter(UIImage *mask) {
@@ -1230,37 +1243,77 @@ static UIView *WCGEdgeBackdropOf(UIVisualEffectView *ev) {
     for (UIView *s in ev.subviews) if ([NSStringFromClass([s class]) containsString:@"Backdrop"]) return s;
     return ev.subviews.firstObject;
 }
-// 建 / 更新一块（尺寸变了重做遮罩）
-static void WCGEdgeBlurShape(UIView *host, BOOL top, CGFloat grad) {
-    UIVisualEffectView *ev = (UIVisualEffectView *)host.subviews.firstObject;
-    if (![ev isKindOfClass:[UIVisualEffectView class]]) return;
+static BOOL WCGEdgeIsVariable(id f) {
+    if (!f) return NO;
+    @try { id t = [f valueForKey:@"type"]; return [t isKindOfClass:[NSString class]] && [t isEqualToString:@"variableBlur"]; } @catch (__unused NSException *e) { return NO; }
+}
+@interface WCGEdgeBlurEV : UIVisualEffectView
+@property (nonatomic, strong) id wcgFilter;   // 我们的 variableBlur（nil = 普通模糊层，叠层兜底用）
+- (void)wcgReapply;
+@end
+@implementation WCGEdgeBlurEV
+- (void)wcgReapply {
+    UIView *bd = WCGEdgeBackdropOf(self);
+    for (UIView *s in self.subviews) if (s != bd && s.alpha > 0) s.alpha = 0;   // 染色 / 高光层不要（不叠白）
+    if (!self.wcgFilter || !bd) return;
+    NSArray *fs = nil;
+    @try { fs = [bd.layer valueForKey:@"filters"]; } @catch (__unused NSException *e) { fs = nil; }
+    if (fs.count == 1 && (fs.firstObject == self.wcgFilter || WCGEdgeIsVariable(fs.firstObject))) return;
+    @try { [bd.layer setValue:@[self.wcgFilter] forKey:@"filters"]; gWCGEdgeReapplyN++; } @catch (__unused NSException *e) {}
+}
+- (void)didMoveToWindow { [super didMoveToWindow]; [self wcgReapply]; }
+- (void)layoutSubviews { [super layoutSubviews]; [self wcgReapply]; }
+- (void)traitCollectionDidChange:(UITraitCollection *)p { [super traitCollectionDidChange:p]; [self wcgReapply]; }
+@end
+static WCGEdgeBlurEV *WCGEdgeEV(void) {
+    WCGEdgeBlurEV *ev = [[WCGEdgeBlurEV alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular]];
+    ev.userInteractionEnabled = NO;
+    ev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    return ev;
+}
+// 建 / 更新一块（第一次或者换了路径才重建子视图；遮罩是拉伸的，尺寸变了不用重画）
+static BOOL WCGEdgeBlurShape(UIView *host, BOOL top) {
     NSMutableDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
-    CGFloat h = host.bounds.size.height;
-    if (meta && fabs([meta[@"h"] doubleValue] - h) < 1 && fabs([meta[@"g"] doubleValue] - grad) < 1) return;
-    UIImage *mask = WCGEdgeMask(h, top, grad);
-    NSString *via = nil;
-    UIView *bd = WCGEdgeBackdropOf(ev);
-    id f = bd ? WCGEdgeVariableFilter(mask) : nil;
-    if (f) {
-        @try { [bd.layer setValue:@[f] forKey:@"filters"]; via = @"variableBlur"; } @catch (__unused NSException *e) { via = nil; }
-        if (via) { for (UIView *s in ev.subviews) if (s != bd && s.alpha > 0) s.alpha = 0; ev.maskView = nil; }
+    if (meta[@"via"]) {
+        for (UIView *s in host.subviews) if ([s isKindOfClass:[WCGEdgeBlurEV class]]) { s.frame = host.bounds; [(WCGEdgeBlurEV *)s wcgReapply]; }
+        return NO;
     }
-    if (!via) {   // 退回：普通模糊 + 渐变遮罩
-        UIImageView *mv = [ev.maskView isKindOfClass:[UIImageView class]] ? (UIImageView *)ev.maskView : nil;
-        if (!mv) { mv = [UIImageView new]; mv.contentMode = UIViewContentModeScaleToFill; ev.maskView = mv; }
-        mv.image = mask; mv.frame = ev.bounds;
-        via = @"mask";
+    for (UIView *s in [host.subviews copy]) [s removeFromSuperview];
+    NSString *via = nil;
+    id f = WCGEdgeVariableFilter(WCGEdgeRamp(top, 0, YES));
+    if (f) {
+        WCGEdgeBlurEV *ev = WCGEdgeEV();
+        ev.frame = host.bounds;
+        ev.wcgFilter = f;
+        [host addSubview:ev];
+        [ev wcgReapply];
+        UIView *bd = WCGEdgeBackdropOf(ev);
+        NSArray *fs = nil;
+        @try { fs = [bd.layer valueForKey:@"filters"]; } @catch (__unused NSException *e) { fs = nil; }
+        if (bd && fs.count) via = @"variableBlur";
+        else [ev removeFromSuperview];
+    }
+    if (!via) {   // 退回：4 层普通模糊，遮罩起点依次往屏幕边挪，叠起来越靠边越模糊
+        for (int k = 0; k < 4; k++) {
+            WCGEdgeBlurEV *ev = WCGEdgeEV();
+            ev.frame = host.bounds;
+            UIImageView *mv = [[UIImageView alloc] initWithImage:WCGEdgeRamp(top, k / 4.0, NO)];
+            mv.contentMode = UIViewContentModeScaleToFill;
+            mv.frame = ev.bounds;
+            mv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            ev.maskView = mv;
+            [host addSubview:ev];
+            [ev wcgReapply];
+        }
+        via = @"stack4";
     }
     if (!meta) { meta = [NSMutableDictionary dictionary]; objc_setAssociatedObject(host, &kWCGEdgeMetaKey, meta, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    meta[@"h"] = @(h); meta[@"g"] = @(grad); meta[@"via"] = via;
+    meta[@"via"] = via;
+    return YES;
 }
 static UIView *WCGEdgeBlurMake(void) {
     UIView *host = [UIView new];
     host.tag = kWCGTagEdgeBlur; host.userInteractionEnabled = NO; host.clipsToBounds = YES; host.backgroundColor = [UIColor clearColor];
-    UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular]];
-    ev.userInteractionEnabled = NO;
-    ev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [host addSubview:ev];
     return host;
 }
 static void WCGCGEdgeBlurRemove(UIViewController *vc) {
@@ -1273,19 +1326,19 @@ static void WCGCGEdgeBlurRemove(UIViewController *vc) {
     }
 }
 static void WCGCGEdgeLog(UIView *host, NSString *which, UIView *parent) {
-    static int nTop = 0, nBot = 0;
-    int *n = [which isEqualToString:@"top"] ? &nTop : &nBot;
-    if (*n >= 2) return;
-    (*n)++;
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - last < 3) return;   // 0.1-2f：不再只记启动后前 2 次（诊断环满了会被挤掉），重建时记、3 秒最多一行
+    last = now;
     NSDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
-    WCGDiagLog([NSString stringWithFormat:@"edge blur via=%@ %@=%@ host=%@ clip=%d", meta[@"via"] ?: @"?", which, NSStringFromCGRect([host convertRect:host.bounds toView:nil]), NSStringFromClass([parent class]), parent.clipsToBounds]);
+    WCGDiagLog([NSString stringWithFormat:@"edge blur via=%@ %@=%@ host=%@ clip=%d reapply=%d", meta[@"via"] ?: @"?", which, NSStringFromCGRect([host convertRect:host.bounds toView:nil]), NSStringFromClass([parent class]), parent.clipsToBounds, gWCGEdgeReapplyN]);
 }
 static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (!vc.isViewLoaded || !vc.view.window) return;
     if (!WCGEdgeBlurEnabled() || !WCGChatGlassEnabled()) { WCGCGEdgeBlurRemove(vc); return; }
     UIView *iv = vc.view;
     UIWindow *win = iv.window;
-    // 顶部
+    // 顶部：y 0 … 状态栏底（窗口安全区顶）
     UITableView *tv = WCGCGTableOf(vc);
     UIView *tA = tv;
     while (tA && tA.superview != iv) tA = tA.superview;
@@ -1293,14 +1346,12 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
         UIView *top = objc_getAssociatedObject(vc, &kWCGCGEdgeTopKey);
         if (!top) { top = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeTopKey, top, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         if (top.superview != iv || [iv.subviews indexOfObject:top] != [iv.subviews indexOfObject:tA] + 1) [iv insertSubview:top aboveSubview:tA];
-        NSMutableDictionary *sv = objc_getAssociatedObject(vc, &kWCGCGVCSavedKey);
-        CGFloat ovB = sv[@"ovB"] ? [sv[@"ovB"] doubleValue] : win.safeAreaInsets.top + 60;
-        CGFloat h = [iv convertPoint:CGPointMake(0, ovB + 20) fromView:nil].y;
-        WCGSetFrameIfNeeded(top, CGRectMake(0, 0, iv.bounds.size.width, MAX(20, h)));
-        WCGEdgeBlurShape(top, YES, top.bounds.size.height);
-        WCGCGEdgeLog(top, @"top", iv);
+        CGFloat sbB = win.safeAreaInsets.top > 1 ? win.safeAreaInsets.top : 20;
+        CGFloat y0 = [iv convertPoint:CGPointZero fromView:nil].y, y1 = [iv convertPoint:CGPointMake(0, sbB) fromView:nil].y;
+        WCGSetFrameIfNeeded(top, CGRectMake(0, y0, iv.bounds.size.width, MAX(8, y1 - y0)));
+        if (WCGEdgeBlurShape(top, YES)) WCGCGEdgeLog(top, @"top", iv);
     }
-    // 底部：跟着输入栏那一行
+    // 底部：输入框胶囊底边 + 2 … 屏幕底，跟着输入栏那一行
     UIView *tool = WCGCGToolOf(vc);
     UIView *fg = nil;
     if (tool) {
@@ -1314,14 +1365,13 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (!P || fg.hidden) { [bot removeFromSuperview]; return; }
     if (!bot) { bot = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeBotKey, bot, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     if (bot.superview != P || [P.subviews indexOfObject:bot] != 0) [P insertSubview:bot atIndex:0];
-    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMinY(fg.frame) - 28) toView:P].y;
+    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMaxY(fg.frame) + 2) toView:P].y;
     CGFloat winBottomInP = [P convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
     CGFloat x0 = [P convertPoint:CGPointZero fromView:nil].x;
-    CGFloat vis = MAX(40, winBottomInP - y);
-    WCGSetFrameIfNeeded(bot, CGRectMake(x0, y, win.bounds.size.width, vis + 400));
-    // 遮罩渐变只铺看得见的那截（胶囊顶 − 28 到屏幕底）：上面不模糊 → 屏幕底最模糊；多出来的 400 在屏幕外 / 面板后面，全模糊
-    WCGEdgeBlurShape(bot, NO, vis);
-    WCGCGEdgeLog(bot, @"bot", P);
+    CGFloat h = winBottomInP - y;
+    if (h < 6) { [bot removeFromSuperview]; return; }   // 胶囊贴着屏幕底（键盘 / 面板顶上去时胶囊在上面，这一截在键盘后面）
+    WCGSetFrameIfNeeded(bot, CGRectMake(x0, y, win.bounds.size.width, h));
+    if (WCGEdgeBlurShape(bot, NO)) WCGCGEdgeLog(bot, @"bot", P);
 }
 void WCGEdgeBlurRefresh(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
