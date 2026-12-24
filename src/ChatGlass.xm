@@ -1336,6 +1336,37 @@ static void WCGCGEdgeLog(UIView *host, NSString *which, UIView *parent) {
     NSDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
     WCGDiagLog([NSString stringWithFormat:@"edge blur via=%@ %@=%@ host=%@ clip=%d reapply=%d", meta[@"via"] ?: @"?", which, NSStringFromCGRect([host convertRect:host.bounds toView:nil]), NSStringFromClass([parent class]), parent.clipsToBounds, gWCGEdgeReapplyN]);
 }
+// 0.1-2h：视频里那种平滑协调 = 系统 UIScrollEdgeEffect soft（渐变模糊+淡出），variableBlur 自己调不出那个质感（马赛克/水波纹）。
+// 做法：聊天表格 top/bottomEdgeEffect.style = softStyle，顶部/底部各放一个透明容器挂 UIScrollEdgeElementContainerInteraction
+// （scrollView=表格，edge=top/bottom），系统按容器范围画渐变。范围调回原来的：顶部 0…状态栏底，底部胶囊底…屏幕底。
+// 类/方法都运行时核对，没有就退回 variableBlur 老路。
+static BOOL WCGEdgeSystemOK(UITableView *tv) {
+    if (!tv) return NO;
+    Class ic = NSClassFromString(@"UIScrollEdgeElementContainerInteraction");
+    Class sc = NSClassFromString(@"UIScrollEdgeEffectStyle");
+    return ic && sc && [sc respondsToSelector:NSSelectorFromString(@"softStyle")]
+        && [tv respondsToSelector:NSSelectorFromString(@"topEdgeEffect")]
+        && [tv respondsToSelector:NSSelectorFromString(@"bottomEdgeEffect")];
+}
+static void WCGEdgeSystemApply(UIView *host, UITableView *tv, BOOL top) {
+    @try {
+        id style = ((id (*)(id, SEL))objc_msgSend)(NSClassFromString(@"UIScrollEdgeEffectStyle"), NSSelectorFromString(@"softStyle"));
+        id eff = [tv valueForKey:top ? @"topEdgeEffect" : @"bottomEdgeEffect"];
+        [eff setValue:style forKey:@"style"];
+        [eff setValue:@NO forKey:@"hidden"];
+        NSMutableDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
+        if (!meta) { meta = [NSMutableDictionary dictionary]; objc_setAssociatedObject(host, &kWCGEdgeMetaKey, meta, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        if (!meta[@"sys"]) {
+            for (UIView *v in [host.subviews copy]) [v removeFromSuperview];
+            id inter = [[NSClassFromString(@"UIScrollEdgeElementContainerInteraction") alloc] init];
+            ((void (*)(id, SEL, id))objc_msgSend)(inter, NSSelectorFromString(@"setScrollView:"), tv);
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(inter, NSSelectorFromString(@"setEdge:"), top ? 1 : 4);
+            ((void (*)(id, SEL, id))objc_msgSend)(host, NSSelectorFromString(@"addInteraction:"), inter);
+            meta[@"sys"] = inter; meta[@"via"] = @"system-soft";
+            host.userInteractionEnabled = YES;   // interaction 挂在容器上；顶部那截本来就在状态栏下，底部在胶囊下，不挡消息
+        }
+    } @catch (__unused NSException *e) {}
+}
 static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (!vc.isViewLoaded || !vc.view.window) return;
     if (!WCGEdgeBlurEnabled() || !WCGChatGlassEnabled()) { WCGCGEdgeBlurRemove(vc); return; }
@@ -1349,10 +1380,11 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
         UIView *top = objc_getAssociatedObject(vc, &kWCGCGEdgeTopKey);
         if (!top) { top = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeTopKey, top, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         if (top.superview != iv || [iv.subviews indexOfObject:top] != [iv.subviews indexOfObject:tA] + 1) [iv insertSubview:top aboveSubview:tA];
-        CGFloat sbB = (win.safeAreaInsets.top > 1 ? win.safeAreaInsets.top : 20) + 100;   // 0.1-2g：带拉长到浮层下面，渐变才够平滑（原来只到状态栏底 61pt，硬线就在带底边）
+        CGFloat sbB = win.safeAreaInsets.top > 1 ? win.safeAreaInsets.top : 20;
         CGFloat y0 = [iv convertPoint:CGPointZero fromView:nil].y, y1 = [iv convertPoint:CGPointMake(0, sbB) fromView:nil].y;
         WCGSetFrameIfNeeded(top, CGRectMake(0, y0, iv.bounds.size.width, MAX(8, y1 - y0)));
-        if (WCGEdgeBlurShape(top, YES)) WCGCGEdgeLog(top, @"top", iv);
+        if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(top, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(top, tv, YES); if (first) WCGCGEdgeLog(top, @"top", iv); }
+        else if (WCGEdgeBlurShape(top, YES)) WCGCGEdgeLog(top, @"top", iv);
     }
     // 底部：输入框胶囊底边 + 2 … 屏幕底，跟着输入栏那一行
     UIView *tool = WCGCGToolOf(vc);
@@ -1368,13 +1400,14 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (!P || fg.hidden) { [bot removeFromSuperview]; return; }
     if (!bot) { bot = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeBotKey, bot, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     if (bot.superview != P || [P.subviews indexOfObject:bot] != 0) [P insertSubview:bot atIndex:0];
-    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMinY(fg.frame) - 100) toView:P].y;   // 0.1-2g：从胶囊上方 100pt 开始渐变，不再只铺胶囊下面那一小截
+    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMaxY(fg.frame) + 2) toView:P].y;
     CGFloat winBottomInP = [P convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
     CGFloat x0 = [P convertPoint:CGPointZero fromView:nil].x;
     CGFloat h = winBottomInP - y;
     if (h < 6) { [bot removeFromSuperview]; return; }   // 胶囊贴着屏幕底（键盘 / 面板顶上去时胶囊在上面，这一截在键盘后面）
     WCGSetFrameIfNeeded(bot, CGRectMake(x0, y, win.bounds.size.width, h));
-    if (WCGEdgeBlurShape(bot, NO)) WCGCGEdgeLog(bot, @"bot", P);
+    if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(bot, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(bot, tv, NO); if (first) WCGCGEdgeLog(bot, @"bot", P); }
+    else if (WCGEdgeBlurShape(bot, NO)) WCGCGEdgeLog(bot, @"bot", P);
 }
 void WCGEdgeBlurRefresh(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
