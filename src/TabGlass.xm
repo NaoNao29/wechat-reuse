@@ -772,14 +772,8 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         if (![bd isEqualToString:bar.items[i].badgeValue] && (bd || bar.items[i].badgeValue)) bar.items[i].badgeValue = bd;
         if (!bar.items[i].image) bar.items[i].image = WCGTabIconOf(items[i], 0);
     }
-    // 回到 0.1-2q + 查高度：系统栏高度固定 62、底边锚容器底（不跟滑杆高度/容器高度变），
-    // cap 变化时记诊断，看左滑返回时容器高/cap 是不是在跳
-    CGRect bf = CGRectMake(cap.origin.x, cont.bounds.size.height - (cont.bounds.size.height - CGRectGetMaxY(cap)) - 62, cap.size.width, 62);
-    static CGRect lastCap = {{0,0},{0,0}}; static int ln2 = 0;
-    if (!CGRectEqualToRect(cap, lastCap) && ln2 < 20) { ln2++; lastCap = cap;
-        WCGDiagLog([NSString stringWithFormat:@"tab native cap=%@ cont=%@ bf=%@", NSStringFromCGRect(cap), NSStringFromCGRect(cont.bounds), NSStringFromCGRect(bf)]); }
-    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, bf);
-    WCGSetFrameIfNeeded(bar, bf);
+    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, cap);
+    WCGSetFrameIfNeeded(bar, cap);
     [cont bringSubviewToFront:bar];
     NSString *via = nil;
     NSInteger si = WCGTabCSelIndex(cont, items, &via);
