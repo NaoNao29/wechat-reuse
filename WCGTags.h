@@ -58,6 +58,7 @@ enum {
     kWCGTagBubbleGlass        = 9484,   // 0.1-2b：气泡液态玻璃：文字气泡后面的玻璃
     kWCGTagTabGlass           = 9485,   // 0.1-2b：底部 tab 悬浮玻璃：tab 栏里的胶囊玻璃
     kWCGTagTabPill            = 9486,   // 0.1-2b：底部 tab 悬浮玻璃：选中按钮后面的浅色胶囊
+    kWCGTagPressHL            = 9487,   // 0.1-2c：玻璃按钮按下时的提亮层（玻璃 contentView 里）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

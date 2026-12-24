@@ -305,16 +305,19 @@ void WCGStyleSlider(UISlider *slider, UIColor *color) {
     slider.tintColor = color;
 }
 
+#define WCG_LEAVE_COLOR_ROWS 0   // 0.1-2c：退群提示颜色行暂不支持（原生系统消息）
 // 0.1-0：退群提示颜色预设（存 #RRGGBB；「默认」= 删键 = 微信原样）
 static NSArray<NSArray<NSString *> *> *WCGLeaveColorPresets(void) {
     return @[@[@"微信绿", @"#07C160"], @[@"蓝色", @"#1485EE"], @[@"红色", @"#FA5151"], @[@"橙色", @"#FA9D3B"], @[@"紫色", @"#6467F0"], @[@"灰色", @"#8E8E93"], @[@"黑色", @"#000000"], @[@"白色", @"#FFFFFF"]];
 }
+#if WCG_LEAVE_COLOR_ROWS
 static NSString *WCGLeaveColorDetail(NSInteger part, BOOL dark) {
     NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:WCGLeaveColorKey(part, dark)];
     if (!hex.length) return @"默认";
     for (NSArray *p in WCGLeaveColorPresets()) if ([p[1] caseInsensitiveCompare:hex] == NSOrderedSame) return p[0];
     return hex;
 }
+#endif
 static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     static NSArray *secs = nil;
     if (secs) return secs;
@@ -384,6 +387,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30, @"key": kWCGKeyRoundBubbleEnabled, @"on": ^BOOL { return WCGRoundBubbleEnabled(); }},
             // 0.1-2b：文字 / 引用文字气泡换成液态玻璃（圆角 = 气泡圆角；我的气泡带一点「我的气泡」颜色，对方的不带色），默认关
             @{@"k": @"sw", @"t": @"气泡液态玻璃", @"i": @"bubble.left.fill", @"c": teal, @"tag": @63, @"key": kWCGKeyBubbleGlass, @"on": ^BOOL { return WCGBubbleGlassEnabled(); }},
+            // 0.1-2c：我的气泡玻璃染色浓度（越高越像实色气泡，字更好认）
+            @{@"k": @"sl", @"t": @"我的气泡玻璃浓度", @"i": @"drop.halffull", @"c": teal, @"key": kWCGKeyBubbleGlassAlpha, @"min": @0.2, @"max": @1.0,
+              @"get": ^CGFloat { return WCGBubbleGlassAlpha(); }, @"fmt": pct, @"dep": ^BOOL { return WCGBubbleGlassEnabled(); }, @"after": bubbleRefresh},
             @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
               @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
             @{@"k": @"nav", @"t": @"我的气泡 · 浅色", @"i": @"sun.max", @"c": teal, @"sel": @"wcgShowSelfLightBubbleColorPicker",
@@ -462,7 +468,7 @@ static NSArray<NSDictionary *> *WCGLeaveSections(void) {
     if (secs) return secs;
     UIColor *accent = WCGAccentColor();
     secs = @[
-        @{@"h": @"退群监控", @"f": @"有人退出群聊时在聊天里插一条本地提示（不会发到群里）。提示模板可以多行（直接换行，或写 \\n）；名字能点开资料页。", @"rows": @[
+        @{@"h": @"退群监控", @"f": @"有人退出群聊时在聊天里插一条本地提示（不会发到群里）。提示模板可以多行（直接换行，或写 \\n）。提示是微信原生系统消息：名字蓝色、点了打开资料页（颜色设置暂不支持）。", @"rows": @[
             @{@"k": @"sw", @"t": @"退群监控", @"i": @"person.badge.minus", @"c": accent, @"tag": @59, @"key": kWCGKeyLeaveMonitor, @"on": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"nav", @"t": @"监控范围", @"i": @"scope", @"c": accent, @"sel": @"wcgShowLeaveScopePicker",
               @"detail": ^NSString * { return WCGLeaveScope() == 1 ? @"仅白名单" : @"全部群"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
@@ -473,6 +479,7 @@ static NSArray<NSDictionary *> *WCGLeaveSections(void) {
               @"detail": ^NSString * { NSString *t = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyLeaveTemplate]; return t.length ? [t stringByReplacingOccurrencesOfString:@"\n" withString:@" ⏎ "] : @"默认"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"nav", @"t": @"时间格式", @"i": @"clock", @"c": accent, @"sel": @"wcgShowLeaveTimeFormatPicker",
               @"detail": ^NSString * { return WCGLeaveTimePattern(); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+#if WCG_LEAVE_COLOR_ROWS   // 0.1-2c：暂不支持——退群提示改成微信原生系统模板消息，名字蓝色 / 可点都由微信自己画；颜色行先藏起来（键和取色器留着）
             @{@"k": @"nav", @"t": @"名字颜色 · 浅色", @"i": @"sun.max", @"c": accent, @"sel": @"wcgShowLeaveNameLightColor",
               @"detail": ^NSString * { return WCGLeaveColorDetail(0, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"nav", @"t": @"名字颜色 · 深色", @"i": @"moon", @"c": accent, @"sel": @"wcgShowLeaveNameDarkColor",
@@ -485,6 +492,7 @@ static NSArray<NSDictionary *> *WCGLeaveSections(void) {
               @"detail": ^NSString * { return WCGLeaveColorDetail(2, NO); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"nav", @"t": @"其他文字颜色 · 深色", @"i": @"moon", @"c": accent, @"sel": @"wcgShowLeaveTextDarkColor",
               @"detail": ^NSString * { return WCGLeaveColorDetail(2, YES); }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},
+#endif
             // 0.1-2b：清空每个群的成员基线和已提示过的退群人（之后第一次见到的群只记基线、不提示）
             @{@"k": @"nav", @"t": @"重新开始记录", @"i": @"arrow.counterclockwise", @"c": accent, @"sel": @"wcgLeaveResetRecordConfirm",
               @"detail": ^NSString * { return @""; }},

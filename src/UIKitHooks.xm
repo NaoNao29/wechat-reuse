@@ -335,7 +335,8 @@ char kWCGResTblKey, kWCGResPendKey, kWCGResDoneKey;
     %orig;
     if (gWCGSearchNavSub) gWCGCardLayoutAt = CACurrentMediaTime();   // 0.0-8 B2
     @try { if (WCGNoSeparatorEnabled() && self.separatorStyle != UITableViewCellSeparatorStyleNone) self.separatorStyle = UITableViewCellSeparatorStyleNone; } @catch (__unused NSException *e) {}
-    if (gWCGChatGlassTouchedN || WCGChatGlassEnabled()) { @try { WCGChatGlassTableTick(self); } @catch (__unused NSException *e) {} }   // 0.1-0：聊天页液态玻璃：消息表格上下伸（只管记过号的表格）
+    if (gWCGChatGlassTouchedN || WCGChatGlassEnabled()) { @try { WCGChatGlassTableTick(self); } @catch (__unused NSException *e) {} }
+    @try { WCGBubbleGroupTick(self); } @catch (__unused NSException *e) {}   // 0.1-2c：分段长消息整块玻璃（没有分段玻璃的表格直接返回）   // 0.1-0：聊天页液态玻璃：消息表格上下伸（只管记过号的表格）
     // r24：主面板结果列表：每次布局（新行就是这时加进来的）马上做
     if (gWCGSearchSheetVC && WCGSearchResultTable(self)) {
         @try {

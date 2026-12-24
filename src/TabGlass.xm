@@ -21,6 +21,10 @@ NSUInteger gWCGTabGlassTouchedN = 0;
 static char kWCGTabSavedKey;   // 栏上：@{hid: NSMapTable(视图 → 原 hidden), tr: 原 translucent}
 static BOOL gWCGTabTreeLogged = NO;
 static IMP gWCGTabOrigSel = NULL;
+static UIView *WCGTabCFindIn(UIView *root, int maxD);   // 0.1-2c
+static void WCGTabCLayout(UIView *cont);
+static void WCGTabCHookClass(UIView *cont);
+static BOOL WCGTabCScan(void);
 
 static NSMutableDictionary *WCGTabSaved(UITabBar *bar, BOOL create) {
     NSMutableDictionary *d = objc_getAssociatedObject(bar, &kWCGTabSavedKey);
@@ -79,7 +83,7 @@ static void WCGTabTreeDump(UITabBar *bar) {
     }
     WCGDiagLog(ms);
 }
-static UIView *WCGTabSub(UITabBar *bar, NSInteger tag) {
+static UIView *WCGTabSub(UIView *bar, NSInteger tag) {
     for (UIView *x in bar.subviews) if (x.tag == tag) return x;
     return nil;
 }
@@ -204,6 +208,14 @@ void WCGTabGlassLayout(UITabBar *bar) {
         static int nm = 0;
         if (nm < 3) { nm++; WCGDiagLog([NSString stringWithFormat:@"tab glass skip not-main cls=%@ frame=%@ delegate=%@", NSStringFromClass([bar class]), NSStringFromCGRect(bar.frame), bar.delegate ? NSStringFromClass([bar.delegate class]) : @"nil"]); }
     }
+    // 0.1-2c：栏里是微信自己的 tab 项（MMMainTabBarItemView）：走自定义容器那套，UITabBar 按钮那套不做
+    UIView *cont = (en || gWCGTabGlassTouchedN) ? WCGTabCFindIn(bar, 3) : nil;
+    if (cont) {
+        if (objc_getAssociatedObject(bar, &kWCGTabSavedKey)) WCGTabRestore(bar);
+        if (en) WCGTabCHookClass(cont);
+        WCGTabCLayout(cont);
+        return;
+    }
     if (!on) { if (objc_getAssociatedObject(bar, &kWCGTabSavedKey)) WCGTabRestore(bar); return; }
     @try { WCGTabApply(bar); } @catch (NSException *e) { static int ne = 0; if (ne++ < 3) WCGDiagLog([NSString stringWithFormat:@"tab glass EXC %@", e.reason]); }
 }
@@ -230,6 +242,7 @@ void WCGTabGlassInstall(void) {
         // 3 秒后窗口里还没认到主 tab 栏：记一下类名像 TabBar 的视图，看微信用的是不是 UITabBar
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gWCGTabTreeLogged || !WCGTabGlassEnabled()) return;
+            if (WCGTabCScan()) return;   // 0.1-2c：微信自己的 tab 栏找到了
             NSMutableArray *hits = [NSMutableArray array];
             for (UIWindow *w in [UIApplication sharedApplication].windows) {
                 NSMutableArray *q = [NSMutableArray arrayWithObject:w];
@@ -258,5 +271,262 @@ void WCGTabGlassRefresh(void) {
                 [q addObjectsFromArray:x.subviews];
             }
         }
+        @try { WCGTabCScan(); } @catch (__unused NSException *e) {}   // 0.1-2c
     });
+}
+
+// ================= 0.1-2c 第 4 项：微信自己的 tab 栏（MMMainTabBarItemView）=================
+// 0.1-2b 设备诊断：`tab glass: no main UITabBar laid out in 3s; tabbar-like=MMMainTabBarItemView<WCTabBarItemView x4`——微信的 tab 项是自己的视图。
+// 认法：窗口里类名含 TabBarItemView 的视图（≥ 2 个、同一个父视图）→ 父视图 = 容器（第一次记 `tab glass custom tree`：类链 + 子树）。
+//   1) 容器和往上到 UITabBar（≤ 3 层）：底色清掉、类名含 Background / 整宽非 tab 项 / 细线的子视图 hidden（原值记在容器上）；在 UITabBar 里就 translucent = YES。
+//   2) 容器最底层：胶囊玻璃（tag 9485，左右各 16，底边在 home 指示条上约 8pt）+ 浅色选中胶囊（tag 9486）；tab 项 frame 等分挪进胶囊（微信排的 frame 记着）。
+//   3) 选中：tab 控制器 selectedIndex（项数对得上）→ tab 项自己的 isSelected / selected（核对返回 BOOL）；每个 tab 项加一个不挡触摸的点按手势，点了 0.05 秒后重算选中（动画）。
+//   4) 再排：容器在 UITabBar 里 → 原来的 UITabBar layoutSubviews 钩子；不在 → 运行时钩容器类 layoutSubviews（开关开着才装；UIKit 类不钩）。
+static char kWCGTabCSavedKey;   // 容器上：@{hid, bg, bf, tr(bar)}
+static BOOL WCGTabIsItemView(UIView *x) { return [NSStringFromClass([x class]) containsString:@"TabBarItemView"]; }
+static NSArray<UIView *> *WCGTabCItems(UIView *cont) {
+    NSMutableArray *a = [NSMutableArray array];
+    for (UIView *x in cont.subviews) if (WCGTabIsItemView(x) && !x.hidden) [a addObject:x];
+    [a sortUsingComparator:^NSComparisonResult(UIView *p, UIView *q) {
+        CGFloat px = CGRectGetMidX(p.frame), qx = CGRectGetMidX(q.frame);
+        return px < qx ? NSOrderedAscending : (px > qx ? NSOrderedDescending : NSOrderedSame);
+    }];
+    return a;
+}
+// 窗口 / 视图下找容器（广度优先，不进滚动视图）
+static UIView *WCGTabCFindIn(UIView *root, int maxD) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[root, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 2500) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != root && WCGTabIsItemView(x)) { UIView *c = x.superview; return WCGTabCItems(c).count >= 2 ? c : nil; }
+        if ([x isKindOfClass:[UIScrollView class]] && x != root) continue;
+        if (d < maxD) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    return nil;
+}
+static UITabBar *WCGTabCBarOf(UIView *cont) {
+    int d = 0;
+    for (UIView *v = cont; v && d < 4; v = v.superview, d++) if ([v isKindOfClass:[UITabBar class]]) return (UITabBar *)v;
+    return nil;
+}
+static UITabBarController *WCGTabCController(UIView *cont) {
+    for (UIResponder *r = cont.nextResponder; r; r = r.nextResponder) if ([r isKindOfClass:[UITabBarController class]]) return (UITabBarController *)r;
+    UIViewController *root = cont.window.rootViewController;
+    if ([root isKindOfClass:[UITabBarController class]]) return (UITabBarController *)root;
+    for (UIViewController *c in root.childViewControllers) if ([c isKindOfClass:[UITabBarController class]]) return (UITabBarController *)c;
+    return nil;
+}
+static BOOL WCGTabCItemSelected(UIView *it, BOOL *known) {
+    for (NSString *sn in @[@"isSelected", @"selected"]) {
+        SEL s = NSSelectorFromString(sn);
+        Method m = class_getInstanceMethod([it class], s);
+        if (!m || method_getNumberOfArguments(m) != 2) continue;
+        char rt[8] = {0};
+        method_getReturnType(m, rt, sizeof(rt));
+        if (rt[0] != 'c' && rt[0] != 'B') continue;
+        *known = YES;
+        return ((BOOL (*)(id, SEL))objc_msgSend)(it, s);
+    }
+    return NO;
+}
+static NSInteger WCGTabCSelIndex(UIView *cont, NSArray *items, NSString **via) {
+    UITabBarController *tbc = WCGTabCController(cont);
+    if (tbc && tbc.viewControllers.count == items.count && tbc.selectedIndex < items.count) { *via = @"tbc"; return (NSInteger)tbc.selectedIndex; }
+    BOOL known = NO;
+    for (NSUInteger i = 0; i < items.count; i++) { if (WCGTabCItemSelected(items[i], &known)) { *via = @"item"; return (NSInteger)i; } }
+    *via = known ? @"item(none)" : @"none";
+    return -1;
+}
+static CGRect WCGTabCCapsule(UIView *cont) {
+    CGFloat W = cont.bounds.size.width, H = cont.bounds.size.height;
+    CGFloat sb = MAX(cont.safeAreaInsets.bottom, cont.window.safeAreaInsets.bottom);
+    if (H - sb < 30) sb = MAX(0, H - 49);   // 容器不含安全区
+    CGFloat itemH = MAX(30, H - sb);
+    CGFloat bm = sb > 0 ? MAX(8, sb - 13) : 8;
+    CGFloat capH = MIN(itemH + 10, H - bm + (sb > 0 ? 0 : 6));
+    return CGRectMake(16, H - bm - capH, W - 32, capH);
+}
+static void WCGTabCPillMove(UIView *cont, BOOL animated) {
+    UIView *pill = WCGTabSub(cont, kWCGTagTabPill);
+    if (!pill) return;
+    NSArray *items = WCGTabCItems(cont);
+    NSString *via = nil;
+    NSInteger si = WCGTabCSelIndex(cont, items, &via);
+    pill.hidden = si < 0;
+    if (si < 0 || !items.count) return;
+    CGRect cap = WCGTabCCapsule(cont);
+    CGFloat slot = (cap.size.width - 12) / items.count;
+    CGRect f = CGRectMake(cap.origin.x + 6 + slot * si + 2, cap.origin.y + 5, slot - 4, cap.size.height - 10);
+    if (CGRectEqualToRect(pill.frame, f)) return;
+    pill.layer.cornerRadius = f.size.height / 2.0;
+    if (animated && !CGRectIsEmpty(pill.frame)) [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ pill.frame = f; } completion:nil];
+    else pill.frame = f;
+}
+@interface WCGTabCTap : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+@end
+@implementation WCGTabCTap
++ (instancetype)shared { static WCGTabCTap *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [WCGTabCTap new]; }); return t; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
+- (void)tap:(UITapGestureRecognizer *)g {
+    __weak UIView *cont = g.view.superview;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ UIView *c = cont; if (c && objc_getAssociatedObject(c, &kWCGTabCSavedKey)) { @try { WCGTabCPillMove(c, YES); } @catch (__unused NSException *e) {} } });
+}
+@end
+static void WCGTabCTreeDump(UIView *cont) {
+    static BOOL logged = NO;
+    if (logged) return;
+    logged = YES;
+    NSMutableArray *sup = [NSMutableArray array];
+    for (Class c = [cont class]; c && sup.count < 5; c = class_getSuperclass(c)) [sup addObject:NSStringFromClass(c)];
+    NSMutableArray *chain = [NSMutableArray array];
+    int d = 0;
+    for (UIView *v = cont.superview; v && d < 5; v = v.superview, d++) [chain addObject:NSStringFromClass([v class])];
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"tab glass custom tree cls=%@ frame=%@ win=%@ up=%@ bg=%d:", [sup componentsJoinedByString:@"<"], NSStringFromCGRect(cont.frame),
+        NSStringFromCGRect([cont convertRect:cont.bounds toView:nil]), [chain componentsJoinedByString:@"<"], WCGColorVisible(cont.backgroundColor)];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[cont, @0]];
+    int n = 0;
+    while (st.count && n < 50 && ms.length < 4000) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int dd = [e[1] intValue];
+        if (x != cont) { n++; [ms appendFormat:@"\n  %*s%@%@%@%@", dd * 2, "", NSStringFromClass([x class]), NSStringFromCGRect(x.frame), x.hidden ? @" H" : @"", WCGColorVisible(x.backgroundColor) ? @" bg" : @""]; }
+        if (dd < 2) for (UIView *c in [x.subviews reverseObjectEnumerator]) [st addObject:@[c, @(dd + 1)]];
+    }
+    WCGDiagLog(ms);
+}
+static void WCGTabCRestore(UIView *cont) {
+    NSMutableDictionary *sv = objc_getAssociatedObject(cont, &kWCGTabCSavedKey);
+    if (!sv) return;
+    [WCGTabSub(cont, kWCGTagTabGlass) removeFromSuperview];
+    [WCGTabSub(cont, kWCGTagTabPill) removeFromSuperview];
+    NSMapTable *hid = sv[@"hid"], *bg = sv[@"bg"], *bf = sv[@"bf"];
+    for (UIView *x in [[hid keyEnumerator] allObjects]) x.hidden = [[hid objectForKey:x] boolValue];
+    for (UIView *x in [[bg keyEnumerator] allObjects]) { id c = [bg objectForKey:x]; x.backgroundColor = [c isKindOfClass:[UIColor class]] ? c : nil; }
+    for (UIView *b in [[bf keyEnumerator] allObjects]) b.frame = [[bf objectForKey:b] CGRectValue];
+    UITabBar *bar = WCGTabCBarOf(cont);
+    if (bar && sv[@"tr"] && bar.translucent != [sv[@"tr"] boolValue]) bar.translucent = [sv[@"tr"] boolValue];
+    for (UIView *it in cont.subviews) for (UIGestureRecognizer *g in [it.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCTap shared]) [it removeGestureRecognizer:g];
+    for (UIView *it in WCGTabCItems(cont)) WCGPressAnimAttach(it, @[]);   // 0.1-2c：关掉后按下不再动画（手势留着，没有目标就什么都不做）
+    objc_setAssociatedObject(cont, &kWCGTabCSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (gWCGTabGlassTouchedN) gWCGTabGlassTouchedN--;
+    [cont setNeedsLayout];
+    WCGDiagLog([NSString stringWithFormat:@"tab glass custom restored cls=%@", NSStringFromClass([cont class])]);
+}
+static void WCGTabCApply(UIView *cont) {
+    NSArray<UIView *> *items = WCGTabCItems(cont);
+    if (items.count < 2 || cont.bounds.size.height < 30 || !cont.window) return;   // 藏着 / 收起时（高 0）不动
+    WCGTabCTreeDump(cont);
+    NSMutableDictionary *sv = objc_getAssociatedObject(cont, &kWCGTabCSavedKey);
+    if (!sv) {
+        sv = [@{@"hid": [NSMapTable weakToStrongObjectsMapTable], @"bg": [NSMapTable weakToStrongObjectsMapTable], @"bf": [NSMapTable weakToStrongObjectsMapTable]} mutableCopy];
+        UITabBar *b0 = WCGTabCBarOf(cont);
+        if (b0) sv[@"tr"] = @(b0.translucent);
+        objc_setAssociatedObject(cont, &kWCGTabCSavedKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        gWCGTabGlassTouchedN++;
+    }
+    NSMapTable *hid = sv[@"hid"], *bg = sv[@"bg"], *bf = sv[@"bf"];
+    // 1) 底
+    int hidN = 0, d = 0;
+    UIView *child = nil;
+    for (UIView *v = cont; v && d < 4; child = v, v = v.superview, d++) {
+        CGFloat W = v.bounds.size.width;
+        if (WCGColorVisible(v.backgroundColor)) { if (![bg objectForKey:v]) [bg setObject:v.backgroundColor forKey:v]; v.backgroundColor = [UIColor clearColor]; }
+        for (UIView *x in v.subviews) {
+            if (x == child || x == cont || x.tag == kWCGTagTabGlass || x.tag == kWCGTagTabPill || WCGTabIsItemView(x)) continue;
+            BOOL bgLike = [NSStringFromClass([x class]) containsString:@"Background"] || (x.bounds.size.width >= W * 0.9 && !x.subviews.count) || (x.bounds.size.height <= 1.5 && x.bounds.size.width >= W * 0.5);
+            if (!bgLike) continue;
+            if (![hid objectForKey:x]) { if (x.hidden) continue; [hid setObject:@(x.hidden) forKey:x]; }
+            if (!x.hidden) x.hidden = YES;
+            hidN++;
+        }
+        if ([v isKindOfClass:[UITabBar class]]) { if (!((UITabBar *)v).translucent) ((UITabBar *)v).translucent = YES; break; }
+    }
+    // 2) 玻璃 + 选中胶囊
+    CGRect cap = WCGTabCCapsule(cont);
+    UIVisualEffectView *g = (UIVisualEffectView *)WCGTabSub(cont, kWCGTagTabGlass);
+    if (!g) {
+        g = WCGMakeGlassView(UIBlurEffectStyleSystemChromeMaterial);
+        g.tag = kWCGTagTabGlass; g.userInteractionEnabled = NO; g.clipsToBounds = YES;
+        g.layer.cornerCurve = kCACornerCurveContinuous;
+        g.layer.borderWidth = 0.5;
+        g.layer.borderColor = WCGSearchTileBorder().CGColor;
+        [cont insertSubview:g atIndex:0];
+    }
+    UIView *pill = WCGTabSub(cont, kWCGTagTabPill);
+    if (!pill) {
+        pill = [UIView new];
+        pill.tag = kWCGTagTabPill; pill.userInteractionEnabled = NO;
+        pill.layer.cornerCurve = kCACornerCurveContinuous;
+        pill.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+            return t.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.16] : [UIColor colorWithWhite:0 alpha:0.07];
+        }];
+        [cont insertSubview:pill aboveSubview:g];
+    }
+    if ([cont.subviews indexOfObject:g] != 0) [cont insertSubview:g atIndex:0];
+    if ([cont.subviews indexOfObject:pill] != 1) [cont insertSubview:pill atIndex:1];
+    WCGSetFrameIfNeeded(g, cap);
+    if (fabs(g.layer.cornerRadius - cap.size.height / 2.0) > 0.1) g.layer.cornerRadius = cap.size.height / 2.0;
+    // 3) tab 项等分挪进胶囊
+    CGFloat slot = (cap.size.width - 12) / items.count;
+    for (NSUInteger i = 0; i < items.count; i++) {
+        UIView *b = items[i];
+        CGFloat bh = MIN(MAX(b.frame.size.height, 30), cap.size.height);
+        CGRect f = CGRectMake(round(cap.origin.x + 6 + slot * i), round(cap.origin.y + (cap.size.height - bh) / 2.0), floor(slot), bh);
+        if (!CGRectEqualToRect(b.frame, f)) [bf setObject:[NSValue valueWithCGRect:b.frame] forKey:b];
+        WCGSetFrameIfNeeded(b, f);
+        WCGPressAnimAttach(b, @[b]);   // 0.1-2c 第 6 项
+        BOOL has = NO;
+        for (UIGestureRecognizer *gr in b.gestureRecognizers) if (gr.delegate == (id)[WCGTabCTap shared]) has = YES;
+        if (!has) {
+            UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:[WCGTabCTap shared] action:@selector(tap:)];
+            t.cancelsTouchesInView = NO; t.delaysTouchesBegan = NO; t.delaysTouchesEnded = NO;
+            t.delegate = [WCGTabCTap shared];
+            [b addGestureRecognizer:t];
+        }
+    }
+    WCGTabCPillMove(cont, NO);
+    if (!sv[@"logged"]) {
+        sv[@"logged"] = @YES;
+        NSString *via = nil;
+        NSInteger si = WCGTabCSelIndex(cont, items, &via);
+        WCGDiagLog([NSString stringWithFormat:@"tab glass custom on cont=%@ items=%lu itemCls=%@ hid=%d cap=%@ sel=%ld via=%@ inBar=%d", NSStringFromClass([cont class]), (unsigned long)items.count,
+            NSStringFromClass([items.firstObject class]), hidN, NSStringFromCGRect(cap), (long)si, via, WCGTabCBarOf(cont) != nil]);
+    }
+}
+static void WCGTabCLayout(UIView *cont) {
+    if (WCGTabGlassEnabled()) { @try { WCGTabCApply(cont); } @catch (NSException *e) { static int ne = 0; if (ne++ < 3) WCGDiagLog([NSString stringWithFormat:@"tab glass custom EXC %@", e.reason]); } }
+    else if (objc_getAssociatedObject(cont, &kWCGTabCSavedKey)) WCGTabCRestore(cont);
+}
+// 容器类的 layoutSubviews 运行时钩子（不在 UITabBar 里时）
+static NSMutableDictionary<NSString *, NSValue *> *gWCGTabCOrig = nil;
+static void WCGTabCHookLayout(UIView *self, SEL _cmd) {
+    IMP o = NULL;
+    for (Class c = object_getClass(self); c && !o; c = class_getSuperclass(c)) o = (IMP)[gWCGTabCOrig[NSStringFromClass(c)] pointerValue];
+    if (o) ((void (*)(id, SEL))o)(self, _cmd);
+    if (WCGTabCItems(self).count >= 2 && (WCGTabGlassEnabled() || objc_getAssociatedObject(self, &kWCGTabCSavedKey))) WCGTabCLayout(self);
+}
+static void WCGTabCHookClass(UIView *cont) {
+    Class c = [cont class];
+    NSString *cn = NSStringFromClass(c);
+    if (!gWCGTabCOrig) gWCGTabCOrig = [NSMutableDictionary dictionary];
+    if (gWCGTabCOrig[cn] || [cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"]) return;
+    IMP orig = NULL;
+    @try { MSHookMessageEx(c, @selector(layoutSubviews), (IMP)WCGTabCHookLayout, &orig); } @catch (__unused NSException *e) { orig = NULL; }
+    if (orig) gWCGTabCOrig[cn] = [NSValue valueWithPointer:(const void *)orig];
+    WCGDiagLog([NSString stringWithFormat:@"tab glass custom hook cls=%@ layoutSubviews=%d", cn, orig != NULL]);
+}
+// 找容器并处理（开关切了 / 装钩子 3 秒后）；找到返回 YES
+static BOOL WCGTabCScan(void) {
+    BOOL any = NO;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        UIView *cont = WCGTabCFindIn(w, 12);
+        if (!cont) continue;
+        any = YES;
+        if (WCGTabGlassEnabled()) WCGTabCHookClass(cont);
+        WCGTabCLayout(cont);
+        [cont setNeedsLayout];
+    }
+    return any;
 }

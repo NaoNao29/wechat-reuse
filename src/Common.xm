@@ -476,3 +476,83 @@ void WCGShowToast(NSString *text) {
         }];
     });
 }
+
+// ================= 0.1-2c 第 6 项：玻璃按钮按下动画 =================
+// 按下：目标 0.12 秒缩到 0.9 + 玻璃里一层白（alpha 0.18）；抬起 / 取消 / 拖出：弹簧回 1（阻尼比 ≈ 0.6，约 0.25 秒）、白层淡掉。
+// 用 layer.sublayerTransform 缩放（不改 frame / transform，微信和我们的布局代码照常设 frame），所以只看得见、点按区不变。
+// 触发：UIControl 用 addTarget（TouchDown / DragEnter / UpInside / UpOutside / Cancel / DragExit）；别的视图加一个 0 秒长按手势
+// （cancelsTouchesInView NO、不延迟、和别的手势同时识别），都不吞触摸。目标是弱引用，每次调用都可以换（玻璃重建了也跟得上）。
+static char kWCGPressTargetsKey, kWCGPressInstalledKey;
+@interface WCGPressAnim : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+@end
+static void WCGPressSet(UIView *trigger, BOOL down) {
+    NSPointerArray *pa = objc_getAssociatedObject(trigger, &kWCGPressTargetsKey);
+    for (UIView *t in pa.allObjects) {
+        if (![t isKindOfClass:[UIView class]]) continue;
+        CALayer *l = t.layer;
+        CATransform3D to = down ? CATransform3DMakeScale(0.9, 0.9, 1) : CATransform3DIdentity;
+        CATransform3D from = l.presentationLayer ? l.presentationLayer.sublayerTransform : l.sublayerTransform;
+        if (down) {
+            CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"sublayerTransform"];
+            a.fromValue = [NSValue valueWithCATransform3D:from]; a.toValue = [NSValue valueWithCATransform3D:to];
+            a.duration = 0.12; a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            [l addAnimation:a forKey:@"wcgPress"];
+        } else {
+            CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
+            a.fromValue = [NSValue valueWithCATransform3D:from]; a.toValue = [NSValue valueWithCATransform3D:to];
+            a.mass = 1; a.stiffness = 600; a.damping = 0.6 * 2 * sqrt(600.0);   // 阻尼比 0.6
+            a.duration = MIN(0.5, MAX(0.25, a.settlingDuration));
+            [l addAnimation:a forKey:@"wcgPress"];
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        l.sublayerTransform = to;
+        [CATransaction commit];
+        // 提亮：玻璃（目标本身或它的直接子视图里的 UIVisualEffectView）contentView 里一层白
+        UIVisualEffectView *gv = [t isKindOfClass:[UIVisualEffectView class]] ? (UIVisualEffectView *)t : nil;
+        if (!gv) for (UIView *s in t.subviews) if ([s isKindOfClass:[UIVisualEffectView class]] && !s.hidden) { gv = (UIVisualEffectView *)s; break; }
+        if (!gv) continue;
+        UIView *hl = [gv.contentView viewWithTag:kWCGTagPressHL];
+        if (!hl && down) {
+            hl = [[UIView alloc] initWithFrame:gv.contentView.bounds];
+            hl.tag = kWCGTagPressHL; hl.userInteractionEnabled = NO; hl.alpha = 0;
+            hl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            hl.backgroundColor = [UIColor whiteColor];
+            [gv.contentView addSubview:hl];
+        }
+        hl.frame = gv.contentView.bounds;
+        [UIView animateWithDuration:down ? 0.12 : 0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ hl.alpha = down ? 0.18 : 0; } completion:nil];
+    }
+}
+@implementation WCGPressAnim
++ (instancetype)shared { static WCGPressAnim *p; static dispatch_once_t o; dispatch_once(&o, ^{ p = [WCGPressAnim new]; }); return p; }
+- (void)down:(UIControl *)c { @try { WCGPressSet(c, YES); } @catch (__unused NSException *e) {} }
+- (void)up:(UIControl *)c { @try { WCGPressSet(c, NO); } @catch (__unused NSException *e) {} }
+- (void)gr:(UILongPressGestureRecognizer *)g {
+    UIGestureRecognizerState st = g.state;
+    if (st == UIGestureRecognizerStateBegan) { @try { WCGPressSet(g.view, YES); } @catch (__unused NSException *e) {} }
+    else if (st == UIGestureRecognizerStateEnded || st == UIGestureRecognizerStateCancelled || st == UIGestureRecognizerStateFailed) { @try { WCGPressSet(g.view, NO); } @catch (__unused NSException *e) {} }
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
+@end
+void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets) {
+    if (!trigger) return;
+    NSPointerArray *pa = [NSPointerArray weakObjectsPointerArray];
+    for (UIView *t in targets) [pa addPointer:(__bridge void *)t];
+    objc_setAssociatedObject(trigger, &kWCGPressTargetsKey, pa, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (objc_getAssociatedObject(trigger, &kWCGPressInstalledKey)) return;
+    objc_setAssociatedObject(trigger, &kWCGPressInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGPressAnim *p = [WCGPressAnim shared];
+    if ([trigger isKindOfClass:[UIControl class]]) {
+        UIControl *c = (UIControl *)trigger;
+        [c addTarget:p action:@selector(down:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [c addTarget:p action:@selector(up:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    } else {
+        UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:p action:@selector(gr:)];
+        g.minimumPressDuration = 0; g.allowableMovement = 10000;
+        g.cancelsTouchesInView = NO; g.delaysTouchesBegan = NO; g.delaysTouchesEnded = NO;
+        g.delegate = p;
+        [trigger addGestureRecognizer:g];
+    }
+}

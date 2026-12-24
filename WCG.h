@@ -301,6 +301,7 @@ id WCGSelfContact(void);
 UIColor *WCGAccentColor(void);
 BOOL WCGRoundBubbleEnabled(void);
 BOOL WCGBubbleGlassEnabled(void);   // 0.1-2b：tag 63
+CGFloat WCGBubbleGlassAlpha(void);   // 0.1-2c：我的气泡玻璃浓度
 CGFloat WCGBubbleCornerRadius(void);
 NSArray<NSString *> *WCGBubbleColorNames(void);
 NSArray<NSString *> *WCGBubbleDarkColorNames(void);
@@ -309,8 +310,10 @@ NSString *WCGBubbleColorName(BOOL isSelf, BOOL dark);
 UIColor *WCGBubbleCustomColor(BOOL isSelf, BOOL dark);
 void WCGBubbleApply(UIView *cell);
 void WCGBubbleRefreshVisible(void);
+void WCGBubbleGroupTick(UITableView *tv);   // 0.1-2c：分段长消息的整块玻璃（UITableView layoutSubviews 调）
 void WCGStyleSlider(UISlider *slider, UIColor *color);
 UIVisualEffectView *WCGMakeGlassView(UIBlurEffectStyle fallback);
+void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets);   // 0.1-2c：玻璃按钮按下缩放 + 提亮（不吞触摸）
 UIVisualEffect *WCGSearchPanelGlassEffect(void);
 NSUInteger WCGSearchPanelGlassApply(UIView *v);
 void WCGPushSettingsPage(UIViewController *fromVC);

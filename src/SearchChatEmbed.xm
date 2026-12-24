@@ -181,6 +181,37 @@ void WCGChatInputGlassStripIfStale(UIView *tool) {
     if (n) WCGDiagLog([NSString stringWithFormat:@"search chat input glass stale removed n=%lu tool=%p", (unsigned long)n, (__bridge void *)tool]);
 }
 
+// ================= 0.1-2c 第 3 项：聊天页底部照 iOS 26「信息」排：语音圆 | 输入框胶囊（表情按钮挪进胶囊右端）| + 圆 =================
+// 只在 gate=chatglass（聊天页液态玻璃开着的普通聊天页）、输入框看得见、认到了表情按钮时做；按钮还是微信原来的那几个对象（表情长按搜索、
+// + 长按 / 滑动、输入框滑动手势都在原对象上），只挪 center / 改输入框 frame；图标大小不动，只有后面的玻璃变大（圆 48pt、胶囊高 48pt）。
+// 微信每次 layoutSubviews 会排回去：MMInputToolView layoutSubviews %orig 之后这里再排一次（同一轮布局里，不会闪）。
+static void WCGInSetCenter(UIView *v, CGPoint toolPt, UIView *tool) {
+    if (!v.superview) return;
+    CGPoint c = [tool convertPoint:toolPt toView:v.superview];
+    if (fabs(v.center.x - c.x) > 0.5 || fabs(v.center.y - c.y) > 0.5) v.center = c;
+}
+// 返回胶囊（输入栏坐标）；不排返回 CGRectNull
+static CGRect WCGInMsgLayout(UIView *tool, UIView *voice, UIView *emoji, UIView *plus, UIView *grow) {
+    if (!grow.superview || !emoji.superview) return CGRectNull;
+    CGFloat W = tool.bounds.size.width, side = 48, m = 10, gap = 8;
+    CGRect g = [grow.superview convertRect:grow.frame toView:tool];
+    if (g.size.height < 20) return CGRectNull;
+    CGFloat pillH = MAX(side, g.size.height + 8);
+    CGFloat pillY = (g.size.height + 8 <= side) ? CGRectGetMidY(g) - side / 2.0 : g.origin.y - 4;
+    CGFloat leftX = voice ? m + side + gap : m;
+    CGFloat rightX = plus ? W - m - side - gap : W - m;
+    if (rightX - leftX < 120) return CGRectNull;
+    CGRect pill = CGRectMake(leftX, pillY, rightX - leftX, pillH);
+    CGFloat cy = CGRectGetMaxY(pill) - side / 2.0;   // 多行时按钮跟最后一行
+    if (voice) WCGInSetCenter(voice, CGPointMake(m + side / 2.0, cy), tool);
+    if (plus) WCGInSetCenter(plus, CGPointMake(W - m - side / 2.0, cy), tool);
+    WCGInSetCenter(emoji, CGPointMake(CGRectGetMaxX(pill) - 24, cy), tool);
+    // 输入框缩短：右边留出表情按钮（字不会跑到表情底下）
+    CGRect ng = CGRectMake(pill.origin.x + 6, g.origin.y, CGRectGetMaxX(pill) - 46 - (pill.origin.x + 6), g.size.height);
+    CGRect ngs = [tool convertRect:ng toView:grow.superview];
+    if (fabs(grow.frame.origin.x - ngs.origin.x) > 0.5 || fabs(grow.frame.size.width - ngs.size.width) > 0.5) grow.frame = ngs;
+    return pill;
+}
 static void WCGChatInputGlassApply(UIView *tool) { WCGChatInputGlassApplyEx(tool, nil); }
 void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     if (!tool) return;
@@ -251,12 +282,30 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
         UIView *og = objc_getAssociatedObject(c, &kWCGInGlassKey);
         if (og.tag == kWCGTagInputBtnGlass) { [og removeFromSuperview]; objc_setAssociatedObject(c, &kWCGInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     }
+    // 0.1-2c：聊天页液态玻璃：iOS 26「信息」式排法
+    CGRect msgPill = CGRectNull;
+    if ([gate isEqualToString:@"chatglass"] && grow && !grow.hidden && grow.alpha >= 0.01 && emoji) {
+        @try { msgPill = WCGInMsgLayout(tool, voice, emoji, plus, grow); } @catch (__unused NSException *e) { msgPill = CGRectNull; }
+    }
+    BOOL msgStyle = !CGRectIsNull(msgPill);
+    static int msgLogN = 0;
+    if (msgLogN < 3 && [gate isEqualToString:@"chatglass"]) { msgLogN++; WCGDiagLog([NSString stringWithFormat:@"chat input msg-style on=%d pill=%@ grow=%@ emoji=%@", msgStyle, NSStringFromCGRect(msgPill), grow ? NSStringFromCGRect(grow.frame) : @"-", emoji ? NSStringFromCGRect(emoji.frame) : @"-"]); }
     for (UIView *b in glassBtns) {
         CGSize z = b.bounds.size;
         CGFloat side = MAX(36, MAX(z.width, z.height));
+        if (msgStyle && b == emoji) {   // 0.1-2c：表情在胶囊里：不要自己的圆玻璃
+            UIView *og = objc_getAssociatedObject(b, &kWCGInGlassKey);
+            if (og.tag == kWCGTagInputBtnGlass) { [og removeFromSuperview]; objc_setAssociatedObject(b, &kWCGInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+            if ([b isKindOfClass:[UIButton class]] && WCGColorVisible(b.backgroundColor)) WCGInGlassClearBg(b, m);
+            WCGPressAnimAttach(b, @[b]);   // 0.1-2c 第 6 项
+            continue;
+        }
+        if (msgStyle) side = 48;   // 0.1-2c：玻璃圆 48pt，图标原大小居中
         CGRect fr = CGRectMake(CGRectGetMidX(b.frame) - side / 2.0, CGRectGetMidY(b.frame) - side / 2.0, side, side);
         if (CGAffineTransformIsIdentity(b.transform)) fr = CGRectMake(b.center.x - side / 2.0, b.center.y - side / 2.0, side, side);
-        if (WCGInputGlassBehind(b, kWCGTagInputBtnGlass, fr, side / 2.0) && !b.hidden && b.alpha >= 0.01) nb++;
+        UIView *bgl = WCGInputGlassBehind(b, kWCGTagInputBtnGlass, fr, side / 2.0);
+        if (bgl && !b.hidden && b.alpha >= 0.01) nb++;
+        WCGPressAnimAttach(b, bgl ? @[b, bgl] : @[b]);   // 0.1-2c 第 6 项：按钮和它后面的玻璃一起缩
         // 按钮自己的底图 / 底色（白圆）去掉，图标留着
         if ([b isKindOfClass:[UIButton class]]) {
             UIButton *bb = (UIButton *)b;
@@ -278,6 +327,7 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     if (grow && grow.superview) {
         CGRect fr = grow.frame;
         CGFloat r = MIN(fr.size.height / 2.0, 20);
+        if (msgStyle) { fr = [tool convertRect:msgPill toView:grow.superview]; r = MIN(fr.size.height / 2.0, 24); }   // 0.1-2c：胶囊包住输入框 + 表情
         if (fr.size.width > 40 && fr.size.height > 20) field = WCGInputGlassBehind(grow, kWCGTagInputFieldGlass, fr, r) != nil && !grow.hidden && grow.alpha >= 0.01;
         WCGInGlassClearBg(grow, m);
         UIView *bgv = nil;
@@ -300,6 +350,11 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     @try { if ([tool respondsToSelector:@selector(fakeTextBackgroundView)]) fake = [(MMInputToolView *)tool fakeTextBackgroundView]; } @catch (__unused NSException *e) { fake = nil; }
     if ([fake isKindOfClass:[UIView class]] && fake != grow) WCGInGlassFadeSafe(fake, m, prot);
     for (UIView *c in tool.subviews) if ([NSStringFromClass([c class]) containsString:@"InnerShadow"]) WCGInGlassFadeSafe(c, m, prot);
+    // 0.1-2c：胶囊玻璃要在表情按钮下面（同一个父视图时）
+    if (msgStyle) {
+        UIView *fg = objc_getAssociatedObject(grow, &kWCGInGlassKey);
+        if (fg.superview && fg.superview == emoji.superview && [fg.superview.subviews indexOfObject:fg] > [fg.superview.subviews indexOfObject:emoji]) [fg.superview insertSubview:fg belowSubview:emoji];
+    }
     NSString *key = [NSString stringWithFormat:@"%lu|%d|%@", (unsigned long)nb, field, gate];
     static NSString *lastKey = nil;
     if (![key isEqualToString:lastKey ?: @""] && gWCGInGlassLogN < 6) {

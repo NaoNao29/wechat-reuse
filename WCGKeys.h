@@ -78,8 +78,10 @@
 #define kWCGKeyLeaveTimeColorDark           @"WCGlowLeaveTimeColorDark"
 #define kWCGKeyLeaveTextColor               @"WCGlowLeaveTextColor"
 #define kWCGKeyLeaveTextColorDark           @"WCGlowLeaveTextColorDark"
-#define kWCGKeyLeaveProfileLearn            @"WCGlowLeaveProfileLearn"      // 0.1-1：学到的微信「点头像打开资料」路：「类|方法|参数种类」
+#define kWCGKeyLeaveProfileLearn            @"WCGlowLeaveProfileLearn"      // 0.1-1：学到的微信「点头像打开资料」路：「类|方法|参数种类」（0.1-2c 起不再用）
+#define kWCGKeyLeave10002Empty              @"WCGlowLeave10002Empty"        // 0.1-2c：设备上见过我们插的系统模板消息（10002）显示成空 → 退群提示直接插 10000；「重新开始记录」清掉
 #define kWCGKeyEmojiDirectLearn             @"WCGlowEmojiDirectLearn"       // 0.1-1：学到的表情搜索页弹出方式（根 / 导航 / 容器类、现场变量、常量），直接弹用
 #define kWCGKeyChatGlass                    @"WCGlowChatGlass"              // 0.1-0：tag 62，聊天页液态玻璃，默认关
 #define kWCGKeyBubbleGlass                  @"WCGlowBubbleGlass"            // 0.1-2b：tag 63，气泡液态玻璃，默认关
+#define kWCGKeyBubbleGlassAlpha             @"WCGlowBubbleGlassAlpha"       // 0.1-2c：我的气泡玻璃浓度（染色 alpha）0.2–1.0，默认 0.7
 #define kWCGKeyTabGlass                     @"WCGlowTabGlass"               // 0.1-2b：tag 64，底部 tab 悬浮玻璃，默认关
