@@ -375,6 +375,10 @@ static CGRect WCGTabCCapsule(UIView *cont) {
     CGFloat capH = WCGTabHeightFor(sb);
     CGFloat capW = round(W * WCGTabWidthPctFor(W) / 100.0);
     CGFloat y = H - bm - capH;   // 允许伸出容器上方（容器不裁剪），离底部调大就是往上抬，不压高度
+    if (cont.window) {   // 返回过渡中容器会被系统挪动，按窗口坐标补偿，栏钉在离屏幕底 bm 处不动
+        CGRect cw = [cont convertRect:cont.bounds toView:nil];
+        y -= (CGRectGetMaxY(cw) - cont.window.bounds.size.height);
+    }
     return CGRectMake(round((W - capW) / 2.0), y, capW, capH);
 }
 // ================= 0.1-2f 第 6 项：选中胶囊换成真的液态玻璃小胶囊 =================
