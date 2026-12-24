@@ -1399,13 +1399,13 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     UIView *bot = objc_getAssociatedObject(vc, &kWCGCGEdgeBotKey);
     if (!P || fg.hidden) { [bot removeFromSuperview]; return; }
     if (!bot) { bot = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeBotKey, bot, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    if (bot.superview != P || [P.subviews indexOfObject:bot] != 0) [P insertSubview:bot atIndex:0];
-    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMaxY(fg.frame) + 2) toView:P].y;
-    CGFloat winBottomInP = [P convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
-    CGFloat x0 = [P convertPoint:CGPointZero fromView:nil].x;
-    CGFloat h = winBottomInP - y;
+    // 0.1-2i：底部容器跟顶部一样挂聊天页视图、表格正上方（原来挂输入栏容器里，系统 bottom edge 没效果；顶部挂法是有效的，照它来）
+    if (tA && (bot.superview != iv || [iv.subviews indexOfObject:bot] != [iv.subviews indexOfObject:tA] + 1)) [iv insertSubview:bot aboveSubview:tA];
+    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMaxY(fg.frame) + 2) toView:iv].y;
+    CGFloat winBottomInIv = [iv convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
+    CGFloat h = winBottomInIv - y;
     if (h < 6) { [bot removeFromSuperview]; return; }   // 胶囊贴着屏幕底（键盘 / 面板顶上去时胶囊在上面，这一截在键盘后面）
-    WCGSetFrameIfNeeded(bot, CGRectMake(x0, y, win.bounds.size.width, h));
+    WCGSetFrameIfNeeded(bot, CGRectMake(0, y, iv.bounds.size.width, h));
     if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(bot, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(bot, tv, NO); if (first) WCGCGEdgeLog(bot, @"bot", P); }
     else if (WCGEdgeBlurShape(bot, NO)) WCGCGEdgeLog(bot, @"bot", P);
 }
