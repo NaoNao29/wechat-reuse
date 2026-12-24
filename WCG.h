@@ -301,7 +301,6 @@ id WCGSelfContact(void);
 UIColor *WCGAccentColor(void);
 BOOL WCGRoundBubbleEnabled(void);
 BOOL WCGBubbleGlassEnabled(void);   // 0.1-2b：tag 63
-CGFloat WCGBubbleGlassAlpha(void);   // 0.1-2c：我的气泡玻璃浓度
 CGFloat WCGBubbleCornerRadius(void);
 NSArray<NSString *> *WCGBubbleColorNames(void);
 NSArray<NSString *> *WCGBubbleDarkColorNames(void);
@@ -313,6 +312,12 @@ void WCGBubbleRefreshVisible(void);
 void WCGBubbleGroupTick(UITableView *tv);   // 0.1-2c：分段长消息的整块玻璃（UITableView layoutSubviews 调）
 void WCGStyleSlider(UISlider *slider, UIColor *color);
 UIVisualEffectView *WCGMakeGlassView(UIBlurEffectStyle fallback);
+// 0.1-2d：单个视图钉住（isa 动态子类；mask 分量换成我们的值 / 隐身 / hidden 变了回调）。KVO 过的对象钉不了返回 NO。mask 0 / NO / nil = 解钉
+enum { kWCGPinX = 1, kWCGPinY = 2, kWCGPinW = 4, kWCGPinH = 8, kWCGPinCX = 16, kWCGPinCY = 32 };
+BOOL WCGPinFrame(UIView *v, NSUInteger mask, CGRect r);
+BOOL WCGPinInvisible(UIView *v, BOOL on);
+BOOL WCGPinIsInvisible(UIView *v);
+BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v));
 void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets);   // 0.1-2c：玻璃按钮按下缩放 + 提亮（不吞触摸）
 UIVisualEffect *WCGSearchPanelGlassEffect(void);
 NSUInteger WCGSearchPanelGlassApply(UIView *v);

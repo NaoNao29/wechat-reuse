@@ -479,7 +479,10 @@ void WCGShowToast(NSString *text) {
 
 // ================= 0.1-2c 第 6 项：玻璃按钮按下动画 =================
 // 按下：目标 0.12 秒缩到 0.9 + 玻璃里一层白（alpha 0.18）；抬起 / 取消 / 拖出：弹簧回 1（阻尼比 ≈ 0.6，约 0.25 秒）、白层淡掉。
-// 用 layer.sublayerTransform 缩放（不改 frame / transform，微信和我们的布局代码照常设 frame），所以只看得见、点按区不变。
+// 0.1-2d 第 5 项：设备上有的按钮只有图标在缩（0.1-2c 用 layer.sublayerTransform，液态玻璃的渲染不跟着祖先的 sublayerTransform 走，
+// 只有标题胶囊看着对）。现在缩的是整个玻璃容器图层自己的 transform（玻璃 + 图标一起），而且只加动画（fillMode forwards、不移除），
+// 模型值 transform 一直不动 → frame / 布局代码照常、点按区不变；抬起时弹簧动画从当前显示值回到模型值后自动移除。
+// 白层：目标本身或它直接子视图里的玻璃 contentView 里（tag 9487）；没有玻璃的目标（胶囊里的表情、tab 项）在它自己最底下加一块圆角白层。
 // 触发：UIControl 用 addTarget（TouchDown / DragEnter / UpInside / UpOutside / Cancel / DragExit）；别的视图加一个 0 秒长按手势
 // （cancelsTouchesInView NO、不延迟、和别的手势同时识别），都不吞触摸。目标是弱引用，每次调用都可以换（玻璃重建了也跟得上）。
 static char kWCGPressTargetsKey, kWCGPressInstalledKey;
@@ -488,40 +491,49 @@ static char kWCGPressTargetsKey, kWCGPressInstalledKey;
 @end
 static void WCGPressSet(UIView *trigger, BOOL down) {
     NSPointerArray *pa = objc_getAssociatedObject(trigger, &kWCGPressTargetsKey);
+    static int logN = 0;   // 0.1-2d：哪些按钮真的触发了（前 8 次按下）
+    if (down && logN < 8) {
+        logN++;
+        NSMutableArray *ts = [NSMutableArray array];
+        for (UIView *t in pa.allObjects) [ts addObject:[NSString stringWithFormat:@"%@%@", NSStringFromClass([t class]), NSStringFromCGRect(t.frame)]];
+        WCGDiagLog([NSString stringWithFormat:@"press anim down trigger=%@ targets=%@", NSStringFromClass([trigger class]), [ts componentsJoinedByString:@","]]);
+    }
     for (UIView *t in pa.allObjects) {
         if (![t isKindOfClass:[UIView class]]) continue;
         CALayer *l = t.layer;
-        CATransform3D to = down ? CATransform3DMakeScale(0.9, 0.9, 1) : CATransform3DIdentity;
-        CATransform3D from = l.presentationLayer ? l.presentationLayer.sublayerTransform : l.sublayerTransform;
+        CATransform3D model = l.transform;
+        CATransform3D to = down ? CATransform3DScale(model, 0.9, 0.9, 1) : model;
+        CATransform3D from = l.presentationLayer ? l.presentationLayer.transform : model;
         if (down) {
-            CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"sublayerTransform"];
+            CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform"];
             a.fromValue = [NSValue valueWithCATransform3D:from]; a.toValue = [NSValue valueWithCATransform3D:to];
             a.duration = 0.12; a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            a.fillMode = kCAFillModeForwards; a.removedOnCompletion = NO;
             [l addAnimation:a forKey:@"wcgPress"];
         } else {
-            CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
+            CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"transform"];
             a.fromValue = [NSValue valueWithCATransform3D:from]; a.toValue = [NSValue valueWithCATransform3D:to];
             a.mass = 1; a.stiffness = 600; a.damping = 0.6 * 2 * sqrt(600.0);   // 阻尼比 0.6
             a.duration = MIN(0.5, MAX(0.25, a.settlingDuration));
             [l addAnimation:a forKey:@"wcgPress"];
         }
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        l.sublayerTransform = to;
-        [CATransaction commit];
-        // 提亮：玻璃（目标本身或它的直接子视图里的 UIVisualEffectView）contentView 里一层白
+        // 提亮：玻璃（目标本身或它的直接子视图里的 UIVisualEffectView）contentView 里一层白；没有玻璃就目标自己最底下一块圆角白层
         UIVisualEffectView *gv = [t isKindOfClass:[UIVisualEffectView class]] ? (UIVisualEffectView *)t : nil;
         if (!gv) for (UIView *s in t.subviews) if ([s isKindOfClass:[UIVisualEffectView class]] && !s.hidden) { gv = (UIVisualEffectView *)s; break; }
-        if (!gv) continue;
-        UIView *hl = [gv.contentView viewWithTag:kWCGTagPressHL];
+        UIView *host = gv ? gv.contentView : t;
+        CGRect hf = gv ? host.bounds : CGRectInset(t.bounds, -4, -4);
+        UIView *hl = [host viewWithTag:kWCGTagPressHL];
+        if (hl && hl.superview != host) hl = nil;
         if (!hl && down) {
-            hl = [[UIView alloc] initWithFrame:gv.contentView.bounds];
+            hl = [[UIView alloc] initWithFrame:hf];
             hl.tag = kWCGTagPressHL; hl.userInteractionEnabled = NO; hl.alpha = 0;
-            hl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             hl.backgroundColor = [UIColor whiteColor];
-            [gv.contentView addSubview:hl];
+            if (gv) { hl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight; [host addSubview:hl]; }
+            else { hl.layer.cornerCurve = kCACornerCurveContinuous; [host insertSubview:hl atIndex:0]; }
         }
-        hl.frame = gv.contentView.bounds;
+        if (!hl) continue;
+        hl.frame = hf;
+        if (!gv) hl.layer.cornerRadius = MIN(hf.size.width, hf.size.height) / 2.0;
         [UIView animateWithDuration:down ? 0.12 : 0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ hl.alpha = down ? 0.18 : 0; } completion:nil];
     }
 }
@@ -555,4 +567,143 @@ void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets) {
         g.delegate = p;
         [trigger addGestureRecognizer:g];
     }
+}
+
+// ================= 0.1-2d：单个视图「钉住」（isa 换成动态子类，只影响这一个对象）=================
+// 微信在布局之外（键盘弹起、切语音、滚动、tab 切换）会直接 setFrame / setCenter / setHidden 把我们排好的视图挪回去。
+// 钉住：对象的 isa 换成 WCGPin_<原类>（KVO 同款做法；-class 仍返回原类），覆盖 setFrame: / setCenter: / setHidden: / setAlpha: / setBackgroundColor:：
+//   • 位置钉：mask 里的分量（X / Y / W / H / 中心 X / 中心 Y）换成我们要的值，其余照微信给的；
+//   • 隐身钉：hidden 永远 YES、alpha 0、底色透明，微信想要的值记着（解钉时换回它最后想要的）；
+//   • hidden 变了回调（切语音 / 键盘时重排输入栏用）。
+// 已经被 KVO 换过 isa 的对象不钉（返回 NO，调用方退回每次布局重排）。解钉后策略清空，isa 还是我们的子类时换回原类。
+@interface WCGPinPolicy : NSObject
+@property (nonatomic) NSUInteger mask;
+@property (nonatomic) CGRect rect;
+@property (nonatomic) BOOL invisible, wHidden;
+@property (nonatomic) CGFloat wAlpha;
+@property (nonatomic, strong) UIColor *wBg;
+@property (nonatomic, copy) void (^onHidden)(UIView *v);
+@end
+@implementation WCGPinPolicy
+@end
+static char kWCGPinKey;
+static Class WCGPinSuperOf(id self) {
+    for (Class c = object_getClass(self); c; c = class_getSuperclass(c)) if (strncmp(class_getName(c), "WCGPin_", 7) == 0) return class_getSuperclass(c);
+    return class_getSuperclass(object_getClass(self));
+}
+static CGRect WCGPinAdjust(WCGPinPolicy *p, CGRect f) {
+    NSUInteger m = p.mask;
+    CGRect r = p.rect;
+    if (m & kWCGPinW) f.size.width = r.size.width;
+    if (m & kWCGPinH) f.size.height = r.size.height;
+    if (m & kWCGPinX) f.origin.x = r.origin.x;
+    if (m & kWCGPinY) f.origin.y = r.origin.y;
+    if (m & kWCGPinCX) f.origin.x = CGRectGetMidX(r) - f.size.width / 2.0;
+    if (m & kWCGPinCY) f.origin.y = CGRectGetMidY(r) - f.size.height / 2.0;
+    return f;
+}
+static Class WCGPinClassGet(UIView *self, SEL _cmd) { return WCGPinSuperOf(self); }
+static void WCGPinSetFrame(UIView *self, SEL _cmd, CGRect f) {
+    WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);
+    if (p.mask) f = WCGPinAdjust(p, f);
+    ((void (*)(id, SEL, CGRect))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, f);
+}
+static void WCGPinSetCenter(UIView *self, SEL _cmd, CGPoint c) {
+    WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);
+    CGSize z = self.bounds.size;
+    if (p.mask) {
+        CGRect f = WCGPinAdjust(p, CGRectMake(c.x - z.width / 2.0, c.y - z.height / 2.0, z.width, z.height));
+        c = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        if (fabs(f.size.width - z.width) > 0.01 || fabs(f.size.height - z.height) > 0.01) { CGRect b = self.bounds; b.size = f.size; self.bounds = b; }
+    }
+    ((void (*)(id, SEL, CGPoint))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, c);
+}
+static void WCGPinSetHidden(UIView *self, SEL _cmd, BOOL h) {
+    WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);
+    BOOL was = self.hidden;
+    if (p.invisible) { p.wHidden = h; h = YES; }
+    ((void (*)(id, SEL, BOOL))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, h);
+    if (p.onHidden && was != h) { void (^cb)(UIView *) = p.onHidden; __weak UIView *ws = self; dispatch_async(dispatch_get_main_queue(), ^{ UIView *s = ws; if (s) { @try { cb(s); } @catch (__unused NSException *e) {} } }); }
+}
+static void WCGPinSetAlpha(UIView *self, SEL _cmd, CGFloat a) {
+    WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);
+    if (p.invisible) { p.wAlpha = a; a = 0; }
+    ((void (*)(id, SEL, CGFloat))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, a);
+}
+static void WCGPinSetBg(UIView *self, SEL _cmd, UIColor *c) {
+    WCGPinPolicy *p = objc_getAssociatedObject(self, &kWCGPinKey);
+    if (p.invisible) { p.wBg = c; c = [UIColor clearColor]; }
+    ((void (*)(id, SEL, UIColor *))class_getMethodImplementation(WCGPinSuperOf(self), _cmd))(self, _cmd, c);
+}
+static Class WCGPinSubclassFor(Class orig) {
+    NSString *name = [@"WCGPin_" stringByAppendingString:NSStringFromClass(orig)];
+    Class sc = NSClassFromString(name);
+    if (sc) return class_getSuperclass(sc) == orig ? sc : Nil;
+    sc = objc_allocateClassPair(orig, name.UTF8String, 0);
+    if (!sc) return Nil;
+    struct { SEL s; IMP i; } ms[] = {
+        {@selector(class), (IMP)WCGPinClassGet}, {@selector(setFrame:), (IMP)WCGPinSetFrame}, {@selector(setCenter:), (IMP)WCGPinSetCenter},
+        {@selector(setHidden:), (IMP)WCGPinSetHidden}, {@selector(setAlpha:), (IMP)WCGPinSetAlpha}, {@selector(setBackgroundColor:), (IMP)WCGPinSetBg},
+    };
+    for (size_t i = 0; i < sizeof(ms) / sizeof(ms[0]); i++) {
+        Method m = class_getInstanceMethod(orig, ms[i].s);
+        if (!m) { objc_disposeClassPair(sc); return Nil; }
+        class_addMethod(sc, ms[i].s, ms[i].i, method_getTypeEncoding(m));
+    }
+    objc_registerClassPair(sc);
+    return sc;
+}
+// 有就返回策略（create = YES 时没有就换 isa 并新建；换不了返回 nil）
+static WCGPinPolicy *WCGPinPolicyOf(UIView *v, BOOL create) {
+    if (!v) return nil;
+    WCGPinPolicy *p = objc_getAssociatedObject(v, &kWCGPinKey);
+    if (p || !create) return p;
+    Class cur = object_getClass(v);
+    const char *cn = class_getName(cur);
+    if (strncmp(cn, "WCGPin_", 7) != 0) {
+        if (strncmp(cn, "NSKVONotifying_", 15) == 0 || cur != [v class]) return nil;   // 已经被 KVO / 别人换过 isa：不钉
+        Class sc = WCGPinSubclassFor(cur);
+        if (!sc) return nil;
+        object_setClass(v, sc);
+    }
+    p = [WCGPinPolicy new];
+    objc_setAssociatedObject(v, &kWCGPinKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return p;
+}
+static void WCGPinMaybeDrop(UIView *v, WCGPinPolicy *p) {
+    if (p.mask || p.invisible || p.onHidden) return;
+    objc_setAssociatedObject(v, &kWCGPinKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    Class cur = object_getClass(v);
+    if (strncmp(class_getName(cur), "WCGPin_", 7) == 0) object_setClass(v, class_getSuperclass(cur));
+}
+BOOL WCGPinFrame(UIView *v, NSUInteger mask, CGRect r) {
+    WCGPinPolicy *p = WCGPinPolicyOf(v, mask != 0);
+    if (!p) return NO;
+    p.mask = mask; p.rect = r;
+    if (!mask) WCGPinMaybeDrop(v, p);
+    else { CGRect f = v.frame, nf = WCGPinAdjust(p, f); if (!CGRectEqualToRect(f, nf)) v.frame = nf; }
+    return YES;
+}
+BOOL WCGPinInvisible(UIView *v, BOOL on) {
+    WCGPinPolicy *p = WCGPinPolicyOf(v, on);
+    if (!p) return !on;
+    if (on && !p.invisible) {
+        p.wHidden = v.hidden; p.wAlpha = v.alpha; p.wBg = v.backgroundColor;
+        p.invisible = YES;
+        v.hidden = YES; v.alpha = 0; v.backgroundColor = [UIColor clearColor];   // 经过覆盖的方法，记下的是上面那组原值
+        v.layer.hidden = YES;
+    } else if (!on && p.invisible) {
+        p.invisible = NO;
+        v.backgroundColor = p.wBg; v.alpha = p.wAlpha; v.hidden = p.wHidden;
+        WCGPinMaybeDrop(v, p);
+    }
+    return YES;
+}
+BOOL WCGPinIsInvisible(UIView *v) { WCGPinPolicy *p = v ? objc_getAssociatedObject(v, &kWCGPinKey) : nil; return p.invisible; }
+BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v)) {
+    WCGPinPolicy *p = WCGPinPolicyOf(v, cb != nil);
+    if (!p) return cb == nil;
+    p.onHidden = cb;
+    if (!cb) WCGPinMaybeDrop(v, p);
+    return YES;
 }

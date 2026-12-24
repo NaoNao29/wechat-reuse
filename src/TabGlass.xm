@@ -339,14 +339,15 @@ static NSInteger WCGTabCSelIndex(UIView *cont, NSArray *items, NSString **via) {
     *via = known ? @"item(none)" : @"none";
     return -1;
 }
+// 0.1-2d 第 6 项：胶囊高度固定（有 home 条 62，没有 56），只按窗口安全区算，贴容器底边；0.1-2c 按容器高算，微信把容器在 90 / 83 之间来回设，
+// 胶囊就在 66 / 59 之间跳（诊断 cap= 两种高度交替）。
 static CGRect WCGTabCCapsule(UIView *cont) {
     CGFloat W = cont.bounds.size.width, H = cont.bounds.size.height;
-    CGFloat sb = MAX(cont.safeAreaInsets.bottom, cont.window.safeAreaInsets.bottom);
-    if (H - sb < 30) sb = MAX(0, H - 49);   // 容器不含安全区
-    CGFloat itemH = MAX(30, H - sb);
+    CGFloat sb = cont.window ? cont.window.safeAreaInsets.bottom : cont.safeAreaInsets.bottom;
+    CGFloat capH = sb > 0 ? 62 : 56;
     CGFloat bm = sb > 0 ? MAX(8, sb - 13) : 8;
-    CGFloat capH = MIN(itemH + 10, H - bm + (sb > 0 ? 0 : 6));
-    return CGRectMake(16, H - bm - capH, W - 32, capH);
+    CGFloat y = MAX(0, H - bm - capH);
+    return CGRectMake(16, y, W - 32, MIN(capH, H));
 }
 static void WCGTabCPillMove(UIView *cont, BOOL animated) {
     UIView *pill = WCGTabSub(cont, kWCGTagTabPill);
@@ -396,13 +397,36 @@ static void WCGTabCTreeDump(UIView *cont) {
     }
     WCGDiagLog(ms);
 }
+// 0.1-2d：排完后的树（hidden / alpha / frame / 钉住）记一次
+static void WCGTabCPostDump(UIView *cont) {
+    static BOOL logged = NO;
+    if (logged) return;
+    logged = YES;
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"tab glass custom post tree cls=%@ frame=%@ clip=%d sb=%.0f:", NSStringFromClass([cont class]), NSStringFromCGRect(cont.frame), cont.clipsToBounds, cont.window.safeAreaInsets.bottom];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:@[cont, @0]];
+    int n = 0;
+    while (st.count && n < 40 && ms.length < 4000) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int dd = [e[1] intValue];
+        if (x != cont) {
+            n++;
+            [ms appendFormat:@"\n  %*s%@%@ tag=%ld%@ a=%.2f%@%@", dd * 2, "", NSStringFromClass([x class]), NSStringFromCGRect(x.frame), (long)x.tag, x.hidden ? @" H" : @"", x.alpha,
+                WCGColorVisible(x.backgroundColor) ? @" bg" : @"", strncmp(class_getName(object_getClass(x)), "WCGPin_", 7) == 0 ? @" pin" : @""];
+        }
+        if (dd < 2) for (UIView *c in [x.subviews reverseObjectEnumerator]) [st addObject:@[c, @(dd + 1)]];
+    }
+    WCGDiagLog(ms);
+}
 static void WCGTabCRestore(UIView *cont) {
     NSMutableDictionary *sv = objc_getAssociatedObject(cont, &kWCGTabCSavedKey);
     if (!sv) return;
     [WCGTabSub(cont, kWCGTagTabGlass) removeFromSuperview];
     [WCGTabSub(cont, kWCGTagTabPill) removeFromSuperview];
     NSMapTable *hid = sv[@"hid"], *bg = sv[@"bg"], *bf = sv[@"bf"];
-    for (UIView *x in [[hid keyEnumerator] allObjects]) x.hidden = [[hid objectForKey:x] boolValue];
+    for (UIView *x in [(NSHashTable *)sv[@"pinItems"] allObjects]) WCGPinFrame(x, 0, CGRectZero);   // 0.1-2d：tab 项解钉
+    for (UIView *x in [(NSHashTable *)sv[@"pinBg"] allObjects]) WCGPinInvisible(x, NO);   // 0.1-2d：底解钉（换回微信最后想要的）
+    for (UIView *x in [[hid keyEnumerator] allObjects]) if (![(NSHashTable *)sv[@"pinBg"] containsObject:x]) x.hidden = [[hid objectForKey:x] boolValue];
+    if (sv[@"clip"]) cont.clipsToBounds = [sv[@"clip"] boolValue];
     for (UIView *x in [[bg keyEnumerator] allObjects]) { id c = [bg objectForKey:x]; x.backgroundColor = [c isKindOfClass:[UIColor class]] ? c : nil; }
     for (UIView *b in [[bf keyEnumerator] allObjects]) b.frame = [[bf objectForKey:b] CGRectValue];
     UITabBar *bar = WCGTabCBarOf(cont);
@@ -420,7 +444,8 @@ static void WCGTabCApply(UIView *cont) {
     WCGTabCTreeDump(cont);
     NSMutableDictionary *sv = objc_getAssociatedObject(cont, &kWCGTabCSavedKey);
     if (!sv) {
-        sv = [@{@"hid": [NSMapTable weakToStrongObjectsMapTable], @"bg": [NSMapTable weakToStrongObjectsMapTable], @"bf": [NSMapTable weakToStrongObjectsMapTable]} mutableCopy];
+        sv = [@{@"hid": [NSMapTable weakToStrongObjectsMapTable], @"bg": [NSMapTable weakToStrongObjectsMapTable], @"bf": [NSMapTable weakToStrongObjectsMapTable],
+                @"pinItems": [NSHashTable weakObjectsHashTable], @"pinBg": [NSHashTable weakObjectsHashTable], @"clip": @(cont.clipsToBounds)} mutableCopy];   // 0.1-2d：钉住的 tab 项 / 底、原 clipsToBounds
         UITabBar *b0 = WCGTabCBarOf(cont);
         if (b0) sv[@"tr"] = @(b0.translucent);
         objc_setAssociatedObject(cont, &kWCGTabCSavedKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -436,8 +461,11 @@ static void WCGTabCApply(UIView *cont) {
         for (UIView *x in v.subviews) {
             if (x == child || x == cont || x.tag == kWCGTagTabGlass || x.tag == kWCGTagTabPill || WCGTabIsItemView(x)) continue;
             BOOL bgLike = [NSStringFromClass([x class]) containsString:@"Background"] || (x.bounds.size.width >= W * 0.9 && !x.subviews.count) || (x.bounds.size.height <= 1.5 && x.bounds.size.width >= W * 0.5);
+            // 0.1-2d：容器自己里面：整宽、高 ≥ 60% 的底（设备树：UIView{0,0,440,90} > UIVisualEffectView，0.1-2c 因为它有子视图没认，玻璃垫在它下面看不见）、模糊视图
+            if (d == 0 && !bgLike) bgLike = (x.bounds.size.width >= W * 0.9 && x.bounds.size.height >= v.bounds.size.height * 0.6) || [x isKindOfClass:[UIVisualEffectView class]];
             if (!bgLike) continue;
             if (![hid objectForKey:x]) { if (x.hidden) continue; [hid setObject:@(x.hidden) forKey:x]; }
+            if (d == 0 && ![(NSHashTable *)sv[@"pinBg"] containsObject:x] && WCGPinInvisible(x, YES)) [(NSHashTable *)sv[@"pinBg"] addObject:x];   // 钉成隐身：微信切 tab 时设回去也没用
             if (!x.hidden) x.hidden = YES;
             hidN++;
         }
@@ -464,17 +492,27 @@ static void WCGTabCApply(UIView *cont) {
         }];
         [cont insertSubview:pill aboveSubview:g];
     }
-    if ([cont.subviews indexOfObject:g] != 0) [cont insertSubview:g atIndex:0];
-    if ([cont.subviews indexOfObject:pill] != 1) [cont insertSubview:pill atIndex:1];
+    // 0.1-2d：玻璃在（藏掉的）底上面、tab 项下面；选中胶囊在玻璃上面；玻璃一定看得见
+    UIView *fi = nil;
+    for (UIView *it in items) if (!fi || [cont.subviews indexOfObject:it] < [cont.subviews indexOfObject:fi]) fi = it;
+    if (fi) {
+        NSUInteger fk = [cont.subviews indexOfObject:fi], pk = [cont.subviews indexOfObject:pill], gk = [cont.subviews indexOfObject:g];
+        if (!(pk + 1 == fk && gk + 1 == pk)) { [cont insertSubview:g belowSubview:fi]; [cont insertSubview:pill belowSubview:fi]; }   // 顺序：…底（藏着）, 玻璃, 选中胶囊, tab 项…
+    }
+    if (g.hidden) g.hidden = NO;
+    if (g.alpha < 1) g.alpha = 1;
+    if (cont.clipsToBounds) cont.clipsToBounds = NO;
     WCGSetFrameIfNeeded(g, cap);
     if (fabs(g.layer.cornerRadius - cap.size.height / 2.0) > 0.1) g.layer.cornerRadius = cap.size.height / 2.0;
     // 3) tab 项等分挪进胶囊
     CGFloat slot = (cap.size.width - 12) / items.count;
     for (NSUInteger i = 0; i < items.count; i++) {
         UIView *b = items[i];
-        CGFloat bh = MIN(MAX(b.frame.size.height, 30), cap.size.height);
+        CGFloat bh = cap.size.height;   // 0.1-2d：固定高（不跟微信的 90 / 83 跳）
         CGRect f = CGRectMake(round(cap.origin.x + 6 + slot * i), round(cap.origin.y + (cap.size.height - bh) / 2.0), floor(slot), bh);
-        if (!CGRectEqualToRect(b.frame, f)) [bf setObject:[NSValue valueWithCGRect:b.frame] forKey:b];
+        if (!CGRectEqualToRect(b.frame, f) && ![bf objectForKey:b]) [bf setObject:[NSValue valueWithCGRect:b.frame] forKey:b];
+        // 0.1-2d：钉住（微信在 layoutSubviews 之外 setFrame 也挪不走）；钉不了就每次布局设
+        if (WCGPinFrame(b, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, f)) [(NSHashTable *)sv[@"pinItems"] addObject:b];
         WCGSetFrameIfNeeded(b, f);
         WCGPressAnimAttach(b, @[b]);   // 0.1-2c 第 6 项
         BOOL has = NO;
@@ -487,6 +525,7 @@ static void WCGTabCApply(UIView *cont) {
         }
     }
     WCGTabCPillMove(cont, NO);
+    WCGTabCPostDump(cont);   // 0.1-2d
     if (!sv[@"logged"]) {
         sv[@"logged"] = @YES;
         NSString *via = nil;

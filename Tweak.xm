@@ -162,6 +162,7 @@ NSString * const kWCGPluginVersion = @"0.1-2";   // 0.1-2：control 0.12.0。0.1
     NSInteger migrated = WCGMigrateLegacyPrefs();   // 0.0-9：WeChatReuse* 旧键 → WCGlow*（只一次，旧键不动）
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     for (NSString *k in @[kWCGKeyRoomMembers, kWCGKeyRoomPending, kWCGKeyGroupLeaveTip]) if ([ud objectForKey:k]) WCGSetPref(k, nil);
+    if ([ud objectForKey:kWCGKeyBubbleGlassAlpha]) WCGSetPref(kWCGKeyBubbleGlassAlpha, nil);   // 0.1-2d：「我的气泡玻璃浓度」滑杆删了，存过的值清掉
     WCGPrefsSetup();   // 0.0-8：开关缓存的兜底失效
     WCGLazyHooksCheck();   // 0.0-8 B6：「新消息提示玻璃」「移除分割线」开着才装它们的钩子
     WCGDiagSetup();   // 0.0-8：诊断日志搬到 Caches 文件（旧键读进内存后删掉），进后台时写盘

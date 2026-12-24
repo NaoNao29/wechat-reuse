@@ -26,13 +26,15 @@ CGFloat WCGBubbleCornerRadius(void) { WCG_PREF_CACHED(CGFloat, WCGBubbleCornerRa
 // 0.1-2b：气泡液态玻璃（tag 63，默认关）
 static BOOL WCGBubbleGlassEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyBubbleGlass]; }
 BOOL WCGBubbleGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGBubbleGlassEnabledRead()); }
-// 0.1-2c：我的气泡玻璃浓度（0.2–1.0，默认 0.7；0.1-2b 是写死的 0.35 / 0.42，设备上我的字看不清）
-static CGFloat WCGBubbleGlassAlphaRead(void) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyBubbleGlassAlpha];
-    CGFloat a = v ? [v floatValue] : 0.7;
-    return MIN(MAX(a, 0.2), 1.0);
+// 0.1-2d 第 4 项：「我的气泡玻璃浓度」滑杆删掉（用户不要），我的气泡染色回到 0.1-2b 的 0.35 / 深色 0.42；%ctor 清掉存过的 WCGlowBubbleGlassAlpha。
+// 气泡文字颜色（玻璃模式，我的和对方的都管）：浅色 / 深色各一个键，空 = 自动，否则 "#RRGGBB"。
+static UIColor *WCGHexColor(NSString *hex);
+static UIColor *WCGBubbleTextCustomRead(BOOL dark) {
+    NSString *h = [[NSUserDefaults standardUserDefaults] stringForKey:dark ? kWCGKeyBubbleTextColorDark : kWCGKeyBubbleTextColorLight];
+    return h.length ? WCGHexColor(h) : nil;
 }
-CGFloat WCGBubbleGlassAlpha(void) { WCG_PREF_CACHED(CGFloat, WCGBubbleGlassAlphaRead()); }
+static UIColor *WCGBubbleTextCustomLight(void) { WCG_PREF_CACHED(UIColor *, WCGBubbleTextCustomRead(NO)); }
+static UIColor *WCGBubbleTextCustomDark(void) { WCG_PREF_CACHED(UIColor *, WCGBubbleTextCustomRead(YES)); }
 // 0.0-2：颜色分浅色/深色两套。浅色：默认（跟随微信）/预设/自定义；
 // 深色：自动（浅色选了预设就用它的深色版，自定义就自动压暗，默认就跟随微信）
 // /深色预设/自定义。存法：预设名，或 "#RRGGBB"。
@@ -135,12 +137,12 @@ static NSHashTable *WCGBubbleHiddenSet(UIView *cell) {
     }
     return t;
 }
-static void WCGBubbleTextColor(UIView *cell, BOOL want, BOOL dark);   // 0.1-2c
+static void WCGBubbleTextColor(UIView *cell, BOOL want, BOOL dark, BOOL isSelf);   // 0.1-2c；0.1-2d 加 isSelf
 static void WCGBubbleGrpLeave(UIView *cell);   // 0.1-2c
 static void WCGBubbleRestore(UIView *cell) {
     WCGBubbleGlassRemove(cell);   // 0.1-2b
     WCGBubbleGrpLeave(cell);   // 0.1-2c
-    WCGBubbleTextColor(cell, NO, NO);   // 0.1-2c
+    WCGBubbleTextColor(cell, NO, NO, NO);   // 0.1-2c
     CALayer *fill = objc_getAssociatedObject(cell, &kWCGBubbleFillKey);
     if (fill) {
         [fill removeFromSuperlayer];
@@ -206,7 +208,7 @@ static NSInteger WCGBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger *o
 static UIColor *WCGBubbleGlassTint(BOOL isSelf, BOOL dark) {
     if (!isSelf) return nil;
     UIColor *c = WCGBubbleCustomColor(YES, dark) ?: WCGHexColor(dark ? @"#3EB575" : @"#95EC69");
-    return [c colorWithAlphaComponent:WCGBubbleGlassAlpha()];   // 0.1-2c：滑杆
+    return [c colorWithAlphaComponent:dark ? 0.42 : 0.35];   // 0.1-2d：滑杆删掉，回到 0.1-2b 的值
 }
 // 0.1-2c：我的玻璃气泡文字颜色：按「染色 × 浓度 + 底（浅色当白、深色当深灰）」的亮度选黑 / 白；只在玻璃模式的我的气泡上改，
 // 别的情况（对方 / 关掉 / 复用成别的）换回原色。文字视图 = cell getRichTextView（核对）→ setTextColor:（核对）否则实例变量 _textColor / m_textColor（类型 @）。
@@ -231,28 +233,36 @@ static UIColor *WCGBubbleTextGet(UIView *rich) {
     } @catch (__unused NSException *e) {}
     return nil;
 }
-static void WCGBubbleTextColor(UIView *cell, BOOL want, BOOL dark) {
+// 0.1-2d：设了「气泡文字颜色」（浅色 / 深色，按 cell 的 userInterfaceStyle 选，和气泡玻璃 / 染色同一个 dark）→ 我的和对方的文字都用它；
+// 自动 → 我的气泡照 0.1-2c 按亮度选黑 / 白（浓度固定 0.35 / 0.42），对方的换回微信原色。
+static void WCGBubbleTextColor(UIView *cell, BOOL want, BOOL dark, BOOL isSelf) {
     UIView *rich = nil;
     @try { if ([cell respondsToSelector:@selector(getRichTextView)]) rich = [(id)cell getRichTextView]; } @catch (__unused NSException *e) { rich = nil; }
     if (![rich isKindOfClass:[UIView class]]) return;
     UIColor *orig = objc_getAssociatedObject(rich, &kWCGBubbleTextOrigKey);
-    if (!want) {
+    UIColor *custom = want ? (dark ? WCGBubbleTextCustomDark() : WCGBubbleTextCustomLight()) : nil;
+    if (!want || (!custom && !isSelf)) {
         if (orig) { @try { WCGBubbleTextSet(rich, orig); } @catch (__unused NSException *e) {} objc_setAssociatedObject(rich, &kWCGBubbleTextOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         return;
     }
-    UIColor *tint = WCGBubbleCustomColor(YES, dark) ?: WCGHexColor(dark ? @"#3EB575" : @"#95EC69");
-    CGFloat r = 0, g = 0, b = 0, a = 0;
-    [[tint resolvedColorWithTraitCollection:cell.traitCollection] getRed:&r green:&g blue:&b alpha:&a];
-    CGFloat L = 0.2126 * r + 0.7152 * g + 0.0722 * b, k = WCGBubbleGlassAlpha();
-    CGFloat eff = k * L + (1 - k) * (dark ? 0.15 : 0.92);
-    UIColor *want2 = eff > 0.55 ? [UIColor blackColor] : [UIColor whiteColor];
+    UIColor *want2 = custom;
+    CGFloat eff = -1;
+    if (!want2) {
+        UIColor *tint = WCGBubbleCustomColor(YES, dark) ?: WCGHexColor(dark ? @"#3EB575" : @"#95EC69");
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        [[tint resolvedColorWithTraitCollection:cell.traitCollection] getRed:&r green:&g blue:&b alpha:&a];
+        CGFloat L = 0.2126 * r + 0.7152 * g + 0.0722 * b, k = dark ? 0.42 : 0.35;   // 0.1-2d：浓度回到 0.1-2b 的固定值
+        eff = k * L + (1 - k) * (dark ? 0.15 : 0.92);
+        want2 = eff > 0.55 ? [UIColor blackColor] : [UIColor whiteColor];
+    }
     UIColor *cur = WCGBubbleTextGet(rich);
     if (cur && [cur isEqual:want2]) return;
     if (!orig && cur) objc_setAssociatedObject(rich, &kWCGBubbleTextOrigKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *via = nil;
     @try { via = WCGBubbleTextSet(rich, want2); } @catch (__unused NSException *e) { via = nil; }
     static int logN = 0;
-    if (logN < 3) { logN++; WCGDiagLog([NSString stringWithFormat:@"bubble glass text cls=%@ via=%@ eff=%.2f color=%@", NSStringFromClass([rich class]), via ?: @"none", eff, eff > 0.55 ? @"black" : @"white"]); }
+    if (logN < 4) { logN++; WCGDiagLog([NSString stringWithFormat:@"bubble glass text cls=%@ via=%@ src=%@ self=%d dark=%d eff=%.2f color=%@", NSStringFromClass([rich class]), via ?: @"none", custom ? @"custom" : @"auto", isSelf, dark, eff,
+        custom ? [[NSUserDefaults standardUserDefaults] stringForKey:dark ? kWCGKeyBubbleTextColorDark : kWCGKeyBubbleTextColorLight] : (eff > 0.55 ? @"black" : @"white")]); }
 }
 static UIVisualEffectView *WCGBubbleGlassMake(UIColor *tint, NSString **via) {
     UIVisualEffect *eff = nil;
@@ -602,7 +612,7 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
             @try { WCGBubbleGlassPlace(cell, host, low, drawR, rad, corners, isSender, dark); } @catch (__unused NSException *e) {}
         }
         [CATransaction commit];
-        @try { WCGBubbleTextColor(cell, isSender, dark); } @catch (__unused NSException *e) {}   // 0.1-2c
+        @try { WCGBubbleTextColor(cell, YES, dark, isSender); } @catch (__unused NSException *e) {}   // 0.1-2c；0.1-2d：对方气泡也可能要改（自定义文字颜色）
         NSHashTable *hid = WCGBubbleHiddenSet(cell);
         for (UIView *v in hid.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;
         [hid removeAllObjects];
@@ -611,7 +621,7 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     }
     WCGBubbleGlassRemove(cell);   // 0.1-2b：只开圆角气泡
     WCGBubbleGrpLeave(cell);   // 0.1-2c
-    WCGBubbleTextColor(cell, NO, NO);   // 0.1-2c
+    WCGBubbleTextColor(cell, NO, NO, NO);   // 0.1-2c
     if (!fill || fill.superlayer != host.layer) {
         [fill removeFromSuperlayer];
         fill = [CALayer layer];

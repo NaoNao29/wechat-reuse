@@ -6,6 +6,8 @@
 
 // 本文件内部的前置声明（原来在 Tweak.xm 开头）
 static void WCGChatInputGlassApply(UIView *tool);  // r25
+static void WCGInMsgUnpin(UIView *tool);   // 0.1-2d
+static void WCGInTalkRestore(UIView *tool);   // 0.1-2d
 
 NSString *gWCGSearchLastCategory = nil;   // r16：最近打开的第一层功能子页标题（回到查找时重新打开）
 // r24：卡片内容层（9456）属于套进来的聊天页吗
@@ -110,6 +112,8 @@ static void WCGChatInputGlassOff(UIView *tool) {
     BOOL touched = objc_getAssociatedObject(tool, &kWCGInGlassTouchedKey) != nil;
     if (!m && !touched) return;
     objc_setAssociatedObject(tool, &kWCGInGlassTouchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGInTalkRestore(tool);   // 0.1-2d 第 2 项
+    WCGInMsgUnpin(tool);   // 0.1-2d
     for (UIView *x in [[m keyEnumerator] allObjects]) {
         NSDictionary *d = [m objectForKey:x];
         x.alpha = [d[@"a"] doubleValue];
@@ -190,12 +194,212 @@ static void WCGInSetCenter(UIView *v, CGPoint toolPt, UIView *tool) {
     CGPoint c = [tool convertPoint:toolPt toView:v.superview];
     if (fabs(v.center.x - c.x) > 0.5 || fabs(v.center.y - c.y) > 0.5) v.center = c;
 }
+// 0.1-2d 第 1 项：设备截图（键盘弹起）：光标贴着胶囊左边、听写麦克风和表情跑到胶囊右边外面——微信在 layoutSubviews 之外（键盘弹起 / 打字）
+// 又把表情和输入框直接 setFrame 回原位（表情中心回到 362，诊断里我们排的是 350）。现在：
+//   • 表情右边离胶囊右边 10pt（中心 = 胶囊右 − 10 − 宽/2），输入框左边 = 胶囊左 + 10、右边 = 表情左 − 4（听写麦克风在文字视图里面靠右，跟着输入框宽度留在胶囊里）；
+//   • 文字视图（MMTextView）：右边不超过输入框；textContainerInset.left 调到光标离胶囊左边约 16pt（原值记着，换回）；
+//   • 表情（中心 X/Y）、输入框（X / 宽）、文字视图（宽）用 WCGPinFrame 钉住，微信布局之外再设 frame 也挪不走；KVO 过钉不了就照旧每次布局排。
+static char kWCGInPinnedKey;   // 输入栏上：钉过 / 改过 inset 的视图（弱）
+static char kWCGInInsetKey;    // 文字视图上：原 textContainerInset
+static void WCGInPinNote(UIView *tool, UIView *v) {
+    NSHashTable *h = objc_getAssociatedObject(tool, &kWCGInPinnedKey);
+    if (!h) { h = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(tool, &kWCGInPinnedKey, h, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    [h addObject:v];
+}
+// 解钉、inset 换回，让微信重新排（关掉 / 不再用「信息」排法时）
+static void WCGInMsgUnpin(UIView *tool) {
+    NSHashTable *h = objc_getAssociatedObject(tool, &kWCGInPinnedKey);
+    if (!h.count) return;
+    for (UIView *v in h.allObjects) {
+        WCGPinFrame(v, 0, CGRectZero);
+        WCGPinOnHidden(v, nil);
+        NSValue *iv = objc_getAssociatedObject(v, &kWCGInInsetKey);
+        if (iv && [v isKindOfClass:[UITextView class]]) ((UITextView *)v).textContainerInset = iv.UIEdgeInsetsValue;
+        objc_setAssociatedObject(v, &kWCGInInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [h removeAllObjects];
+    [tool setNeedsLayout];
+}
+// 钉住（钉不了就直接设）：r 是父视图坐标
+static void WCGInPinOrSet(UIView *tool, UIView *v, NSUInteger mask, CGRect r) {
+    if (!v) return;
+    if (WCGPinFrame(v, mask, r)) { WCGInPinNote(tool, v); return; }
+    CGRect f = v.frame;
+    if (mask & kWCGPinX) f.origin.x = r.origin.x;
+    if (mask & kWCGPinW) f.size.width = r.size.width;
+    if (mask & kWCGPinCX) f.origin.x = CGRectGetMidX(r) - f.size.width / 2.0;
+    if (mask & kWCGPinCY) f.origin.y = CGRectGetMidY(r) - f.size.height / 2.0;
+    WCGSetFrameIfNeeded(v, f);
+}
+// 文字视图：右边不出输入框；光标离胶囊左边 16pt
+static void WCGInTextInset(UIView *tool, UIView *grow, CGRect pill) {
+    UITextView *tv = WCGFindTextViewInView(grow);
+    if (!tv || !tv.superview) return;
+    CGRect tr = [tv.superview convertRect:tv.frame toView:grow];
+    if (CGRectGetMaxX(tr) > grow.bounds.size.width + 0.5 && tr.origin.x < grow.bounds.size.width - 40) {
+        CGRect w = [grow convertRect:CGRectMake(tr.origin.x, tr.origin.y, grow.bounds.size.width - tr.origin.x, tr.size.height) toView:tv.superview];
+        WCGInPinOrSet(tool, tv, kWCGPinW, w);
+    }
+    if (!objc_getAssociatedObject(tv, &kWCGInInsetKey)) objc_setAssociatedObject(tv, &kWCGInInsetKey, [NSValue valueWithUIEdgeInsets:tv.textContainerInset], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGInPinNote(tool, tv);
+    CGFloat tvX = [tv convertPoint:CGPointZero toView:tool].x;
+    UIEdgeInsets in = tv.textContainerInset;
+    CGFloat want = MAX(0, round(pill.origin.x + 16 - tvX - tv.textContainer.lineFragmentPadding));
+    if (fabs(in.left - want) > 0.5) { in.left = want; tv.textContainerInset = in; }
+}
 // 返回胶囊（输入栏坐标）；不排返回 CGRectNull
-static CGRect WCGInMsgLayout(UIView *tool, UIView *voice, UIView *emoji, UIView *plus, UIView *grow) {
-    if (!grow.superview || !emoji.superview) return CGRectNull;
+// ================= 0.1-2d 第 2 项：语音模式（按住 说话）=================
+// 设备截图：切到语音后「按住 说话」按钮带着自己的白色圆角底、原 frame，歪着压在我们的玻璃胶囊上；表情也压在右边。
+// 认法：输入栏下 ≤ 3 层、看得见、不是输入框 / 三颗按钮 / 我们的视图：宽 ≥ 100、高 28–64、竖直中心和语音按钮差 ≤ 24；
+// 类名含 Record / Voice / Talk / Speak / Hold 或按钮标题含「说话」优先，再按宽。找到了 = 语音模式（不看输入框 hidden，微信可能只是挪走 / 盖住它）。
+// 语音模式：它的底色 / 边框 / 阴影 / 背景图 / 按钮 configuration 的背景 / 铺满它的图片子视图清掉（原值记在它身上），标题居中，frame 钉成胶囊去掉表情区；
+// 触摸处理一概不碰。切回键盘（它不见了）/ 关掉：原值和原 frame 换回、解钉。切换时机：语音按钮 TouchUpInside（马上 + 0.3 秒）、
+// 输入框 / 它的 hidden 变了（WCGPinOnHidden）、MMInputToolView layoutSubviews（照旧）。
+static char kWCGInTalkSavedKey;   // 按住说话按钮上：@{bg, bw, so, f, imgs(NSMapTable 视图 → alpha), bgi(状态 → 图), al, cfg}
+static char kWCGInTalkRefKey;     // 输入栏上：WCGWeakBox（现在处理着的按住说话按钮）
+static char kWCGInVoiceTrigKey;   // 语音按钮上：WCGWeakBox（它的输入栏）
+static UIView *WCGInTalkFind(UIView *tool, UIView *grow, NSArray *skip, UIView *voice) {
+    UIView *best = nil;
+    int bestScore = -1;
+    CGFloat refY = voice ? [voice.superview convertPoint:voice.center toView:tool].y : NAN;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[tool, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 400) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != tool) {
+            if (x.hidden || x.alpha < 0.01 || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR26) || x == grow || [skip containsObject:x]) continue;
+            if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[UITextView class]]) continue;
+            BOOL holder = grow && [grow isDescendantOfView:x];   // 包着输入框 / 按钮的容器不算，往里找
+            for (UIView *k in skip) if (!holder && [k isDescendantOfView:x]) holder = YES;
+            CGRect r = [x.superview convertRect:x.frame toView:tool];
+            BOOL row = isnan(refY) ? YES : fabs(CGRectGetMidY(r) - refY) <= 24;
+            if (!holder && row && r.size.width >= 100 && r.size.width <= tool.bounds.size.width - 60 && r.size.height >= 28 && r.size.height <= 64) {
+                NSString *cn = NSStringFromClass([x class]);
+                int sc = 0;
+                for (NSString *k in @[@"Record", @"Voice", @"Talk", @"Speak", @"Hold"]) if ([cn rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) { sc += 2; break; }
+                if ([x isKindOfClass:[UIButton class]]) {
+                    NSString *t = nil;
+                    @try { t = [(UIButton *)x titleForState:UIControlStateNormal] ?: ((UIButton *)x).titleLabel.text; } @catch (__unused NSException *ex) { t = nil; }
+                    if ([t containsString:@"说话"] || [t containsString:@"说"]) sc += 3;
+                }
+                if (!sc) for (UIView *c in x.subviews) if ([c isKindOfClass:[UILabel class]] && [((UILabel *)c).text containsString:@"说话"]) { sc += 3; break; }
+                if ([x isKindOfClass:[UIControl class]]) sc += 1;
+                if (sc < 1) continue;   // 普通容器 / 装饰视图不算
+                if (sc > bestScore || (sc == bestScore && r.size.width > best.bounds.size.width)) { best = x; bestScore = sc; }
+                continue;   // 不进它里面
+            }
+        }
+        if (d < 3) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    return best;
+}
+static void WCGInTalkStyle(UIView *t) {
+    NSMutableDictionary *d = objc_getAssociatedObject(t, &kWCGInTalkSavedKey);
+    UIButton *b = [t isKindOfClass:[UIButton class]] ? (UIButton *)t : nil;
+    if (!d) {
+        d = [NSMutableDictionary dictionary];
+        d[@"bg"] = t.backgroundColor ?: [NSNull null];
+        d[@"bw"] = @(t.layer.borderWidth); d[@"so"] = @(t.layer.shadowOpacity);
+        d[@"f"] = [NSValue valueWithCGRect:t.frame];
+        d[@"imgs"] = [NSMapTable weakToStrongObjectsMapTable];
+        if (b) {
+            NSMutableDictionary *bi = [NSMutableDictionary dictionary];
+            for (NSNumber *st in @[@(UIControlStateNormal), @(UIControlStateHighlighted), @(UIControlStateSelected)]) { UIImage *im = [b backgroundImageForState:st.unsignedIntegerValue]; if (im) bi[st] = im; }
+            d[@"bgi"] = bi;
+            d[@"al"] = @(b.contentHorizontalAlignment);
+            if (@available(iOS 15.0, *)) { if (b.configuration) d[@"cfg"] = b.configuration; }
+        }
+        objc_setAssociatedObject(t, &kWCGInTalkSavedKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (WCGColorVisible(t.backgroundColor)) t.backgroundColor = [UIColor clearColor];
+    if (t.layer.borderWidth > 0) t.layer.borderWidth = 0;
+    if (t.layer.shadowOpacity > 0) t.layer.shadowOpacity = 0;
+    if (b) {
+        for (NSNumber *st in @[@(UIControlStateNormal), @(UIControlStateHighlighted), @(UIControlStateSelected)]) if ([b backgroundImageForState:st.unsignedIntegerValue]) [b setBackgroundImage:nil forState:st.unsignedIntegerValue];
+        if (b.contentHorizontalAlignment != UIControlContentHorizontalAlignmentCenter) b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+        if (@available(iOS 15.0, *)) {
+            UIButtonConfiguration *c = b.configuration;
+            if (c && (WCGColorVisible(c.background.backgroundColor) || c.background.image || c.background.strokeWidth > 0)) {
+                c = [c copy];
+                c.background.backgroundColor = [UIColor clearColor]; c.background.image = nil; c.background.strokeWidth = 0;
+                b.configuration = c;
+            }
+        }
+    }
+    // 铺满它的底（图片 / 有底色的普通视图）：图片 alpha 0、底色清；文字 / 按钮自己的 titleLabel / imageView 不碰
+    NSMapTable *imgs = d[@"imgs"];
+    CGSize z = t.bounds.size;
+    UILabel *lab = nil;
+    for (UIView *c in t.subviews) {
+        if ([c isKindOfClass:[UILabel class]]) { if (!lab) lab = (UILabel *)c; continue; }
+        if (b && (c == b.titleLabel || c == b.imageView)) continue;
+        if (c.bounds.size.width < z.width * 0.8 || c.bounds.size.height < z.height * 0.6) continue;
+        if ([c isKindOfClass:[UIImageView class]] || (!c.subviews.count && WCGColorVisible(c.backgroundColor))) {
+            if (![imgs objectForKey:c]) [imgs setObject:@[@(c.alpha), c.backgroundColor ?: [NSNull null]] forKey:c];
+            if (c.alpha > 0.001) c.alpha = 0;
+        }
+    }
+    if (!b && lab) {   // 不是按钮：标签居中
+        if (lab.textAlignment != NSTextAlignmentCenter) lab.textAlignment = NSTextAlignmentCenter;
+        CGPoint c = CGPointMake(CGRectGetMidX(t.bounds), CGRectGetMidY(t.bounds));
+        if (fabs(lab.center.x - c.x) > 0.5 || fabs(lab.center.y - c.y) > 0.5) lab.center = c;
+    }
+}
+static void WCGInTalkRestore(UIView *tool) {
+    WCGWeakBox *bx = objc_getAssociatedObject(tool, &kWCGInTalkRefKey);
+    UIView *t = bx.view;
+    objc_setAssociatedObject(tool, &kWCGInTalkRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!t) return;
+    WCGPinFrame(t, 0, CGRectZero);
+    WCGPinOnHidden(t, nil);
+    NSDictionary *d = objc_getAssociatedObject(t, &kWCGInTalkSavedKey);
+    if (!d) return;
+    id bg = d[@"bg"];
+    t.backgroundColor = [bg isKindOfClass:[UIColor class]] ? bg : nil;
+    t.layer.borderWidth = [d[@"bw"] doubleValue]; t.layer.shadowOpacity = [d[@"so"] floatValue];
+    t.frame = [d[@"f"] CGRectValue];
+    if ([t isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)t;
+        NSDictionary *bi = d[@"bgi"];
+        for (NSNumber *st in bi) [b setBackgroundImage:bi[st] forState:st.unsignedIntegerValue];
+        b.contentHorizontalAlignment = (UIControlContentHorizontalAlignment)[d[@"al"] integerValue];
+        if (@available(iOS 15.0, *)) { if (d[@"cfg"]) b.configuration = d[@"cfg"]; }
+    }
+    NSMapTable *imgs = d[@"imgs"];
+    for (UIView *c in [[imgs keyEnumerator] allObjects]) { NSArray *v = [imgs objectForKey:c]; c.alpha = [v[0] doubleValue]; }
+    UIView *g = d[@"ga"] ? WCGInputGrowView(tool) : nil;
+    if (g && [d[@"gv"] pointerValue] == (__bridge void *)g) g.alpha = [d[@"ga"] doubleValue];
+    objc_setAssociatedObject(t, &kWCGInTalkSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [t setNeedsLayout];
+    static int rn = 0;
+    if (rn++ < 4) WCGDiagLog([NSString stringWithFormat:@"chat input voice restore talk=%@", NSStringFromClass([t class])]);
+}
+@interface WCGInVoiceTrig : NSObject
++ (instancetype)shared;
+@end
+@implementation WCGInVoiceTrig
++ (instancetype)shared { static WCGInVoiceTrig *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [WCGInVoiceTrig new]; }); return t; }
+- (void)tap:(UIView *)b {
+    WCGWeakBox *bx = objc_getAssociatedObject(b, &kWCGInVoiceTrigKey);
+    __weak UIView *wt = bx.view;
+    for (int k = 0; k < 2; k++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(k * 0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ UIView *t = wt; if (t) { @try { WCGChatInputGlassApplyEx(t, nil); } @catch (__unused NSException *e) {} } });
+    }
+}
+@end
+// 0.1-2d 第 2 项：talk = 「按住 说话」按钮（语音模式）：胶囊高 48、竖直中心跟着它；它铺满胶囊去掉右边表情区（钉 X/Y/宽/高），输入框不动
+static CGRect WCGInMsgLayout(UIView *tool, UIView *voice, UIView *emoji, UIView *plus, UIView *grow, UIView *talk) {
+    UIView *fv = talk ?: grow;
+    if (!fv.superview || !emoji.superview) return CGRectNull;
     CGFloat W = tool.bounds.size.width, side = 48, m = 10, gap = 8;
-    CGRect g = [grow.superview convertRect:grow.frame toView:tool];
+    CGRect g = [fv.superview convertRect:fv.frame toView:tool];
     if (g.size.height < 20) return CGRectNull;
+    if (talk) {   // 我们钉过它的 frame：竖直中心用记着的原 frame（不然会跟着自己漂）
+        NSDictionary *td = objc_getAssociatedObject(talk, &kWCGInTalkSavedKey);
+        if (td[@"f"]) g = [talk.superview convertRect:[td[@"f"] CGRectValue] toView:tool];
+        g.size.height = MIN(g.size.height, side - 8);
+    }
     CGFloat pillH = MAX(side, g.size.height + 8);
     CGFloat pillY = (g.size.height + 8 <= side) ? CGRectGetMidY(g) - side / 2.0 : g.origin.y - 4;
     CGFloat leftX = voice ? m + side + gap : m;
@@ -205,11 +409,21 @@ static CGRect WCGInMsgLayout(UIView *tool, UIView *voice, UIView *emoji, UIView 
     CGFloat cy = CGRectGetMaxY(pill) - side / 2.0;   // 多行时按钮跟最后一行
     if (voice) WCGInSetCenter(voice, CGPointMake(m + side / 2.0, cy), tool);
     if (plus) WCGInSetCenter(plus, CGPointMake(W - m - side / 2.0, cy), tool);
-    WCGInSetCenter(emoji, CGPointMake(CGRectGetMaxX(pill) - 24, cy), tool);
-    // 输入框缩短：右边留出表情按钮（字不会跑到表情底下）
-    CGRect ng = CGRectMake(pill.origin.x + 6, g.origin.y, CGRectGetMaxX(pill) - 46 - (pill.origin.x + 6), g.size.height);
-    CGRect ngs = [tool convertRect:ng toView:grow.superview];
-    if (fabs(grow.frame.origin.x - ngs.origin.x) > 0.5 || fabs(grow.frame.size.width - ngs.size.width) > 0.5) grow.frame = ngs;
+    // 0.1-2d：表情右边离胶囊右边 10pt（钉住）
+    CGFloat ew = MAX(20, emoji.bounds.size.width);
+    CGPoint ec = [tool convertPoint:CGPointMake(CGRectGetMaxX(pill) - 10 - ew / 2.0, cy) toView:emoji.superview];
+    WCGInPinOrSet(tool, emoji, kWCGPinCX | kWCGPinCY, CGRectMake(ec.x, ec.y, 0, 0));
+    if (talk) {   // 0.1-2d 第 2 项：按住说话铺满胶囊（去掉表情区）
+        CGRect tr = [tool convertRect:CGRectMake(pill.origin.x, pill.origin.y, CGRectGetMaxX(pill) - 10 - ew - 4 - pill.origin.x, pill.size.height) toView:talk.superview];
+        WCGInPinOrSet(tool, talk, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, tr);
+        if (!(talk.frame.size.width == tr.size.width && talk.frame.size.height == tr.size.height)) WCGSetFrameIfNeeded(talk, tr);   // 钉不了：直接设
+        return pill;
+    }
+    // 输入框：左 = 胶囊左 + 10，右 = 表情左 − 4（字和听写麦克风不会跑到表情底下 / 胶囊外面；钉住 X 和宽）
+    CGFloat gl = pill.origin.x + 10, gr = CGRectGetMaxX(pill) - 10 - ew - 4;
+    CGRect ngs = [tool convertRect:CGRectMake(gl, g.origin.y, gr - gl, g.size.height) toView:grow.superview];
+    WCGInPinOrSet(tool, grow, kWCGPinX | kWCGPinW, ngs);
+    WCGInTextInset(tool, grow, pill);
     return pill;
 }
 static void WCGChatInputGlassApply(UIView *tool) { WCGChatInputGlassApplyEx(tool, nil); }
@@ -284,12 +498,47 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     }
     // 0.1-2c：聊天页液态玻璃：iOS 26「信息」式排法
     CGRect msgPill = CGRectNull;
-    if ([gate isEqualToString:@"chatglass"] && grow && !grow.hidden && grow.alpha >= 0.01 && emoji) {
-        @try { msgPill = WCGInMsgLayout(tool, voice, emoji, plus, grow); } @catch (__unused NSException *e) { msgPill = CGRectNull; }
+    UIView *talk = nil;   // 0.1-2d 第 2 项：语音模式的「按住 说话」
+    if ([gate isEqualToString:@"chatglass"] && grow && emoji) {
+        @try {
+            NSMutableArray *skip = [NSMutableArray arrayWithArray:glassBtns];
+            for (UIView *c in cands) [skip addObject:c];
+            talk = WCGInTalkFind(tool, grow, skip, voice);
+            if (talk) {
+                WCGWeakBox *ob = objc_getAssociatedObject(tool, &kWCGInTalkRefKey);
+                if (ob.view && ob.view != talk) WCGInTalkRestore(tool);
+                WCGInTalkStyle(talk);
+                // 按住说话没了白底：盖在下面的输入框（草稿字 / 光标）淡掉，切回键盘换回（只动 alpha，不动 hidden，微信切回时 becomeFirstResponder 不受影响）
+                NSMutableDictionary *td = objc_getAssociatedObject(talk, &kWCGInTalkSavedKey);
+                if (td && !td[@"ga"] && grow.alpha >= 0.01) { td[@"ga"] = @(grow.alpha); td[@"gv"] = [NSValue valueWithPointer:(__bridge const void *)grow]; }
+                if (td[@"ga"] && grow.alpha > 0.001) grow.alpha = 0;
+                WCGWeakBox *nb2 = [WCGWeakBox new]; nb2.view = talk;
+                objc_setAssociatedObject(tool, &kWCGInTalkRefKey, nb2, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                msgPill = WCGInMsgLayout(tool, voice, emoji, plus, grow, talk);
+                static int vn = 0;
+                if (vn < 4) { vn++; WCGDiagLog([NSString stringWithFormat:@"chat input voice on talk=%@ frame=%@ pill=%@ pinned=%d growHid=%d growA=%.2f", NSStringFromClass([talk class]), NSStringFromCGRect(talk.frame), NSStringFromCGRect(msgPill),
+                    objc_getAssociatedObject(talk, &kWCGInTalkSavedKey) != nil && [(NSHashTable *)objc_getAssociatedObject(tool, &kWCGInPinnedKey) containsObject:talk], grow.hidden, grow.alpha]); }
+            } else {
+                WCGInTalkRestore(tool);
+                if (!grow.hidden && grow.alpha >= 0.01) msgPill = WCGInMsgLayout(tool, voice, emoji, plus, grow, nil);
+            }
+        } @catch (__unused NSException *e) { msgPill = CGRectNull; }
     }
     BOOL msgStyle = !CGRectIsNull(msgPill);
+    if (!msgStyle) { WCGInTalkRestore(tool); WCGInMsgUnpin(tool); }   // 0.1-2d：不再用「信息」排法：解钉、inset 换回、按住说话换回
+    if (msgStyle && voice) {   // 0.1-2d 第 2 项：切语音 / 键盘的时机
+        if ([voice isKindOfClass:[UIControl class]] && !objc_getAssociatedObject(voice, &kWCGInVoiceTrigKey)) [(UIControl *)voice addTarget:[WCGInVoiceTrig shared] action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+        WCGWeakBox *vb = [WCGWeakBox new]; vb.view = tool;
+        objc_setAssociatedObject(voice, &kWCGInVoiceTrigKey, vb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *wtool = tool;
+        void (^cb)(UIView *) = ^(__unused UIView *v) { UIView *t = wtool; if (t) WCGChatInputGlassApplyEx(t, nil); };
+        if (WCGPinOnHidden(grow, cb)) WCGInPinNote(tool, grow);
+        if (talk && WCGPinOnHidden(talk, cb)) WCGInPinNote(tool, talk);
+    }
     static int msgLogN = 0;
-    if (msgLogN < 3 && [gate isEqualToString:@"chatglass"]) { msgLogN++; WCGDiagLog([NSString stringWithFormat:@"chat input msg-style on=%d pill=%@ grow=%@ emoji=%@", msgStyle, NSStringFromCGRect(msgPill), grow ? NSStringFromCGRect(grow.frame) : @"-", emoji ? NSStringFromCGRect(emoji.frame) : @"-"]); }
+    if (msgLogN < 3 && [gate isEqualToString:@"chatglass"]) { msgLogN++; UITextView *ltv = grow ? WCGFindTextViewInView(grow) : nil;
+        WCGDiagLog([NSString stringWithFormat:@"chat input msg-style on=%d pill=%@ grow=%@ emoji=%@ tv=%@ inset=%@ pinned=%lu", msgStyle, NSStringFromCGRect(msgPill), grow ? NSStringFromCGRect(grow.frame) : @"-", emoji ? NSStringFromCGRect(emoji.frame) : @"-",
+            ltv ? NSStringFromCGRect(ltv.frame) : @"-", ltv ? NSStringFromUIEdgeInsets(ltv.textContainerInset) : @"-", (unsigned long)[(NSHashTable *)objc_getAssociatedObject(tool, &kWCGInPinnedKey) count]]); }
     for (UIView *b in glassBtns) {
         CGSize z = b.bounds.size;
         CGFloat side = MAX(36, MAX(z.width, z.height));
@@ -297,7 +546,7 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
             UIView *og = objc_getAssociatedObject(b, &kWCGInGlassKey);
             if (og.tag == kWCGTagInputBtnGlass) { [og removeFromSuperview]; objc_setAssociatedObject(b, &kWCGInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
             if ([b isKindOfClass:[UIButton class]] && WCGColorVisible(b.backgroundColor)) WCGInGlassClearBg(b, m);
-            WCGPressAnimAttach(b, @[b]);   // 0.1-2c 第 6 项
+            WCGPressAnimAttach(b, @[b]);   // 0.1-2c 第 6 项；0.1-2d：没有自己的玻璃 → 缩整个按钮 + 它最底下一块圆形白层
             continue;
         }
         if (msgStyle) side = 48;   // 0.1-2c：玻璃圆 48pt，图标原大小居中
@@ -305,7 +554,7 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
         if (CGAffineTransformIsIdentity(b.transform)) fr = CGRectMake(b.center.x - side / 2.0, b.center.y - side / 2.0, side, side);
         UIView *bgl = WCGInputGlassBehind(b, kWCGTagInputBtnGlass, fr, side / 2.0);
         if (bgl && !b.hidden && b.alpha >= 0.01) nb++;
-        WCGPressAnimAttach(b, bgl ? @[b, bgl] : @[b]);   // 0.1-2c 第 6 项：按钮和它后面的玻璃一起缩
+        WCGPressAnimAttach(b, bgl ? @[b, bgl] : @[b]);   // 0.1-2c 第 6 项：按钮和它后面的玻璃一起缩（0.1-2d：各自图层 transform，中心重合 = 整体缩）
         // 按钮自己的底图 / 底色（白圆）去掉，图标留着
         if ([b isKindOfClass:[UIButton class]]) {
             UIButton *bb = (UIButton *)b;
@@ -329,6 +578,12 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
         CGFloat r = MIN(fr.size.height / 2.0, 20);
         if (msgStyle) { fr = [tool convertRect:msgPill toView:grow.superview]; r = MIN(fr.size.height / 2.0, 24); }   // 0.1-2c：胶囊包住输入框 + 表情
         if (fr.size.width > 40 && fr.size.height > 20) field = WCGInputGlassBehind(grow, kWCGTagInputFieldGlass, fr, r) != nil && !grow.hidden && grow.alpha >= 0.01;
+        if (talk && msgStyle) {   // 0.1-2d 第 2 项：语音模式胶囊玻璃照样显示，并且在按住说话下面
+            UIView *fg = objc_getAssociatedObject(grow, &kWCGInGlassKey);
+            if (fg.hidden) fg.hidden = NO;
+            if (fg.superview && fg.superview == talk.superview && [fg.superview.subviews indexOfObject:fg] > [fg.superview.subviews indexOfObject:talk]) [fg.superview insertSubview:fg belowSubview:talk];
+            field = fg != nil;
+        }
         WCGInGlassClearBg(grow, m);
         UIView *bgv = nil;
         @try { bgv = [grow valueForKey:@"_backgroundView"]; } @catch (__unused NSException *e) { bgv = nil; }

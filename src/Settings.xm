@@ -318,6 +318,14 @@ static NSString *WCGLeaveColorDetail(NSInteger part, BOOL dark) {
     return hex;
 }
 #endif
+// 0.1-2d：气泡文字颜色（玻璃模式）
+static NSArray<NSArray<NSString *> *> *WCGBubbleTextColorPresets(void) { return @[@[@"黑色", @"#000000"], @[@"白色", @"#FFFFFF"]]; }
+static NSString *WCGBubbleTextColorDetail(BOOL dark) {
+    NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:dark ? kWCGKeyBubbleTextColorDark : kWCGKeyBubbleTextColorLight];
+    if (!hex.length) return @"自动";
+    for (NSArray *p in WCGBubbleTextColorPresets()) if ([p[1] caseInsensitiveCompare:hex] == NSOrderedSame) return p[0];
+    return hex;
+}
 static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     static NSArray *secs = nil;
     if (secs) return secs;
@@ -387,9 +395,11 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30, @"key": kWCGKeyRoundBubbleEnabled, @"on": ^BOOL { return WCGRoundBubbleEnabled(); }},
             // 0.1-2b：文字 / 引用文字气泡换成液态玻璃（圆角 = 气泡圆角；我的气泡带一点「我的气泡」颜色，对方的不带色），默认关
             @{@"k": @"sw", @"t": @"气泡液态玻璃", @"i": @"bubble.left.fill", @"c": teal, @"tag": @63, @"key": kWCGKeyBubbleGlass, @"on": ^BOOL { return WCGBubbleGlassEnabled(); }},
-            // 0.1-2c：我的气泡玻璃染色浓度（越高越像实色气泡，字更好认）
-            @{@"k": @"sl", @"t": @"我的气泡玻璃浓度", @"i": @"drop.halffull", @"c": teal, @"key": kWCGKeyBubbleGlassAlpha, @"min": @0.2, @"max": @1.0,
-              @"get": ^CGFloat { return WCGBubbleGlassAlpha(); }, @"fmt": pct, @"dep": ^BOOL { return WCGBubbleGlassEnabled(); }, @"after": bubbleRefresh},
+            // 0.1-2d：「我的气泡玻璃浓度」滑杆删掉；气泡文字颜色（玻璃模式，我的和对方的都管；自动 = 我的按亮度黑 / 白、对方微信原色）
+            @{@"k": @"nav", @"t": @"气泡文字颜色（浅色模式）", @"i": @"textformat", @"c": teal, @"sel": @"wcgShowBubbleTextColorLight",
+              @"detail": ^NSString * { return WCGBubbleTextColorDetail(NO); }, @"dep": ^BOOL { return WCGBubbleGlassEnabled(); }},
+            @{@"k": @"nav", @"t": @"气泡文字颜色（深色模式）", @"i": @"textformat", @"c": teal, @"sel": @"wcgShowBubbleTextColorDark",
+              @"detail": ^NSString * { return WCGBubbleTextColorDetail(YES); }, @"dep": ^BOOL { return WCGBubbleGlassEnabled(); }},
             @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
               @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
             @{@"k": @"nav", @"t": @"我的气泡 · 浅色", @"i": @"sun.max", @"c": teal, @"sel": @"wcgShowSelfLightBubbleColorPicker",
@@ -1106,6 +1116,44 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         UIColorPickerViewController *p = [[UIColorPickerViewController alloc] init];
         p.supportsAlpha = NO;
         p.title = title;
+        p.delegate = weakSelf;
+        objc_setAssociatedObject(p, &kWCGBubblePickerSideKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [weakSelf presentViewController:p animated:YES completion:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// 0.1-2d：气泡文字颜色（自动 / 黑 / 白 / 自定义… 系统取色器，存 #RRGGBB，保存走 wcgSaveBubbleColorFromPicker: → 刷新气泡）
+- (void)wcgShowBubbleTextColorLight { [self wcgShowBubbleTextColorDark:NO]; }
+- (void)wcgShowBubbleTextColorDark { [self wcgShowBubbleTextColorDark:YES]; }
+- (void)wcgShowBubbleTextColorDark:(BOOL)dark {
+    NSString *key = dark ? kWCGKeyBubbleTextColorDark : kWCGKeyBubbleTextColorLight;
+    NSString *title = dark ? @"气泡文字颜色（深色模式）" : @"气泡文字颜色（浅色模式）";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:@"气泡液态玻璃开着时，我的和对方的文字都用这个颜色。自动 = 我的气泡按底色深浅选黑 / 白，对方的保持微信原色。" preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"自动" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        WCGSetPref(key, nil);
+        [weakSelf.tableView reloadData];
+        WCGBubbleRefreshVisible();
+    }]];
+    for (NSArray *p in WCGBubbleTextColorPresets()) {
+        NSString *hex = p[1];
+        [alert addAction:[UIAlertAction actionWithTitle:p[0] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(key, hex);
+            [weakSelf.tableView reloadData];
+            WCGBubbleRefreshVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"自定义…" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        UIColorPickerViewController *p = [[UIColorPickerViewController alloc] init];
+        p.supportsAlpha = NO;
+        p.title = title;
+        NSString *cur = [[NSUserDefaults standardUserDefaults] stringForKey:key];
+        if (cur.length == 7 && [cur hasPrefix:@"#"]) {
+            unsigned v = 0;
+            [[NSScanner scannerWithString:[cur substringFromIndex:1]] scanHexInt:&v];
+            p.selectedColor = [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
+        }
         p.delegate = weakSelf;
         objc_setAssociatedObject(p, &kWCGBubblePickerSideKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [weakSelf presentViewController:p animated:YES completion:nil];

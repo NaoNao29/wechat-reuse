@@ -264,6 +264,7 @@ static void WCGCGTableApply(UITableView *tv, UIViewController *vc) {
     if (changed && gWCGCGLogN < 12) { gWCGCGLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass table et=%.0f eb=%.0f base=%@ frame=%@ inset=%@ tool=%d", et, eb, NSStringFromCGRect(base), NSStringFromCGRect(tv.frame), NSStringFromUIEdgeInsets(tv.contentInset), tool != nil]); }
 }
 // UITableView layoutSubviews 调（UIKitHooks.xm）：只管记过号的聊天页消息表格
+static void WCGCGHairScrollTick(UIViewController *vc);   // 0.1-2d 第 3 项
 void WCGChatGlassTableTick(UITableView *tv) {
     WCGWeakBox *box = objc_getAssociatedObject(tv, &kWCGCGTableMarkKey);
     if (!box) return;
@@ -272,6 +273,7 @@ void WCGChatGlassTableTick(UITableView *tv) {
     for (UIResponder *r = iv; r && !vc; r = r.nextResponder) if ([r isKindOfClass:[UIViewController class]]) vc = (UIViewController *)r;
     if (!WCGChatGlassEnabled() || !vc || WCGSearchEmbedChatHostFor(tv)) { WCGCGTableRestore(tv); return; }
     @try { WCGCGTableApply(tv, vc); } @catch (__unused NSException *e) {}
+    @try { WCGCGHairScrollTick(vc); } @catch (__unused NSException *e) {}   // 0.1-2d：滚动（表格每帧 layoutSubviews）时细线再藏
 }
 
 static NSMutableDictionary *WCGCGVCSaved(UIViewController *vc, BOOL create) {
@@ -784,6 +786,35 @@ static void WCGCGNavApply(UIViewController *vc) {
 static BOOL WCGCGHairGeom(CGRect wr, CGFloat W, CGFloat maxY) {
     return wr.size.height > 0 && wr.size.height <= 1.5 && wr.size.width >= W * 0.9 && CGRectGetMinY(wr) >= -1 && CGRectGetMinY(wr) <= maxY;
 }
+// ================= 0.1-2d 第 3 项：细线藏住不再回来 =================
+// 设备截图：滚动之后 y≈98 那条线又出来了（微信滚动时自己把它 hidden / alpha 设回去）。现在找到的线视图用 WCGPinInvisible 钉成隐身
+// （isa 换成 WCGPin_ 子类：setHidden: / setAlpha: / setBackgroundColor: 永远是 YES / 0 / 透明，微信想要的值记着，换回时用它最后想要的）；
+// 记进全局弱表 gWCGCGHairViews。再兜底：聊天表格 layoutSubviews（滚动每帧）0.25 秒一次查一遍记着的线 / 图层，1.5 秒一次整个重扫（新加的线）；
+// 导航栏类（WCCustomNavigationBar 等，非 UIKit）运行时钩 layoutSubviews，排完再藏一遍；右滑返回取消（转场 cancelled）马上重藏。
+// KVO 过的视图钉不了：退回 hidden = YES + 上面的兜底。诊断 chat glass hairline sticky via=isa|plain cls= frame=（≤ 2）。
+static NSHashTable *gWCGCGHairViews = nil;
+static BOOL WCGCGHairStick(UIView *x) {
+    if (!gWCGCGHairViews) gWCGCGHairViews = [NSHashTable weakObjectsHashTable];
+    [gWCGCGHairViews addObject:x];
+    BOOL ok = WCGPinInvisible(x, YES);
+    static int ln = 0;
+    if (ln < 2) { ln++; WCGDiagLog([NSString stringWithFormat:@"chat glass hairline sticky via=%@ cls=%@ frame=%@", ok ? @"isa" : @"plain", NSStringFromClass([x class]), NSStringFromCGRect([x convertRect:x.bounds toView:nil])]); }
+    return ok;
+}
+static void WCGCGHookBarLayout(UIView *self, SEL _cmd);
+static IMP WCGCGOrigFor(id self, SEL _cmd);
+static void WCGCGHairHookBar(UIView *bar) {
+    Class c = [bar class];
+    NSString *cn = NSStringFromClass(c);
+    if ([cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"] || !gWCGCGOrig) return;
+    NSString *k = [cn stringByAppendingString:@"|layoutSubviews"];
+    if (gWCGCGOrig[k]) return;
+    gWCGCGOrig[k] = [NSValue valueWithPointer:NULL];   // 只试一次
+    IMP orig = NULL;
+    @try { MSHookMessageEx(c, @selector(layoutSubviews), (IMP)WCGCGHookBarLayout, &orig); } @catch (__unused NSException *e) { orig = NULL; }
+    if (orig) gWCGCGOrig[k] = [NSValue valueWithPointer:(const void *)orig];
+    WCGDiagLog([NSString stringWithFormat:@"chat glass hairline bar hook cls=%@ ok=%d", cn, orig != NULL]);
+}
 // ================= 0.1-2c：细线（第二次）=================
 // 0.1-2b 设备诊断：`chat glass hairline hid=0`——上面的扫描跳过了 alpha 0 的视图，而线就在已藏（alpha 0）的 WCCustomNavigationBar 里：
 // 栏树里有 `UIView{{0, 44}, {440, 0.33}}`（窗口 y ≈ 98，有时后加进来）；另外 MMNewMsgContentNavBar{0,0,440,98} 也在聊天页视图里。
@@ -817,7 +848,7 @@ static void WCGCGHair2View(UIView *x, CALayer *winL, CGFloat y0, NSMapTable *sav
     if (!x || d > 6 || [x isKindOfClass:[WCGCGOverlay class]] || [x isKindOfClass:[UIScrollView class]]) return;
     CGRect wr = [x convertRect:x.bounds toView:nil];
     if (d > 0 && !x.hidden && wr.size.height > 0 && wr.size.height <= 1.5 && WCGCGHair2Near(wr, y0)) {
-        if (![saved objectForKey:x]) [saved setObject:@[@(x.hidden), @"v"] forKey:x];
+        if (![saved objectForKey:x]) { BOOL h0 = x.hidden; [saved setObject:@[@(h0), @"v", @(WCGCGHairStick(x))] forKey:x]; }   // 0.1-2d：钉成隐身
         x.hidden = YES;
         [found addObject:[NSString stringWithFormat:@"%@%@", NSStringFromClass([x class]), NSStringFromCGRect(wr)]];
         return;
@@ -844,6 +875,7 @@ static void WCGCGHair2Apply(UIViewController *vc, NSMutableDictionary *sv, NSMap
     // 栏底（窗口 y）：微信导航栏的底边，没有就安全区顶 + 44
     CGFloat y0 = win.safeAreaInsets.top + 44;
     for (UIView *b in bars) { CGRect r = [b convertRect:b.bounds toView:nil]; if (r.size.height >= 30 && r.size.height <= 120) { y0 = CGRectGetMaxY(r); break; } }
+    for (UIView *b in bars) WCGCGHairHookBar(b);   // 0.1-2d
     for (UIView *b in bars) WCGCGHair2View(b, win.layer, y0, saved, found, 0, YES);
     for (UIView *b in navBars) if (![bars containsObject:b]) WCGCGHair2View(b, win.layer, y0, saved, found, 0, YES);
     for (UIView *c in iv.subviews) if (![navBars containsObject:c] && ![bars containsObject:c]) WCGCGHair2View(c, win.layer, y0, saved, found, 1, NO);
@@ -879,7 +911,7 @@ static void WCGCGHairApply(UIViewController *vc, NSMutableDictionary *sv) {
         if (x != root && (x.hidden || x.alpha < 0.01)) continue;
         if ([x isKindOfClass:[UIScrollView class]] || [x isKindOfClass:[WCGCGOverlay class]] || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagChatOverlay)) continue;
         if (x != root && WCGCGHairGeom([x convertRect:x.bounds toView:nil], W, maxY)) {
-            if (![saved objectForKey:x]) [saved setObject:@[@(x.hidden), @"v"] forKey:x];
+            if (![saved objectForKey:x]) { BOOL h0 = x.hidden; [saved setObject:@[@(h0), @"v", @(WCGCGHairStick(x))] forKey:x]; }   // 0.1-2d：钉成隐身
             x.hidden = YES;
             [found addObject:[NSString stringWithFormat:@"%@%@", NSStringFromClass([x class]), NSStringFromCGRect([x convertRect:x.bounds toView:nil])]];
             continue;
@@ -928,7 +960,11 @@ static void WCGCGHairRestore(NSMutableDictionary *sv, UIViewController *vc) {
     NSMapTable *saved = sv[@"hair"];
     for (id o in [[saved keyEnumerator] allObjects]) {
         NSArray *v = [saved objectForKey:o];
-        if ([v[1] isEqualToString:@"v"]) ((UIView *)o).hidden = [v[0] boolValue];
+        if ([v[1] isEqualToString:@"v"]) {
+            [gWCGCGHairViews removeObject:o];
+            if (v.count > 2 && [v[2] boolValue]) WCGPinInvisible((UIView *)o, NO);   // 0.1-2d：解钉（换回微信最后想要的 hidden / alpha / 底色）
+            else ((UIView *)o).hidden = [v[0] boolValue];
+        }
         else if ([v[1] isEqualToString:@"so"]) ((CALayer *)o).shadowOpacity = [v[0] floatValue];   // 0.1-2c
         else if ([v[1] isEqualToString:@"bw"]) ((CALayer *)o).borderWidth = [v[0] doubleValue];   // 0.1-2c
         else ((CALayer *)o).hidden = [v[0] boolValue];
@@ -943,6 +979,33 @@ static void WCGCGHairRestore(NSMutableDictionary *sv, UIViewController *vc) {
         } @catch (__unused NSException *e) {}
     }
     [sv removeObjectForKey:@"navShadow"];
+}
+// 0.1-2d 第 3 项：记着的线 / 图层再藏一遍（便宜）；1.5 秒一次整个重扫
+static void WCGCGHairReassert(NSMapTable *saved) {
+    for (id o in [[saved keyEnumerator] allObjects]) {
+        NSArray *v = [saved objectForKey:o];
+        NSString *k = v[1];
+        if ([k isEqualToString:@"v"]) { UIView *x = o; if (!x.hidden) x.hidden = YES; if (!x.layer.hidden) x.layer.hidden = YES; }
+        else if ([k isEqualToString:@"so"]) { if (((CALayer *)o).shadowOpacity > 0) ((CALayer *)o).shadowOpacity = 0; }
+        else if ([k isEqualToString:@"bw"]) { if (((CALayer *)o).borderWidth > 0) ((CALayer *)o).borderWidth = 0; }
+        else if (!((CALayer *)o).hidden) ((CALayer *)o).hidden = YES;
+    }
+}
+static void WCGCGHairScrollTick(UIViewController *vc) {
+    NSMutableDictionary *sv = objc_getAssociatedObject(vc, &kWCGCGVCSavedKey);
+    if (!sv || vc.navigationController.topViewController != vc || !vc.view.window) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - [sv[@"hairTick"] doubleValue] < 0.25) return;
+    sv[@"hairTick"] = @(now);
+    NSMapTable *saved = sv[@"hair"];
+    if (saved.count) WCGCGHairReassert(saved);
+    if (now - [sv[@"hairAt"] doubleValue] >= 1.5) WCGCGHairApply(vc, sv);
+}
+static void WCGCGHookBarLayout(UIView *self, SEL _cmd) {
+    IMP o = WCGCGOrigFor(self, _cmd);
+    if (o) ((void (*)(id, SEL))o)(self, _cmd);
+    if (!gWCGCGHairViews.count) return;
+    @try { for (UIView *x in gWCGCGHairViews.allObjects) if (!x.layer.hidden && [x isDescendantOfView:self]) { x.hidden = YES; x.layer.hidden = YES; } } @catch (__unused NSException *e) {}
 }
 static void WCGCGOverlayRemove(UIViewController *vc) {
     WCGCGOverlay *ov = vc.isViewLoaded ? WCGCGOverlayOf(vc, NO) : nil;
@@ -1054,6 +1117,21 @@ static void WCGCGHookWillDisappear(UIViewController *self, SEL _cmd, BOOL animat
     @try {
         NSMutableDictionary *sv = objc_getAssociatedObject(self, &kWCGCGVCSavedKey);
         if (sv) { WCGCGBarsRestore(sv, self.transitionCoordinator, self); WCGCGHairRestore(sv, self); [sv removeObjectForKey:@"hairAt"]; }   // 0.1-2b：细线 / 栏阴影也换回（导航控制器视图是共用的）
+        // 0.1-2d：右滑返回到一半松手（转场取消）：还在聊天页，细线马上再藏
+        id<UIViewControllerTransitionCoordinator> tc = self.transitionCoordinator;
+        if (sv && tc) {
+            __weak UIViewController *wv = self;
+            [tc animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> c) {
+                UIViewController *v = wv;
+                if (![c isCancelled] || !v || !WCGChatGlassEnabled() || v.navigationController.topViewController != v) return;
+                NSMutableDictionary *s2 = objc_getAssociatedObject(v, &kWCGCGVCSavedKey);
+                if (!s2) return;
+                [s2 removeObjectForKey:@"hairAt"];
+                @try { WCGCGHairApply(v, s2); } @catch (__unused NSException *e) {}
+                static int cn = 0;
+                if (cn++ < 3) WCGDiagLog([NSString stringWithFormat:@"chat glass hairline re-hide after cancelled pop n=%lu", (unsigned long)[(NSMapTable *)s2[@"hair"] count]]);
+            }];
+        }
     } @catch (__unused NSException *e) {}
 }
 void WCGChatGlassInstall(void) {
