@@ -1407,7 +1407,8 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     CGFloat h = winBottomInIv - y;
     if (h < 6) { [bot removeFromSuperview]; return; }   // 胶囊贴着屏幕底（键盘 / 面板顶上去时胶囊在上面，这一截在键盘后面）
     WCGSetFrameIfNeeded(bot, CGRectMake(0, y, iv.bounds.size.width, h));
-    if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(bot, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(bot, tv, NO);
+    // 0.1-2k：interaction 挂输入栏本身（胶囊/按钮是它的子视图，系统按子视图形状画；空容器没子视图，底部不画。顶部有效多半是状态栏自动那套）
+    if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(tool, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(tool, tv, NO); [bot removeFromSuperview];
         if (first) WCGDiagLog([NSString stringWithFormat:@"edge blur bot sys frame=%@ tvWin=%@ tvInset=%@ effHid=%@", NSStringFromCGRect([bot convertRect:bot.bounds toView:nil]), NSStringFromCGRect([tv convertRect:tv.bounds toView:nil]), NSStringFromUIEdgeInsets(tv.contentInset), [tv valueForKeyPath:@"bottomEdgeEffect.hidden"]]); }
     else if (WCGEdgeBlurShape(bot, NO)) WCGCGEdgeLog(bot, @"bot", P);
 }
