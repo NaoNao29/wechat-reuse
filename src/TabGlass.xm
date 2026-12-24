@@ -140,7 +140,7 @@ static void WCGTabApply(UITabBar *bar) {
     int hidN = 0;
     // 1) 底 / 整宽非按钮 / 细线
     for (UIView *x in bar.subviews) {
-        if (x.tag == kWCGTagTabGlass || x.tag == kWCGTagTabPill || [bs containsObject:x]) continue;
+        if (x.tag == kWCGTagTabGlass || x.tag == kWCGTagTabPill || x.tag == 9491 || [bs containsObject:x]) continue;
         BOOL bgLike = [NSStringFromClass([x class]) containsString:@"Background"] || x.bounds.size.width >= W * 0.9 || (x.bounds.size.height <= 1.5 && x.bounds.size.width >= W * 0.5);
         if (!bgLike) continue;
         if (![hid objectForKey:x]) { if (x.hidden) continue; [hid setObject:@(x.hidden) forKey:x]; }
@@ -805,6 +805,8 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
     }
     WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, capP);
     WCGSetFrameIfNeeded(bar, capP);
+    if (bar.hidden) bar.hidden = NO;
+    if (bar.alpha < 1) bar.alpha = 1;
     [parent bringSubviewToFront:bar];
     // 系统栏返回时先缩一圈再展开：关掉 iOS 26 tab bar minimize 行为
     { UITabBarController *tbc = WCGTabCController(cont);
@@ -838,7 +840,7 @@ static void WCGTabCApply(UIView *cont) {
         CGFloat W = v.bounds.size.width;
         if (WCGColorVisible(v.backgroundColor)) { if (![bg objectForKey:v]) [bg setObject:v.backgroundColor forKey:v]; v.backgroundColor = [UIColor clearColor]; }
         for (UIView *x in v.subviews) {
-            if (x == child || x == cont || x.tag == kWCGTagTabGlass || x.tag == kWCGTagTabPill || WCGTabIsItemView(x)) continue;
+            if (x == child || x == cont || x.tag == kWCGTagTabGlass || x.tag == kWCGTagTabPill || x.tag == 9491 || WCGTabIsItemView(x)) continue;
             BOOL bgLike = [NSStringFromClass([x class]) containsString:@"Background"] || (x.bounds.size.width >= W * 0.9 && !x.subviews.count) || (x.bounds.size.height <= 1.5 && x.bounds.size.width >= W * 0.5);
             // 0.1-2d：容器自己里面：整宽、高 ≥ 60% 的底（设备树：UIView{0,0,440,90} > UIVisualEffectView，0.1-2c 因为它有子视图没认，玻璃垫在它下面看不见）、模糊视图
             if (d == 0 && !bgLike) bgLike = (x.bounds.size.width >= W * 0.9 && x.bounds.size.height >= v.bounds.size.height * 0.6) || [x isKindOfClass:[UIVisualEffectView class]];
