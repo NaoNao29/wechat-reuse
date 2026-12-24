@@ -245,6 +245,7 @@ void WCGTabGlassInstall(void) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([d doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
             });
+        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(__unused NSTimer *t) { if (WCGTabGlassEnabled()) WCGTabNativeVisTick(); }];
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
             if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
         }];
@@ -699,7 +700,8 @@ static void WCGTabCRestore(UIView *cont) {
     if (bar && sv[@"tr"] && bar.translucent != [sv[@"tr"] boolValue]) bar.translucent = [sv[@"tr"] boolValue];
     for (UIView *it in cont.subviews) for (UIGestureRecognizer *g in [it.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCTap shared]) [it removeGestureRecognizer:g];
     for (UIGestureRecognizer *g in [cont.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCDrag shared]) [cont removeGestureRecognizer:g];   // 0.1-2e
-    [WCGTabSub(cont, 9491) removeFromSuperview];   // 0.1-2n
+    [WCGTabSub(cont, 9491) removeFromSuperview];
+    if (cont.window) [WCGTabSub(cont.window, 9491) removeFromSuperview];   // 0.1-2r
     for (UIView *it in WCGTabCItems(cont)) { it.layer.sublayerTransform = CATransform3DIdentity; WCGPinInvisible(it, NO); it.alpha = 1; it.hidden = NO; }
     objc_setAssociatedObject(cont, &kWCGTabCDragKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (UIView *it in WCGTabCItems(cont)) WCGPressAnimAttach(it, @[]);   // 0.1-2c：关掉后按下不再动画（手势留着，没有目标就什么都不做）
@@ -745,8 +747,21 @@ static NSString *WCGTabBadgeOf(UIView *v, int depth) {
     for (UIView *x in v.subviews) { NSString *b = WCGTabBadgeOf(x, depth + 1); if (b) return b; }
     return nil;
 }
+static __weak UIView *gWCGTabNativeCont = nil;
+static void WCGTabNativeVisTick(void) {
+    UIView *cont = gWCGTabNativeCont;
+    if (!cont) return;
+    UITabBar *bar = nil;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) { bar = (UITabBar *)WCGTabSub(w, 9491); if (bar) break; }
+    if (!bar) return;
+    BOOL vis = cont.window != nil;
+    for (UIView *v = cont; v && vis; v = v.superview) if (v.hidden || v.alpha < 0.05) vis = NO;
+    if (vis) { CGRect r = [cont convertRect:cont.bounds toView:nil]; vis = CGRectIntersectsRect(r, cont.window.bounds) && r.size.height > 30; }
+    if (bar.hidden == vis) bar.hidden = !vis;
+}
 static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
-    UITabBar *bar = (UITabBar *)WCGTabSub(cont, 9491);
+    gWCGTabNativeCont = cont;
+    UITabBar *bar = cont.window ? (UITabBar *)WCGTabSub(cont.window, 9491) : (UITabBar *)WCGTabSub(cont, 9491);
     if (!bar) {
         bar = [UITabBar new];
         bar.tag = 9491;
@@ -754,7 +769,7 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         bar.tintColor = [UIColor labelColor];
         bar.unselectedItemTintColor = [UIColor secondaryLabelColor];
         objc_setAssociatedObject(bar, &kWCGTabNativeContKey, cont, OBJC_ASSOCIATION_ASSIGN);
-        [cont addSubview:bar];
+        [(cont.window ?: cont) addSubview:bar];   // 0.1-2r：挂窗口上，不跟导航过渡一起缩放变形
         WCGDiagLog(@"tab native bar created");
     }
     static NSArray<NSString *> *titles = nil;
@@ -772,9 +787,12 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         if (![bd isEqualToString:bar.items[i].badgeValue] && (bd || bar.items[i].badgeValue)) bar.items[i].badgeValue = bd;
         if (!bar.items[i].image) bar.items[i].image = WCGTabIconOf(items[i], 0);
     }
-    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, cap);   // 0.1-2q：钉住 frame，左滑返回过渡拉伸容器时系统栏不变形
-    WCGSetFrameIfNeeded(bar, cap);
-    [cont bringSubviewToFront:bar];
+    CGRect wf = cont.window ? [cont convertRect:cap toView:nil] : cap;
+    if (bar.superview != (cont.window ?: cont)) [(cont.window ?: cont) addSubview:bar];
+    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, wf);
+    WCGSetFrameIfNeeded(bar, wf);
+    [bar.superview bringSubviewToFront:bar];
+    WCGTabNativeVisTick();
     NSString *via = nil;
     NSInteger si = WCGTabCSelIndex(cont, items, &via);
     if (si >= 0 && si < (NSInteger)bar.items.count && bar.selectedItem != bar.items[si]) bar.selectedItem = bar.items[si];
