@@ -767,6 +767,8 @@ static void WCGTabHookHitTest(UIView *cont) {
     if (m) { gWCGContHitOrig = method_getImplementation(m); method_setImplementation(m, (IMP)WCGContHit); }
 }
 static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
+    if (cont.window) { CGRect cw = [cont convertRect:cont.bounds toView:nil];
+        if (CGRectGetMaxY(cw) < cont.window.bounds.size.height - 200) return; }   // 不是贴底的那个容器（过渡/截图窗口里的），别把栏搬过去
     UIView *parent = cont;
     CGRect capP = cap;
     UITabBar *bar = (UITabBar *)WCGTabSub(parent, 9491);
