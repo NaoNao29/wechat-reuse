@@ -703,7 +703,7 @@ static void WCGTabCRestore(UIView *cont) {
     if (bar && sv[@"tr"] && bar.translucent != [sv[@"tr"] boolValue]) bar.translucent = [sv[@"tr"] boolValue];
     for (UIView *it in cont.subviews) for (UIGestureRecognizer *g in [it.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCTap shared]) [it removeGestureRecognizer:g];
     for (UIGestureRecognizer *g in [cont.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCDrag shared]) [cont removeGestureRecognizer:g];   // 0.1-2e
-    [WCGTabSub(cont, 9491) removeFromSuperview];   // 0.1-2n
+    [WCGTabSub(cont.superview ?: cont, 9491) removeFromSuperview];   // 0.1-2n
     for (UIView *it in WCGTabCItems(cont)) { it.layer.sublayerTransform = CATransform3DIdentity; WCGPinInvisible(it, NO); it.alpha = 1; it.hidden = NO; }
     objc_setAssociatedObject(cont, &kWCGTabCDragKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (UIView *it in WCGTabCItems(cont)) WCGPressAnimAttach(it, @[]);   // 0.1-2c：关掉后按下不再动画（手势留着，没有目标就什么都不做）
@@ -750,9 +750,11 @@ static NSString *WCGTabBadgeOf(UIView *v, int depth) {
     return nil;
 }
 static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
-    UITabBar *bar = (UITabBar *)WCGTabSub(cont, 9491);
+    UIView *parent = cont.superview ?: cont;   // 栏挂容器父级：伸出容器上方也能点（挂容器里超出部分点不到）
+    CGRect capP = (parent == cont) ? cap : [cont convertRect:cap toView:parent];
+    UITabBar *bar = (UITabBar *)WCGTabSub(parent, 9491);
     static UITabBar *gWCGNativeBar = nil;   // 复用同一根栏：容器重建时搬过去，不新建（新建=闪）
-    if (!bar && gWCGNativeBar) { bar = gWCGNativeBar; [cont addSubview:bar]; }
+    if (!bar && gWCGNativeBar) bar = gWCGNativeBar;
     if (!bar) {
         bar = [UITabBar new];
         gWCGNativeBar = bar;
@@ -760,10 +762,10 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         bar.delegate = [WCGTabNativeDelegate shared];
         bar.tintColor = [UIColor labelColor];
         bar.unselectedItemTintColor = [UIColor secondaryLabelColor];
-        objc_setAssociatedObject(bar, &kWCGTabNativeContKey, cont, OBJC_ASSOCIATION_ASSIGN);
-        [cont addSubview:bar];
         WCGDiagLog(@"tab native bar created");
     }
+    objc_setAssociatedObject(bar, &kWCGTabNativeContKey, cont, OBJC_ASSOCIATION_ASSIGN);
+    if (bar.superview != parent) [parent addSubview:bar];
     static NSArray<NSString *> *titles = nil;
     if (!titles) titles = @[@"微信", @"通讯录", @"发现", @"我"];
     if (bar.items.count != items.count) {
@@ -779,9 +781,9 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         if (![bd isEqualToString:bar.items[i].badgeValue] && (bd || bar.items[i].badgeValue)) bar.items[i].badgeValue = bd;
         if (!bar.items[i].image) bar.items[i].image = WCGTabIconOf(items[i], 0);
     }
-    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, cap);
-    WCGSetFrameIfNeeded(bar, cap);
-    [cont bringSubviewToFront:bar];
+    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, capP);
+    WCGSetFrameIfNeeded(bar, capP);
+    [parent bringSubviewToFront:bar];
     // 系统栏返回时先缩一圈再展开：关掉 iOS 26 tab bar minimize 行为
     { UITabBarController *tbc = WCGTabCController(cont);
       SEL ms = NSSelectorFromString(@"setTabBarMinimizeBehavior:");
