@@ -769,6 +769,8 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
     }
     objc_setAssociatedObject(bar, &kWCGTabNativeContKey, cont, OBJC_ASSOCIATION_ASSIGN);
     if (bar.superview != parent) [parent addSubview:bar];
+    { static NSString *last = nil; NSString *cur = [NSString stringWithFormat:@"tab native parent=%@ capP=%@ contWin=%@", NSStringFromClass([parent class]), NSStringFromCGRect(capP), NSStringFromCGRect([cont convertRect:cont.bounds toView:nil])];
+      if (![cur isEqualToString:last]) { last = cur; WCGDiagLog(cur); } }
     static NSArray<NSString *> *titles = nil;
     if (!titles) titles = @[@"微信", @"通讯录", @"发现", @"我"];
     if (bar.items.count != items.count) {
