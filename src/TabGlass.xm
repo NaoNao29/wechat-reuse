@@ -778,7 +778,7 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
     // 系统栏返回时先缩一圈再展开：关掉 iOS 26 tab bar minimize 行为
     { UITabBarController *tbc = WCGTabCController(cont);
       SEL ms = NSSelectorFromString(@"setTabBarMinimizeBehavior:");
-      if (tbc && [tbc respondsToSelector:ms]) ((void (*)(id, SEL, NSInteger))objc_msgSend)(tbc, ms, 2); }
+      if (tbc && [tbc respondsToSelector:ms]) ((void (*)(id, SEL, NSInteger))objc_msgSend)(tbc, ms, 1); }
     NSString *via = nil;
     NSInteger si = WCGTabCSelIndex(cont, items, &via);
     if (si >= 0 && si < (NSInteger)bar.items.count && bar.selectedItem != bar.items[si]) bar.selectedItem = bar.items[si];
