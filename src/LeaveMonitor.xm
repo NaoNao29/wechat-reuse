@@ -668,7 +668,6 @@ static void WCGLeaveRecolor(UIView *x, NSString *ts, int d) {
         UIColor *nameC = WCGLeavePartColor(0, x), *textC = WCGLeavePartColor(2, x);
         if (nameC && [x respondsToSelector:@selector(setLinkColor:)]) [x performSelector:@selector(setLinkColor:) withObject:nameC];
         if (textC && [x respondsToSelector:@selector(setOTextColor:)]) [x performSelector:@selector(setOTextColor:) withObject:textC];
-        if ((nameC || textC) && [x respondsToSelector:@selector(calculateAndUpdateFrame)]) [x performSelector:@selector(calculateAndUpdateFrame)];
         [x setNeedsDisplay];
     }
     if ([x isKindOfClass:[UILabel class]]) {
