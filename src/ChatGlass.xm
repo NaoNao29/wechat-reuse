@@ -1209,7 +1209,7 @@ static char kWCGEdgeMetaKey;                       // 模糊层上：@{h, w, via
 //     染色层同样 alpha 0（不叠白）。诊断 `edge blur via=variableBlur|stack4 top|bot= host= clip= reapply=`（每次重建，3 秒最多一行）。
 static int gWCGEdgeReapplyN = 0;
 static UIImage *WCGEdgeRamp(BOOL top, CGFloat startFrac, BOOL easeIn) {   // 竖向渐变：屏幕边 alpha 1，里边 0；startFrac = 从里边算起这一截之前全透明
-    const int N = 256;
+    const int N = 512;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.scale = 1; fmt.opaque = NO;
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(4, N) format:fmt];
@@ -1218,7 +1218,10 @@ static UIImage *WCGEdgeRamp(BOOL top, CGFloat startFrac, BOOL easeIn) {   // 竖
             CGFloat y = (i + 0.5) / N;                 // 0 = 图片顶
             CGFloat t = top ? 1 - y : y;               // 0 = 里边，1 = 屏幕边
             CGFloat u = startFrac >= 1 ? 0 : MIN(1, MAX(0, (t - startFrac) / (1 - startFrac)));
-            CGFloat a = easeIn ? u * u : u;
+            // 0.1-2g：里边留 15% 全透明死区（模糊核在层边缘被截断也不出硬线），
+            // 其余 smootherstep（两端斜率都是 0）：从 0 开始那截不再有水波纹/折射感
+            u = MIN(1, MAX(0, (u - 0.15) / 0.85));
+            CGFloat a = easeIn ? u * u * u * (u * (u * 6 - 15) + 10) : u;
             if (a <= 0) continue;
             [[UIColor colorWithWhite:0 alpha:a] setFill];
             CGContextFillRect(ctx.CGContext, CGRectMake(0, i, 4, 1));
@@ -1233,7 +1236,7 @@ static id WCGEdgeVariableFilter(UIImage *mask) {
     @try {
         f = ((id (*)(id, SEL, id))objc_msgSend)(cf, fs, @"variableBlur");
         if (!f) return nil;
-        [f setValue:@20 forKey:@"inputRadius"];
+        [f setValue:@15 forKey:@"inputRadius"];   // 0.1-2g：20 在短带里太猛，边缘折射明显
         [f setValue:(__bridge id)mask.CGImage forKey:@"inputMaskImage"];
         [f setValue:@YES forKey:@"inputNormalizeEdges"];
     } @catch (__unused NSException *e) { f = nil; }
@@ -1346,7 +1349,7 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
         UIView *top = objc_getAssociatedObject(vc, &kWCGCGEdgeTopKey);
         if (!top) { top = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeTopKey, top, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         if (top.superview != iv || [iv.subviews indexOfObject:top] != [iv.subviews indexOfObject:tA] + 1) [iv insertSubview:top aboveSubview:tA];
-        CGFloat sbB = win.safeAreaInsets.top > 1 ? win.safeAreaInsets.top : 20;
+        CGFloat sbB = (win.safeAreaInsets.top > 1 ? win.safeAreaInsets.top : 20) + 100;   // 0.1-2g：带拉长到浮层下面，渐变才够平滑（原来只到状态栏底 61pt，硬线就在带底边）
         CGFloat y0 = [iv convertPoint:CGPointZero fromView:nil].y, y1 = [iv convertPoint:CGPointMake(0, sbB) fromView:nil].y;
         WCGSetFrameIfNeeded(top, CGRectMake(0, y0, iv.bounds.size.width, MAX(8, y1 - y0)));
         if (WCGEdgeBlurShape(top, YES)) WCGCGEdgeLog(top, @"top", iv);
@@ -1365,7 +1368,7 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (!P || fg.hidden) { [bot removeFromSuperview]; return; }
     if (!bot) { bot = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeBotKey, bot, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     if (bot.superview != P || [P.subviews indexOfObject:bot] != 0) [P insertSubview:bot atIndex:0];
-    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMaxY(fg.frame) + 2) toView:P].y;
+    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMinY(fg.frame) - 100) toView:P].y;   // 0.1-2g：从胶囊上方 100pt 开始渐变，不再只铺胶囊下面那一小截
     CGFloat winBottomInP = [P convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
     CGFloat x0 = [P convertPoint:CGPointZero fromView:nil].x;
     CGFloat h = winBottomInP - y;
