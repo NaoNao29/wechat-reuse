@@ -240,6 +240,14 @@ void WCGTabGlassInstall(void) {
             if (orig) { gWCGTabOrigSel = orig; done = @"setSelectedItem:"; }
         }
         WCGDiagLog([NSString stringWithFormat:@"tab glass hooks: %@", done]);
+        // 0.1-2o：别等 3 秒——立刻和短间隔重试扫描，冷启动/回首页 tab 不延迟
+        for (NSNumber *d in @[@0, @0.1, @0.25, @0.5, @1, @2])
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([d doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
+            });
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
+        }];
         // 3 秒后窗口里还没认到主 tab 栏：记一下类名像 TabBar 的视图，看微信用的是不是 UITabBar
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gWCGTabTreeLogged || !WCGTabGlassEnabled()) return;
@@ -354,9 +362,9 @@ static CGFloat WCGTabPrefOr(NSString *key, CGFloat lo, CGFloat hi, CGFloat dflt)
     if (![v respondsToSelector:@selector(doubleValue)]) return dflt;
     return MIN(MAX([v doubleValue], lo), hi);
 }
-static CGFloat WCGTabWidthPctFor(CGFloat W) { return WCGTabPrefOr(kWCGKeyTabWidthPct, 60, 100, W > 64 ? (W - 56) / W * 100.0 : 100); }
-static CGFloat WCGTabHeightFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabHeight, 44, 80, sb > 0 ? 62 : 56); }
-static CGFloat WCGTabBottomFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabBottom, 0, 40, sb > 0 ? MAX(8, sb - 13) : 8); }
+static CGFloat WCGTabWidthPctFor(CGFloat W) { return WCGTabPrefOr(kWCGKeyTabWidthPct, 40, 100, W > 64 ? (W - 56) / W * 100.0 : 100); }
+static CGFloat WCGTabHeightFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabHeight, 40, 100, sb > 0 ? 62 : 56); }
+static CGFloat WCGTabBottomFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabBottom, 0, 80, sb > 0 ? MAX(8, sb - 13) : 8); }
 CGFloat WCGTabWidthPctGet(void) { return WCGTabWidthPctFor([UIScreen mainScreen].bounds.size.width); }
 CGFloat WCGTabHeightGet(void) { return WCGTabHeightFor(WCGTabSafeBottom(nil)); }
 CGFloat WCGTabBottomGet(void) { return WCGTabBottomFor(WCGTabSafeBottom(nil)); }
@@ -775,7 +783,7 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
 }
 static void WCGTabCApply(UIView *cont) {
     NSArray<UIView *> *items = WCGTabCItems(cont);
-    if (items.count < 2 || cont.bounds.size.height < 30 || !cont.window) return;   // 藏着 / 收起时（高 0）不动
+    if (items.count < 2 || cont.bounds.size.height < 30) return;   // 0.1-2o：不等进窗口，提前装好   // 藏着 / 收起时（高 0）不动
     WCGTabCTreeDump(cont);
     NSMutableDictionary *sv = objc_getAssociatedObject(cont, &kWCGTabCSavedKey);
     if (!sv) {

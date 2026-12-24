@@ -445,13 +445,13 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"dep": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-2e，默认关；聊天页液态玻璃开着才可用
             @{@"k": @"sw", @"t": @"底部tab悬浮玻璃", @"i": @"dock.rectangle", @"c": teal, @"tag": @64, @"key": kWCGKeyTabGlass, @"on": ^BOOL { return WCGTabGlassEnabled(); }},   // 0.1-2b，默认关
             // 0.1-2e 第 3 项：tab 胶囊尺寸（只在 tag 64 开着时显示；改了马上重排）
-            @{@"k": @"sl", @"t": @"tab 宽度", @"i": @"arrow.left.and.right", @"c": teal, @"key": kWCGKeyTabWidthPct, @"min": @60, @"max": @100, @"int": @YES,
+            @{@"k": @"sl", @"t": @"tab 宽度", @"i": @"arrow.left.and.right", @"c": teal, @"key": kWCGKeyTabWidthPct, @"min": @40, @"max": @100, @"int": @YES,
               @"get": ^CGFloat { return WCGTabWidthPctGet(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d%%", (int)lround(v)]; },
               @"vis": ^BOOL { return WCGTabGlassEnabled(); }, @"after": ^{ WCGTabGlassRefresh(); }},
-            @{@"k": @"sl", @"t": @"tab 高度", @"i": @"arrow.up.and.down", @"c": teal, @"key": kWCGKeyTabHeight, @"min": @44, @"max": @80, @"int": @YES,
+            @{@"k": @"sl", @"t": @"tab 高度", @"i": @"arrow.up.and.down", @"c": teal, @"key": kWCGKeyTabHeight, @"min": @40, @"max": @100, @"int": @YES,
               @"get": ^CGFloat { return WCGTabHeightGet(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d pt", (int)lround(v)]; },
               @"vis": ^BOOL { return WCGTabGlassEnabled(); }, @"after": ^{ WCGTabGlassRefresh(); }},
-            @{@"k": @"sl", @"t": @"tab 离底部高度", @"i": @"arrow.down.to.line", @"c": teal, @"key": kWCGKeyTabBottom, @"min": @0, @"max": @40, @"int": @YES,
+            @{@"k": @"sl", @"t": @"tab 离底部高度", @"i": @"arrow.down.to.line", @"c": teal, @"key": kWCGKeyTabBottom, @"min": @0, @"max": @80, @"int": @YES,
               @"get": ^CGFloat { return WCGTabBottomGet(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d pt", (int)lround(v)]; },
               @"vis": ^BOOL { return WCGTabGlassEnabled(); }, @"after": ^{ WCGTabGlassRefresh(); }},
             @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
