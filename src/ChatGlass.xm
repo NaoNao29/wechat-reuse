@@ -1401,12 +1401,14 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (!bot) { bot = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeBotKey, bot, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     // 0.1-2i：底部容器跟顶部一样挂聊天页视图、表格正上方（原来挂输入栏容器里，系统 bottom edge 没效果；顶部挂法是有效的，照它来）
     if (tA && (bot.superview != iv || [iv.subviews indexOfObject:bot] != [iv.subviews indexOfObject:tA] + 1)) [iv insertSubview:bot aboveSubview:tA];
-    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMaxY(fg.frame) + 2) toView:iv].y;
+    // 0.1-2j：底部容器往上伸到胶囊顶再往上 40（系统 effect 只画在表格底边附近，容器只在胶囊下面可能根本不和表格重叠）
+    CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMinY(fg.frame) - 40) toView:iv].y;
     CGFloat winBottomInIv = [iv convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
     CGFloat h = winBottomInIv - y;
     if (h < 6) { [bot removeFromSuperview]; return; }   // 胶囊贴着屏幕底（键盘 / 面板顶上去时胶囊在上面，这一截在键盘后面）
     WCGSetFrameIfNeeded(bot, CGRectMake(0, y, iv.bounds.size.width, h));
-    if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(bot, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(bot, tv, NO); if (first) WCGCGEdgeLog(bot, @"bot", P); }
+    if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(bot, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(bot, tv, NO);
+        if (first) WCGDiagLog([NSString stringWithFormat:@"edge blur bot sys frame=%@ tvWin=%@ tvInset=%@ effHid=%@", NSStringFromCGRect([bot convertRect:bot.bounds toView:nil]), NSStringFromCGRect([tv convertRect:tv.bounds toView:nil]), NSStringFromUIEdgeInsets(tv.contentInset), [tv valueForKeyPath:@"bottomEdgeEffect.hidden"]]); }
     else if (WCGEdgeBlurShape(bot, NO)) WCGCGEdgeLog(bot, @"bot", P);
 }
 void WCGEdgeBlurRefresh(void) {
