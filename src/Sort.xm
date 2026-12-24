@@ -984,6 +984,9 @@ static void WCGSortReapplyVisible(UIViewController *chatVC) {
     @try { WCGBubbleApply(self); } @catch (__unused NSException *e) {}   // 0.0-1 圆角气泡
     @try { WCGApplyCellExtras(self); } @catch (__unused NSException *e) {}
     @try { WCGMediaCornerApply(self); } @catch (__unused NSException *e) {}   // 0.0-9 图片视频圆角
+    @try { WCGCardGlassApply(self); } @catch (__unused NSException *e) {}   // 0.1-2o 聊天记录 / 音乐卡片玻璃
+    @try { WCGQuoteDecorApply(self); } @catch (__unused NSException *e) {}   // 0.1-2o 引用块玻璃 / 「回复」箭头
+    @try { WCGMsgTimeApply(self); } @catch (__unused NSException *e) {}   // 0.1-2o 每条消息的时间
 }
 %end
 

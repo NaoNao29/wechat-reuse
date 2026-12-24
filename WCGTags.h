@@ -62,6 +62,11 @@ enum {
     kWCGTagEdgeBlur           = 9489,   // 0.1-2e：顶部 / 底部渐变模糊层（tag 65）
     kWCGTagBubbleGrpHost      = 9490,   // 0.1-2f：长消息整条玻璃的容器（消息表格里，压在所有 cell 下面）
     kWCGTagPinPeekGlass       = 9491,   // 0.1-2i：多条置顶时卡片下面露出的叠层窄条（peek strip）里的小玻璃
+    kWCGTagFwdGlass           = 9492,   // 0.1-2o：合并转发「聊天记录」卡片后面的玻璃（tag 68）
+    kWCGTagMusicGlass         = 9493,   // 0.1-2o：音乐卡片后面的玻璃（tag 69）
+    kWCGTagQuoteGlass         = 9494,   // 0.1-2o：引用块里最底下垫的玻璃（tag 70）
+    kWCGTagQuoteArrow         = 9495,   // 0.1-2o：引用块「回复」L 形箭头容器（tag 71，加在消息 cell 上，不接触摸；里面一个 CAShapeLayer + 一个 UILabel）
+    kWCGTagMsgTime            = 9496,   // 0.1-2o：每条消息的时间标签（tag 72，加在消息 cell 上，不接触摸）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

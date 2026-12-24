@@ -598,3 +598,25 @@ UIColor *WCGColorFromHex(NSString *hex, BOOL strict);
 BOOL WCGClassNameHas(Class c, NSString *needle, NSStringCompareOptions opt);
 UIVisualEffect *WCGLiquidGlassEffect(void);   // src/Settings.xm：iOS 26 UIGlassEffect(style 0)，没有 = nil
 BOOL WCGGRFireTargets(UIGestureRecognizer *g);
+// ---------- 0.1-2o ----------
+// src/CardGlass.xm：共用小工具 + 卡片玻璃
+void WCGDiagOnChange(NSString *key, NSString *line);   // 同一个 key 只记一次（最多记住 200 个，按先后淘汰）
+void WCGDiagViewDump(NSString *title, UIView *root, UIView *rel);   // 一次性：类 + 子视图树 3 层 + 候选 ivar（≤ 3500 字）
+id WCGMsgCellWrap(UIView *cell);   // CommonMessageCellView → viewModel.messageWrap（都核对 respondsToSelector）
+BOOL WCGMsgCellIsSender(UIView *cell);
+CGRect WCGMsgCellBubbleRect(UIView *cell);   // cell 坐标：getBgImageView（看得见或被我们钉隐身），没有就 m_bubbleBorderFrame；拿不到 = CGRectNull
+void WCGMsgCellsRelayoutVisible(void);   // 当前聊天页可见消息 cell setNeedsLayout
+BOOL WCGFwdGlassEnabled(void);   // tag 68
+BOOL WCGMusicGlassEnabled(void);   // tag 69
+void WCGCardGlassApply(UIView *cell);
+// src/QuoteDecor.xm：引用块玻璃 / 「回复」箭头
+BOOL WCGQuoteGlassEnabled(void);   // tag 70
+BOOL WCGQuoteArrowEnabled(void);   // tag 71
+void WCGQuoteDecorApply(UIView *cell);
+// src/MsgTime.xm：每条消息的时间
+BOOL WCGMsgTimeEnabled(void);   // tag 72
+NSInteger WCGMsgTimePos(void);   // 0 消息旁边 / 1 头像上方 / 2 头像下方
+NSString *WCGMsgTimeFormat(void);   // 空 = HH:mm
+UIColor *WCGMsgTimeColor(void);   // nil = 自动
+CGFloat WCGMsgTimeFontSize(void);   // 9–16，默认 11
+void WCGMsgTimeApply(UIView *cell);

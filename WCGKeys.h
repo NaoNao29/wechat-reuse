@@ -89,3 +89,12 @@
 #define kWCGKeyBubbleGlassAlpha             @"WCGlowBubbleGlassAlpha"       // 0.1-2c：我的气泡玻璃浓度（0.1-2d 起删掉：滑杆没了，%ctor 清掉存过的值）
 #define kWCGKeyBubbleTextColorLight         @"WCGlowBubbleTextColorLight"   // 0.1-2d：气泡文字颜色（浅色模式，气泡液态玻璃下）："#RRGGBB"，空 = 自动
 #define kWCGKeyBubbleTextColorDark          @"WCGlowBubbleTextColorDark"    // 0.1-2d：气泡文字颜色（深色模式）："#RRGGBB"，空 = 自动
+#define kWCGKeyFwdGlass                     @"WCGlowFwdGlass"               // 0.1-2o：tag 68，合并转发「聊天记录」卡片液态玻璃，默认关
+#define kWCGKeyMusicGlass                   @"WCGlowMusicGlass"             // 0.1-2o：tag 69，音乐卡片液态玻璃（封面色底换玻璃），默认关
+#define kWCGKeyQuoteGlass                   @"WCGlowQuoteGlass"             // 0.1-2o：tag 70，引用块灰底换液态玻璃，默认关
+#define kWCGKeyQuoteArrow                   @"WCGlowQuoteArrow"             // 0.1-2o：tag 71，引用块「回复」L 形箭头，默认关
+#define kWCGKeyMsgTime                      @"WCGlowMsgTime"                // 0.1-2o：tag 72，每条消息显示时间，默认关
+#define kWCGKeyMsgTimePos                   @"WCGlowMsgTimePos"             // 0.1-2o：0 消息旁边（默认）/ 1 头像上方 / 2 头像下方
+#define kWCGKeyMsgTimeFormat                @"WCGlowMsgTimeFormat"          // 0.1-2o：NSDateFormatter 格式串，空 = HH:mm
+#define kWCGKeyMsgTimeColor                 @"WCGlowMsgTimeColor"           // 0.1-2o："#RRGGBB"，空 = 自动（系统次要文字色）
+#define kWCGKeyMsgTimeFontSize              @"WCGlowMsgTimeFontSize"        // 0.1-2o：字号 9–16，默认 11

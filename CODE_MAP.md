@@ -1,6 +1,6 @@
 # WCGlow 代码地图
 
-当前版本 **0.1-2**（control 0.12.0，基于 0.1-1 `eecee75`；新增 / 改动见文末「0.1-2」一节；**0.1-2b** 是同一版本号上的修补 + 两个新开关，基于 0.1-2 `5f3f94f`，见文末「0.1-2b」一节；**0.1-2c** 同一版本号，基于 0.1-2b `01a88ea`，见文末「0.1-2c」一节；**0.1-2d** 基于 `5670a72`、**0.1-2e** 基于 `2c08db1`、**0.1-2f** 基于 `5f63757`、**0.1-2g** 基于用户上传源码导入提交 `5fa5d9b`、**0.1-2h** 基于 `9a2256a`、**0.1-2i** 基于 `75b1417`、**0.1-2k** 基于 `5628ce6`、**0.1-2l** 基于 `90b4083`、**0.1-2m** 基于 `0c1acbd`、**0.1-2n**（代码优化轮，不改功能）基于 `ca1d531`，同一版本号，各见文末一节）。0.1-1（control 0.11.0，基于 0.1-0 `f00cf9b`）见「0.1-1」一节。0.1-0（control 0.10.0，基于 0.0-9 `b90e905`）见「0.1-0」一节。0.0-9：插件改名 **WCGlow**（control `com.naonao29.wcglow` 0.9.0；基于 WeChatReuse 0.0-8 r1 `f975537`）。0.0-9 起所有自己的标识符前缀 `Reuse` → `WCG`（函数 / 类 / 全局 `gWCG*` / 常量 `kWCG*` / 宏 `WCG_*` / 方法 `wcg*`、`onWCG*`），头文件 `WCG.h` / `WCGTags.h` / `WCGKeys.h`，偏好键 `WeChatReuse*` → `WCGlow*`（%ctor 一次性迁移）；**本文件里 0.0-8 及更早各节的名字已经跟着脚本换成了新名字**（键名写的 `WCGlow*` 在那些版本里实际是 `WeChatReuse*`）。代码分到多个文件：`Tweak.xm` 只留版本号常量和唯一的 `%ctor`，功能代码在 `src/*.xm`（26 个功能文件，全是 ObjC++ + Logos），跨文件声明在 `WCG.h`，微信类声明 / tag / 偏好键在 `WeChatHeaders.h` / `WCGTags.h` / `WCGKeys.h`；文件分布见「0.0-8 r1」一节，0.0-9 新增 / 改动见文末「0.0-9」一节。**0.0-7 及更早各节里的 `Tweak.xm:行号` 是当时单文件的行号，已经对不上**：按函数名在 `src/` 里搜。改代码先查本表，改完同步更新。微信方法名以 `8.0.80/` 头文件为准，不凭猜测（0.0-9 里没核对过的类名 / 方法名在「0.0-9」一节逐条标了「猜的」）。编号：主.次-补丁，补丁到 9 后次版本+1。
+当前版本 **0.1-2**（control 0.12.0，基于 0.1-1 `eecee75`；新增 / 改动见文末「0.1-2」一节；**0.1-2b** 是同一版本号上的修补 + 两个新开关，基于 0.1-2 `5f3f94f`，见文末「0.1-2b」一节；**0.1-2c** 同一版本号，基于 0.1-2b `01a88ea`，见文末「0.1-2c」一节；**0.1-2d** 基于 `5670a72`、**0.1-2e** 基于 `2c08db1`、**0.1-2f** 基于 `5f63757`、**0.1-2g** 基于用户上传源码导入提交 `5fa5d9b`、**0.1-2h** 基于 `9a2256a`、**0.1-2i** 基于 `75b1417`、**0.1-2k** 基于 `5628ce6`、**0.1-2l** 基于 `90b4083`、**0.1-2m** 基于 `0c1acbd`、**0.1-2n**（代码优化轮，不改功能）基于 `ca1d531`、**0.1-2o**（卡片 / 引用 / 消息时间 5 个新开关）基于 `d9ed694`，同一版本号，各见文末一节）。0.1-1（control 0.11.0，基于 0.1-0 `f00cf9b`）见「0.1-1」一节。0.1-0（control 0.10.0，基于 0.0-9 `b90e905`）见「0.1-0」一节。0.0-9：插件改名 **WCGlow**（control `com.naonao29.wcglow` 0.9.0；基于 WeChatReuse 0.0-8 r1 `f975537`）。0.0-9 起所有自己的标识符前缀 `Reuse` → `WCG`（函数 / 类 / 全局 `gWCG*` / 常量 `kWCG*` / 宏 `WCG_*` / 方法 `wcg*`、`onWCG*`），头文件 `WCG.h` / `WCGTags.h` / `WCGKeys.h`，偏好键 `WeChatReuse*` → `WCGlow*`（%ctor 一次性迁移）；**本文件里 0.0-8 及更早各节的名字已经跟着脚本换成了新名字**（键名写的 `WCGlow*` 在那些版本里实际是 `WeChatReuse*`）。代码分到多个文件：`Tweak.xm` 只留版本号常量和唯一的 `%ctor`，功能代码在 `src/*.xm`（26 个功能文件，全是 ObjC++ + Logos），跨文件声明在 `WCG.h`，微信类声明 / tag / 偏好键在 `WeChatHeaders.h` / `WCGTags.h` / `WCGKeys.h`；文件分布见「0.0-8 r1」一节，0.0-9 新增 / 改动见文末「0.0-9」一节。**0.0-7 及更早各节里的 `Tweak.xm:行号` 是当时单文件的行号，已经对不上**：按函数名在 `src/` 里搜。改代码先查本表，改完同步更新。微信方法名以 `8.0.80/` 头文件为准，不凭猜测（0.0-9 里没核对过的类名 / 方法名在「0.0-9」一节逐条标了「猜的」）。编号：主.次-补丁，补丁到 9 后次版本+1。
 
 ## 版本与配置
 
@@ -756,3 +756,38 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 ### 下次真机看什么
 - 行为应和 0.1-2m 完全一样。重点点一遍：长按消息菜单（距离补偿、复用 / 小丑）、拖动排序 + 恢复原顺序、快速定位引用 / 回原位、圆角头像 / 引用圆角 / 图片圆角、气泡玻璃 + 文件卡片、新消息胶囊玻璃、聊天页浮层标题 / 未读数 / 头像（进后台再回来 1 秒内刷新）、平滑光标、退群提示颜色、长按表情搜索、「+」长按 / 左滑。
 - 诊断：复制 / 导出的诊断仍是最后 40000 字。
+
+
+## 0.1-2o（新功能轮；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2n `d9ed694`）
+用户要求：聊天记录卡片 / 音乐卡片 / 引用块换液态玻璃、引用「回复」箭头、每条消息显示时间。5 个新开关**全部默认关**，都在设置页「聊天页」组、挨着气泡 / 引用那几行，自动进诊断开关列表（`WCGSwitchStatesString` 从行表取）。每个功能一个提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。设备证实过的难路（气泡 / 退群颜色 v2、表情冻结、输入栏长高、置顶横幅、搜索面板、右边缘返回、文件卡片玻璃）**一行没改**；唯一挂钩点是 `src/Sort.xm` `%hook CommonMessageCellView layoutSubviews` 末尾加三行调用（`WCGCardGlassApply` / `WCGQuoteDecorApply` / `WCGMsgTimeApply`，各自 `@try`）。没有新 `%hook` / 运行时钩子。
+
+**没有微信头文件 dump**：仓库 / 工具链里只有 `WeChatHeaders.h`（手写的那几个类），没有 8.0.80/81 的完整头文件，所以卡片 cell 类名没法从头文件证实。做法：认卡片先看类名、再看消息内容（下表），每个功能第一次遇到都记一次 cell 视图树 3 层 + 候选 ivar（`WCGDiagViewDump`），认不到 / 找不到底就什么都不动（fail-safe）。
+
+| 开关 | tag | 键 | 文件 / 入口 | 用了什么（可信度） | 视图 tag |
+|---|---|---|---|---|---|
+| 聊天记录卡片玻璃 | 68 | `WCGlowFwdGlass` | src/CardGlass.xm `WCGCardGlassApply` | 认卡片：cell 类名含 `Record`（不含 Voice）**猜的方向**；否则 `vm.messageWrap`（头文件 + 设备证实）的 `m_uiMessageType == 49` 且 `m_nsContent` 里 `<appmsg` 后第一个 `<type>` = 19（字段在 WeChatHeaders.h；19 是公开的 appmsg 类型号，**本机没核对**），结果按 wrap 缓存。藏底：照文件卡片（设备证实 `via=content:AppFileMessageCellContentView bg=1 cardCls=YYAsyncImageView`）——类名含 ContentView ≥120×40 的内容视图、兄弟里类名含 ImageView 重合 ≥80% 的底图 `WCGPinInvisible`；没有就 `getBgImageView` 去尖角 5.5pt；卡片区里 ≥85% 的整块底（没子视图的 ImageView 钉隐身 / 有底色的 `WCGPinClearBg`，文字类不碰）。玻璃 `WCGLiquidGlassEffect`，插在最底下底图下面，圆角 = `WCGBubbleCornerRadius()`，玻璃区 = 内容视图 ∩ 底图并集 | 9492 `kWCGTagFwdGlass` |
+| 音乐卡片玻璃 | 69 | `WCGlowMusicGlass` | 同上 | 认卡片：类名含 `Music` **猜的**；否则 type 49 + appmsg type 3 / 76（**没核对**，76 是新版音乐分享卡片的号，设备诊断 `apptype=` 回传）。藏底同上，封面色底若是底图 / 整块底色就会被藏，封面（小方图）、歌名、歌手、播放键、卡片外的来源行「QQ音乐」不动 | 9493 `kWCGTagMusicGlass` |
+| 引用液态玻璃 | 70 | `WCGlowQuoteGlass` | src/QuoteDecor.xm `WCGQuoteDecorApply` → `WCGQuoteGlassApply` | 引用块 = cell 里第一个类名含 `Refer` 的视图（同 MiscUI 快速定位 / 引用圆角的规则，设备见过 `refer view=MMInputMsgReferView`），弱引用缓存在 cell（`WCGWeakBox`）。灰底 = 引用块自己的底色或 2 层内铺满它的视图（没子视图的 ImageView 钉隐身 / 底色锁透明），**哪个是灰底没在本机证实**——一个都没有就不放玻璃、记树。玻璃插在引用块 index 0，不接触摸，圆角 = 气泡圆角（≤ 高/2，和引用圆角同值） | 9494 `kWCGTagQuoteGlass` |
+| 引用「回复」箭头 | 71 | `WCGlowQuoteArrow` | 同上 → `WCGQuoteArrowApply` | 气泡区 `WCGMsgCellBubbleRect`（getBgImageView，看得见或被钉隐身；没有用 `m_bubbleBorderFrame`），头像 `getHeadImageView`（头文件），左右按 `isSender`（头文件）。竖线在气泡 / 引用块外侧 6pt（不进头像），从 `max(气泡中线, 气泡底 − 12)` 往下到引用块 `上边 + min(高/2, 12)`，圆角 3 拐向引用块，箭头尖进引用块 5pt；颜色 = 引用块里第一个有字的 UILabel / UITextView 的 textColor，拿不到 `secondaryLabelColor`；「回复」9pt 放竖线外侧，碰头像挪到头像下面（≤ 横线下 6pt），放不下不显示字。容器加在 cell 上、`userInteractionEnabled NO`，签名（气泡 / 引用 / 头像区、左右、深浅、颜色）没变不重画；引用块不在气泡下面（上边 < 气泡底 − 4）不画 | 9495 `kWCGTagQuoteArrow` |
+| 消息显示时间 | 72 | `WCGlowMsgTime`（+ `WCGlowMsgTimePos` 0/1/2、`WCGlowMsgTimeFormat`、`WCGlowMsgTimeColor`、`WCGlowMsgTimeFontSize`） | src/MsgTime.xm `WCGMsgTimeApply` | `vm.messageWrap`（头文件，防撤回 / 排序在用）的 `m_uiCreateTime`（KVC；排序 / 快速定位设备上已读写）——**可信**。位置：消息旁边 = 气泡底边外侧（对方右 / 自己左，让开「已撤回」标签，放不下贴气泡下面）；头像上方 / 下方 = 头像水平居中，碰到 3 层内有字的 UILabel（发送人名字）往上 / 往下让。formatter 按格式缓存（≤8）；标签每 cell 一个复用，同时间同格式不重格式化，frame 一样不写；系统消息（类名含 System）、ChatTimeCellView 不碰 | 9496 `kWCGTagMsgTime` |
+
+- 设置行（`src/Settings.xm` `WCGSettingsSections`「聊天页」组）：气泡液态玻璃下面 68、69；引用圆角下面 70、71、72 + 「消息时间位置 / 格式 / 颜色」三个 nav（`wcgShowMsgTimePosPicker` / `wcgShowMsgTimeFormatPicker`（HH:mm、HH:mm:ss、M月d日 HH:mm、yyyy-MM-dd HH:mm + 自定义…）/ `wcgShowMsgTimeColorPicker`（自动 + 退群颜色那 8 个预设 + 系统取色器，保存走 `wcgSaveBubbleColorFromPicker:`，加了 `WCGlowMsgTime` 前缀的重排））+ 「消息时间字号」滑杆 9–16（整数）。依赖 72 的行在 72 关着时变灰。拨 68–72 → `WCGMsgCellsRelayoutVisible()`。
+- 共用小工具（src/CardGlass.xm，WCG.h 末尾声明）：`WCGDiagOnChange(key, line)`（同一个 key 只记一次，记住 200 个）、`WCGDiagViewDump(title, root, rel)`（一次性：子视图树 3 层 ≤60 个 + 名字含 view/bg/content/refer/time/label/music/record 的对象型 ivar 和值的类，≤3000 字）、`WCGMsgCellWrap`、`WCGMsgCellIsSender`、`WCGMsgCellBubbleRect`、`WCGMsgCellsRelayoutVisible`。
+- 换回：每个功能把动过的视图记在 cell 上（`NSMapTable` 弱键 → `pin` / `bg` / 原底色），开关关掉、cell 复用成别的消息、找不到卡片 / 灰底时全部换回、玻璃拿掉；箭头 / 时间标签藏起来留着复用。
+- 叠放顺序：箭头容器 / 时间标签只在 cell 最上面是微信自己的视图时才 `bringSubviewToFront`（和「已撤回」标签、彼此不抢，免得每次布局来回换顺序）。
+- 性能：都只在消息 cell 布局时跑，没有计时器；开关全关时各入口第一行就返回（有记录才先换回）。卡片种类按 wrap 缓存（只解析一次 XML）；引用块弱引用缓存；箭头签名不变不重画；时间不变不重格式化。
+
+### 0.1-2o 诊断（同样内容只记一次；第一次另记一棵树）
+- `fwd glass cls=<cell 类> via=content:<内容视图类> bg=<n>|bgimg:<类>|- apptype=<n> ok=1|0 self= frame=`；`card glass dump kind=fwd apptype= cls=…`（树 + ivars）。
+- `music glass cls= bg=<同 via> fills=<藏掉的整块底个数> apptype= ok=`；`card glass dump kind=music …`。
+- `quote glass cls=<引用块类> bg=<n>（pin= clear=）ok=1 frame=`；`bg=0 ok=0` + `quote decor dump why=glass no bg`。
+- `quote arrow side=L|R ok=1 label=side|belowAvatar|none col=label|textview|fallback refer=<类> bubble= quote= avatar= x= y0= y1=`；`ok=0 why=nobubble|overlap|noroom` + `quote decor dump why=arrow …`。
+- `msg time via=vm.messageWrap field=m_uiCreateTime pos=0|1|2 ok=1 side=L|R cls=<cell 类> text= frame= bubble= avatar=`；`ok=0 why=nowrap|zero|nobubble` + `msg time dump why=`。
+
+### 0.1-2o 风险 / 要真机看的
+- 卡片类名、appmsg 类型号没证实：`fwd glass` / `music glass` 一行都没有 = 没认到（回传 `card glass dump` 不会出现；需要聊天记录 / 音乐消息时 cell 的类名——可以临时开一下引用 / 时间看 `msg time … cls=`）；`ok=0` = 认到了但没找到底（回传 dump 树）。
+- 音乐卡片的封面色底如果不是底图 / 整块底色（比如画在 layer contents 或渐变层上），玻璃会垫在它下面、看不到效果（`ok=1` 但截图没变 → 回传 dump）。
+- 引用块灰底位置没证实（`bg=0` → 回传 dump）；引用圆角（tag 50）同时开着没问题，圆角同值。
+- 「回复」字在头像那一列：头像下面空间够才显示；单行气泡 + 单行引用时大多 `label=belowAvatar`。引用块离气泡很近（< 6pt 竖线）不画。
+- 时间「头像上方」会伸进 cell 上边距，前一条消息很近时可能和它的内容挨着；「消息旁边」在很宽的气泡（接近满屏）旁放不下时贴到气泡下面，可能碰到下一条消息。
+- 时间颜色只有一个（不分深浅）；自动 = 次要文字色（自动跟深浅）。

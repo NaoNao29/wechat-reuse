@@ -357,6 +357,15 @@ static NSString *WCGBubbleTextColorDetail(BOOL dark) {
     for (NSArray *p in WCGBubbleTextColorPresets()) if ([p[1] caseInsensitiveCompare:hex] == NSOrderedSame) return p[0];
     return hex;
 }
+// 0.1-2o：消息时间设置行的说明文字
+static NSArray<NSString *> *WCGMsgTimePosNames(void) { return @[@"消息旁边", @"头像上方", @"头像下方"]; }
+static NSArray<NSString *> *WCGMsgTimeFormatPresets(void) { return @[@"HH:mm", @"HH:mm:ss", @"M月d日 HH:mm", @"yyyy-MM-dd HH:mm"]; }
+static NSString *WCGMsgTimeColorDetail(void) {
+    NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyMsgTimeColor];
+    if (!hex.length) return @"自动";
+    for (NSArray *p in WCGLeaveColorPresets()) if ([p[1] caseInsensitiveCompare:hex] == NSOrderedSame) return p[0];
+    return hex;
+}
 static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     static NSArray *secs = nil;
     if (secs) return secs;
@@ -400,6 +409,10 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"dep": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-2e，默认关；聊天页液态玻璃开着才可用
             // 0.1-2b：文字 / 引用文字气泡换成液态玻璃（圆角 = 气泡圆角；我的气泡带一点「我的气泡」颜色，对方的不带色），默认关
             @{@"k": @"sw", @"t": @"气泡液态玻璃", @"i": @"bubble.left.fill", @"c": teal, @"tag": @63, @"key": kWCGKeyBubbleGlass, @"on": ^BOOL { return WCGBubbleGlassEnabled(); }},
+            // 0.1-2o：合并转发「聊天记录」卡片换液态玻璃（灰底 + 小尖角藏掉，文字不动），默认关
+            @{@"k": @"sw", @"t": @"聊天记录卡片玻璃", @"i": @"text.bubble", @"c": teal, @"tag": @68, @"key": kWCGKeyFwdGlass, @"on": ^BOOL { return WCGFwdGlassEnabled(); }},
+            // 0.1-2o：音乐卡片（QQ音乐等）的封面色底换液态玻璃（封面、歌名、歌手、播放键、下面的来源行不动），默认关
+            @{@"k": @"sw", @"t": @"音乐卡片玻璃", @"i": @"music.note", @"c": teal, @"tag": @69, @"key": kWCGKeyMusicGlass, @"on": ^BOOL { return WCGMusicGlassEnabled(); }},
             @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30, @"key": kWCGKeyRoundBubbleEnabled, @"on": ^BOOL { return WCGRoundBubbleEnabled(); }},
             @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
               @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
@@ -417,6 +430,21 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"nav", @"t": @"对方气泡 · 深色", @"i": @"moon.fill", @"c": teal, @"sel": @"wcgShowOtherDarkBubbleColorPicker",
               @"detail": ^NSString * { return WCGBubbleColorName(NO, YES); }, @"dep": bubbleOn},
             @{@"k": @"sw", @"t": @"引用圆角", @"i": @"text.quote", @"c": teal, @"tag": @50, @"key": kWCGKeyQuoteRound, @"on": ^BOOL { return WCGQuoteRoundEnabled(); }},
+            // 0.1-2o：引用块灰底换液态玻璃（文字不动，点引用跳转不变），默认关
+            @{@"k": @"sw", @"t": @"引用液态玻璃", @"i": @"quote.bubble", @"c": teal, @"tag": @70, @"key": kWCGKeyQuoteGlass, @"on": ^BOOL { return WCGQuoteGlassEnabled(); }},
+            // 0.1-2o：从回复气泡侧边往下拐进引用块的细 L 形箭头 + 小字「回复」（颜色跟引用文字，不挡点按），默认关
+            @{@"k": @"sw", @"t": @"引用「回复」箭头", @"i": @"arrow.turn.down.right", @"c": teal, @"tag": @71, @"key": kWCGKeyQuoteArrow, @"on": ^BOOL { return WCGQuoteArrowEnabled(); }},
+            // 0.1-2o：每条消息显示发送时间（位置 / 格式 / 颜色 / 字号），默认关；微信居中的时间条不动
+            @{@"k": @"sw", @"t": @"消息显示时间", @"i": @"clock", @"c": teal, @"tag": @72, @"key": kWCGKeyMsgTime, @"on": ^BOOL { return WCGMsgTimeEnabled(); }},
+            @{@"k": @"nav", @"t": @"消息时间位置", @"i": @"arrow.left.and.right", @"c": teal, @"sel": @"wcgShowMsgTimePosPicker",
+              @"detail": ^NSString * { return WCGMsgTimePosNames()[(NSUInteger)WCGMsgTimePos()]; }, @"dep": ^BOOL { return WCGMsgTimeEnabled(); }},
+            @{@"k": @"nav", @"t": @"消息时间格式", @"i": @"textformat.123", @"c": teal, @"sel": @"wcgShowMsgTimeFormatPicker",
+              @"detail": ^NSString * { return WCGMsgTimeFormat(); }, @"dep": ^BOOL { return WCGMsgTimeEnabled(); }},
+            @{@"k": @"nav", @"t": @"消息时间颜色", @"i": @"paintpalette", @"c": teal, @"sel": @"wcgShowMsgTimeColorPicker",
+              @"detail": ^NSString * { return WCGMsgTimeColorDetail(); }, @"dep": ^BOOL { return WCGMsgTimeEnabled(); }},
+            @{@"k": @"sl", @"t": @"消息时间字号", @"i": @"textformat.size", @"c": teal, @"key": kWCGKeyMsgTimeFontSize, @"min": @9, @"max": @16, @"int": @YES,
+              @"get": ^CGFloat { return WCGMsgTimeFontSize(); }, @"fmt": num, @"dep": ^BOOL { return WCGMsgTimeEnabled(); },
+              @"after": ^{ WCGMsgCellsRelayoutVisible(); }},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": kWCGKeyEmoticonCornerRadius, @"min": @0, @"max": @30,
               @"get": ^CGFloat { return WCGEmoticonCornerRadius(); }, @"fmt": num},
             // 0.0-9：图片 / 视频消息缩略图圆角，0 = 不动（全屏查看器不受影响）
@@ -1144,6 +1172,78 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+// 0.1-2o：消息时间位置 / 格式（预设 + 自定义…）/ 颜色（自动 + 预设 + 自定义… 系统取色器，保存走 wcgSaveBubbleColorFromPicker:）
+- (void)wcgShowMsgTimePosPicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"消息时间位置" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray *names = WCGMsgTimePosNames();
+    for (NSUInteger i = 0; i < names.count; i++) {
+        [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(kWCGKeyMsgTimePos, i ? @(i) : nil);
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)wcgShowMsgTimeFormatPicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"消息时间格式" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *f in WCGMsgTimeFormatPresets()) {
+        [alert addAction:[UIAlertAction actionWithTitle:f style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(kWCGKeyMsgTimeFormat, [f isEqualToString:@"HH:mm"] ? nil : f);
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"自定义…" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        UIAlertController *ia = [UIAlertController alertControllerWithTitle:@"自定义时间格式" message:@"NSDateFormatter 格式，例如 M月d日 HH:mm、ah:mm、EEE HH:mm" preferredStyle:UIAlertControllerStyleAlert];
+        [ia addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.text = WCGMsgTimeFormat(); tf.clearButtonMode = UITextFieldViewModeWhileEditing; }];
+        __weak UIAlertController *wi = ia;
+        [ia addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [ia addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a2) {
+            NSString *t = [wi.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            WCGSetPref(kWCGKeyMsgTimeFormat, (t.length && ![t isEqualToString:@"HH:mm"]) ? t : nil);
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+        [weakSelf presentViewController:ia animated:YES completion:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)wcgShowMsgTimeColorPicker {
+    NSString *key = kWCGKeyMsgTimeColor;
+    NSString *title = @"消息时间颜色";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:@"自动 = 系统次要文字色（深浅模式自动跟）。" preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"自动" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        WCGSetPref(key, nil);
+        [weakSelf.tableView reloadData];
+        WCGMsgCellsRelayoutVisible();
+    }]];
+    for (NSArray *p in WCGLeaveColorPresets()) {
+        NSString *hex = p[1];
+        [alert addAction:[UIAlertAction actionWithTitle:p[0] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(key, hex);
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"自定义…" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        UIColorPickerViewController *p = [[UIColorPickerViewController alloc] init];
+        p.supportsAlpha = NO;
+        p.title = title;
+        UIColor *cur = WCGMsgTimeColor();
+        if (cur) p.selectedColor = cur;
+        p.delegate = weakSelf;
+        objc_setAssociatedObject(p, &kWCGBubblePickerSideKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [weakSelf presentViewController:p animated:YES completion:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)wcgShowLeaveNameLightColor { [self wcgShowLeaveColorPart:0 dark:NO]; }
 - (void)wcgShowLeaveNameDarkColor { [self wcgShowLeaveColorPart:0 dark:YES]; }
 - (void)wcgShowLeaveTimeLightColor { [self wcgShowLeaveColorPart:1 dark:NO]; }
@@ -1256,6 +1356,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     if ([key hasPrefix:@"WCGlowLeave"]) WCGLeaveTipRefreshVisible();   // 0.1-0：退群提示颜色也用这个取色器
     else WCGBubbleRefreshVisible();
     if ([key hasPrefix:@"WCGlowBubbleTextColor"]) WCGRichColorChanged();   // 0.1-2g：排版时改色，重排可见消息
+    if ([key hasPrefix:@"WCGlowMsgTime"]) WCGMsgCellsRelayoutVisible();   // 0.1-2o：消息时间颜色
 }
 - (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)p { [self wcgSaveBubbleColorFromPicker:p]; }
 - (void)colorPickerViewController:(UIColorPickerViewController *)p didSelectColor:(UIColor *)color continuously:(BOOL)continuously {
@@ -1287,6 +1388,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         if (ips.count) [ss.tableView reloadRowsAtIndexPaths:ips withRowAnimation:UITableViewRowAnimationNone];
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
+    if (sw.tag >= 68 && sw.tag <= 72) WCGMsgCellsRelayoutVisible();   // 0.1-2o：卡片 / 引用 / 消息时间，可见消息重排
     if (sw.tag == 67) WCGTwoFingerRefresh();   // 0.1-2k 第 6 项：双指长按（装 / 拆窗口上的手势）
     if (sw.tag == 65 || sw.tag == 62 || sw.tag == 66) WCGEdgeBlurRefresh();   // 0.1-2i：66「…」换头像也让聊天页重排   // 0.1-2e：渐变模糊
     // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。
