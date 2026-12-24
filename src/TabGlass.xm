@@ -25,6 +25,7 @@ static UIView *WCGTabCFindIn(UIView *root, int maxD);   // 0.1-2c
 static void WCGTabCLayout(UIView *cont);
 static void WCGTabCHookClass(UIView *cont);
 static BOOL WCGTabCScan(void);
+static void WCGTabNativeVisTick(void);
 
 static NSMutableDictionary *WCGTabSaved(UITabBar *bar, BOOL create) {
     NSMutableDictionary *d = objc_getAssociatedObject(bar, &kWCGTabSavedKey);
