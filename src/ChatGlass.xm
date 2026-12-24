@@ -1357,7 +1357,7 @@ static void WCGEdgeSystemApply(UIView *host, UITableView *tv, BOOL top) {
         NSMutableDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
         if (!meta) { meta = [NSMutableDictionary dictionary]; objc_setAssociatedObject(host, &kWCGEdgeMetaKey, meta, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         if (!meta[@"sys"]) {
-            for (UIView *v in [host.subviews copy]) [v removeFromSuperview];
+            if (host.tag == kWCGTagEdgeBlur) for (UIView *v in [host.subviews copy]) [v removeFromSuperview];   // 0.1-2l：底部 host 是输入栏本身，绝不能清它的子视图（上一版把输入栏清没了）
             id inter = [[NSClassFromString(@"UIScrollEdgeElementContainerInteraction") alloc] init];
             ((void (*)(id, SEL, id))objc_msgSend)(inter, NSSelectorFromString(@"setScrollView:"), tv);
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(inter, NSSelectorFromString(@"setEdge:"), top ? 1 : 4);
