@@ -354,7 +354,7 @@ static CGFloat WCGTabPrefOr(NSString *key, CGFloat lo, CGFloat hi, CGFloat dflt)
     if (![v respondsToSelector:@selector(doubleValue)]) return dflt;
     return MIN(MAX([v doubleValue], lo), hi);
 }
-static CGFloat WCGTabWidthPctFor(CGFloat W) { return WCGTabPrefOr(kWCGKeyTabWidthPct, 60, 100, W > 64 ? (W - 32) / W * 100.0 : 100); }
+static CGFloat WCGTabWidthPctFor(CGFloat W) { return WCGTabPrefOr(kWCGKeyTabWidthPct, 60, 100, W > 64 ? (W - 56) / W * 100.0 : 100); }
 static CGFloat WCGTabHeightFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabHeight, 44, 80, sb > 0 ? 62 : 56); }
 static CGFloat WCGTabBottomFor(CGFloat sb) { return WCGTabPrefOr(kWCGKeyTabBottom, 0, 40, sb > 0 ? MAX(8, sb - 13) : 8); }
 CGFloat WCGTabWidthPctGet(void) { return WCGTabWidthPctFor([UIScreen mainScreen].bounds.size.width); }
@@ -427,10 +427,24 @@ static void WCGTabPillStyle(UIView *pill, int lit) {
     if (g) { if (!CGRectEqualToRect(g.frame, b)) g.frame = b; if (fabs(g.layer.cornerRadius - r) > 0.1) g.layer.cornerRadius = r; }
     if (b.size.width > 0) pill.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:r].CGPath;
     if (lit < 0 || !g) return;
-    pill.layer.borderColor = [WCGTabPillBorder(lit > 0) resolvedColorWithTraitCollection:pill.traitCollection].CGColor;
-    pill.layer.borderWidth = lit > 0 ? 1 : 0.5;
-    pill.layer.shadowOpacity = lit > 0 ? 0.2 : 0.12;
-    pill.layer.shadowRadius = lit > 0 ? 10 : 6;
+    // 0.1-2m：照参考视频——平时选中胶囊是平的浅灰填充（无边框无阴影），拖动时才变玻璃镜头
+    if (lit > 0) {
+        pill.backgroundColor = [UIColor clearColor]; g.alpha = 1;
+        pill.layer.borderColor = [WCGTabPillBorder(YES) resolvedColorWithTraitCollection:pill.traitCollection].CGColor;
+        pill.layer.borderWidth = 1; pill.layer.shadowOpacity = 0.2; pill.layer.shadowRadius = 10;
+    } else {
+        pill.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+            return t.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.18] : [UIColor colorWithRed:0.914 green:0.914 blue:0.922 alpha:1];
+        }];
+        g.alpha = 0; pill.layer.borderWidth = 0; pill.layer.shadowOpacity = 0;
+    }
+}
+// 0.1-2m：参考视频里选中图标/文字是黑色（不是微信绿）
+static void WCGTabBlacken(UIView *v, int depth) {
+    if (depth > 4) return;
+    if ([v isKindOfClass:[UILabel class]]) ((UILabel *)v).textColor = [UIColor labelColor];
+    else if ([v isKindOfClass:[UIImageView class]]) v.tintColor = [UIColor labelColor];
+    for (UIView *x in v.subviews) WCGTabBlacken(x, depth + 1);
 }
 static char kWCGTabCDragKey;   // 容器上：@YES = 正在拖选中胶囊（布局不动它）
 static void WCGTabCPillMove(UIView *cont, BOOL animated) {
@@ -438,6 +452,7 @@ static void WCGTabCPillMove(UIView *cont, BOOL animated) {
     if (!pill || [objc_getAssociatedObject(cont, &kWCGTabCDragKey) boolValue]) return;
     if (!CATransform3DIsIdentity(pill.layer.transform)) pill.transform = CGAffineTransformIdentity;
     NSArray *items = WCGTabCItems(cont);
+    for (UIView *it in items) WCGTabBlacken(it, 0);
     NSString *via = nil;
     NSInteger si = WCGTabCSelIndex(cont, items, &via);
     pill.hidden = si < 0;
