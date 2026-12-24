@@ -266,6 +266,316 @@ static void WCGEmojiNoAnim(void (^blk)(void)) {
     [UIView performWithoutAnimation:blk];
     [CATransaction commit];
 }
+// ================= 0.1-2l：长按表情整个流程里冻住聊天输入栏 =================
+// 设备反馈（IMG_2900）：长按表情 → 搜索页的搜索框弹键盘，聊天页的输入栏（InputToolContainerView）跟着键盘升上去，关的时候从那个高度一下掉回来。
+// 做法：长按开始（点表情按钮 / 弹搜索页之前）记下：聊天输入框是不是第一响应者（kb）、输入栏容器（MMInputToolView 往上 ≤ 6 层类名含 InputToolContainer）
+// 和 MMInputToolView 自己的 center / bounds / transform、聊天表格（聊天页视图里面积最大的 UITableView，类名非 UI 开头）的 contentInset / contentOffset。
+// 冻住期间给这几个对象的真实类运行时装 setFrame: / setCenter: / setBounds: / setTransform:（表格：setContentInset: / setContentOffset: / setContentOffset:animated:），
+// 是冻住的那个对象就不调原方法（微信想要的值记下），别的对象原样（MSHookMessageEx，每个类每个方法一次；同一方法不钩有父子关系的两个类，免得递归）。
+// 关：长按无感流程结束（WCGEmojiQuietEnd，收面板之后）或直接弹路回到聊天页时 WCGEmojiFrzClose：
+//   原来键盘开着 → 聊天输入框不是第一响应者就 becomeFirstResponder，等 keyboardDidShow（或 0.35 秒）放开；
+//   原来没开 → 是第一响应者就 resign，键盘还在就等 keyboardDidHide（或 0.35 秒），已经收了下一拍放开。
+// 放开：微信最后想要的值和现在冻住的值不一样 → 用键盘的时长 / 曲线动画到它想要的（不跳）；一样就什么都不做。
+// 保险：聊天页不在了（释放 / 导航栈顶换了且不在窗口）、3 秒内搜索页没出来、关了 3 秒还没放开、30 分钟 → 直接放开。
+// 诊断 `emoji freeze on kb= bar= cont= tool= table=`、`emoji freeze off reason= dy= blk=`。
+@interface WCGFrzItem : NSObject
+@property (nonatomic, weak) UIView *v;
+@property (nonatomic) BOOL isScroll;
+@property (nonatomic) BOOL hasC, hasB, hasT, hasI, hasO;
+@property (nonatomic) CGPoint wc, wo;
+@property (nonatomic) CGRect wb;
+@property (nonatomic) CGAffineTransform wt;
+@property (nonatomic) UIEdgeInsets wi;
+@property (nonatomic) int blk;
+@end
+@implementation WCGFrzItem
+@end
+typedef struct { Class c; SEL s; IMP o; } WCGFrzHook;
+static WCGFrzHook gWCGFrzHooks[16];
+static int gWCGFrzHookN = 0;
+static BOOL gWCGFrzActive = NO;
+static int gWCGFrzState = 0;                         // 0 等搜索页 / 1 搜索页在 / 2 关了、等键盘放开
+static unsigned gWCGFrzGen = 0;
+static NSMutableArray<WCGFrzItem *> *gWCGFrzItems = nil;
+static __weak UIViewController *gWCGFrzChat = nil;
+static __weak UIViewController *gWCGFrzTop0 = nil, *gWCGFrzNavTop0 = nil;
+static BOOL gWCGFrzKbWasUp = NO, gWCGFrzWaitShow = NO, gWCGFrzWaitHide = NO, gWCGFrzKbVisible = NO;
+static CFTimeInterval gWCGFrzAt = 0, gWCGFrzCloseAt = 0;
+static NSTimeInterval gWCGFrzKbDur = 0.25;
+static NSInteger gWCGFrzKbCurve = 7;
+static NSTimer *gWCGFrzTimer = nil;
+static IMP WCGFrzOrig(id self, SEL s) {
+    for (Class c = object_getClass(self); c; c = class_getSuperclass(c))
+        for (int i = 0; i < gWCGFrzHookN; i++) if (gWCGFrzHooks[i].c == c && gWCGFrzHooks[i].s == s) return gWCGFrzHooks[i].o;
+    return NULL;
+}
+static WCGFrzItem *WCGFrzItemOf(id self) {
+    if (!gWCGFrzActive) return nil;
+    for (WCGFrzItem *it in gWCGFrzItems) if (it.v == self) return it;
+    return nil;
+}
+static void WCGFrzSetFrame(UIView *self, SEL _cmd, CGRect f) {
+    WCGFrzItem *it = WCGFrzItemOf(self);
+    if (it) {
+        it.wc = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)); it.hasC = YES;
+        if (CGAffineTransformIsIdentity(self.transform)) { CGRect b = it.hasB ? it.wb : self.bounds; b.size = f.size; it.wb = b; it.hasB = YES; }
+        it.blk++; return;
+    }
+    IMP o = WCGFrzOrig(self, _cmd); if (o) ((void (*)(id, SEL, CGRect))o)(self, _cmd, f);
+}
+static void WCGFrzSetCenter(UIView *self, SEL _cmd, CGPoint c) {
+    WCGFrzItem *it = WCGFrzItemOf(self);
+    if (it) { it.wc = c; it.hasC = YES; it.blk++; return; }
+    IMP o = WCGFrzOrig(self, _cmd); if (o) ((void (*)(id, SEL, CGPoint))o)(self, _cmd, c);
+}
+static void WCGFrzSetBounds(UIView *self, SEL _cmd, CGRect b) {
+    WCGFrzItem *it = WCGFrzItemOf(self);
+    if (it) { it.wb = b; it.hasB = YES; it.blk++; return; }
+    IMP o = WCGFrzOrig(self, _cmd); if (o) ((void (*)(id, SEL, CGRect))o)(self, _cmd, b);
+}
+static void WCGFrzSetTransform(UIView *self, SEL _cmd, CGAffineTransform t) {
+    WCGFrzItem *it = WCGFrzItemOf(self);
+    if (it) { it.wt = t; it.hasT = YES; it.blk++; return; }
+    IMP o = WCGFrzOrig(self, _cmd); if (o) ((void (*)(id, SEL, CGAffineTransform))o)(self, _cmd, t);
+}
+static void WCGFrzSetInset(UIScrollView *self, SEL _cmd, UIEdgeInsets i) {
+    WCGFrzItem *it = WCGFrzItemOf(self);
+    if (it) { it.wi = i; it.hasI = YES; it.blk++; return; }
+    IMP o = WCGFrzOrig(self, _cmd); if (o) ((void (*)(id, SEL, UIEdgeInsets))o)(self, _cmd, i);
+}
+static void WCGFrzSetOffset(UIScrollView *self, SEL _cmd, CGPoint p) {
+    WCGFrzItem *it = WCGFrzItemOf(self);
+    if (it) { it.wo = p; it.hasO = YES; it.blk++; return; }
+    IMP o = WCGFrzOrig(self, _cmd); if (o) ((void (*)(id, SEL, CGPoint))o)(self, _cmd, p);
+}
+static void WCGFrzSetOffsetAnim(UIScrollView *self, SEL _cmd, CGPoint p, BOOL a) {
+    WCGFrzItem *it = WCGFrzItemOf(self);
+    if (it) { it.wo = p; it.hasO = YES; it.blk++; return; }
+    IMP o = WCGFrzOrig(self, _cmd); if (o) ((void (*)(id, SEL, CGPoint, BOOL))o)(self, _cmd, p, a);
+}
+static BOOL WCGFrzHookOne(Class c, SEL s, IMP rep) {
+    for (int i = 0; i < gWCGFrzHookN; i++) {
+        if (gWCGFrzHooks[i].s != s) continue;
+        if (gWCGFrzHooks[i].c == c) return YES;
+        if ([c isSubclassOfClass:gWCGFrzHooks[i].c] || [gWCGFrzHooks[i].c isSubclassOfClass:c]) return NO;
+    }
+    if (gWCGFrzHookN >= (int)(sizeof(gWCGFrzHooks) / sizeof(gWCGFrzHooks[0])) || !class_getInstanceMethod(c, s)) return NO;
+    IMP o = NULL;
+    @try { MSHookMessageEx(c, s, rep, &o); } @catch (__unused NSException *e) { o = NULL; }
+    if (!o) return NO;
+    gWCGFrzHooks[gWCGFrzHookN++] = (WCGFrzHook){c, s, o};
+    return YES;
+}
+// 要钩的类：真实类，我们 / KVO 换过的 isa 往上取原类；UI / _UI 开头（系统类）不钩
+static Class WCGFrzClassFor(UIView *v) {
+    Class c = object_getClass(v);
+    while (c && (strncmp(class_getName(c), "WCGPin_", 7) == 0 || strncmp(class_getName(c), "NSKVONotifying_", 15) == 0)) c = class_getSuperclass(c);
+    if (!c) return Nil;
+    const char *n = class_getName(c);
+    if (strncmp(n, "UI", 2) == 0 || strncmp(n, "_UI", 3) == 0) return Nil;
+    return c;
+}
+static NSString *WCGFrzAdd(UIView *v, BOOL scroll) {
+    if (!v) return @"none";
+    Class c = WCGFrzClassFor(v);
+    NSString *cn = NSStringFromClass([v class]);
+    if (!c) return [@"skip:" stringByAppendingString:cn];
+    BOOL ok;
+    if (scroll) {
+        ok = WCGFrzHookOne(c, @selector(setContentInset:), (IMP)WCGFrzSetInset);
+        ok = WCGFrzHookOne(c, @selector(setContentOffset:), (IMP)WCGFrzSetOffset) && ok;
+        ok = WCGFrzHookOne(c, @selector(setContentOffset:animated:), (IMP)WCGFrzSetOffsetAnim) && ok;
+    } else {
+        ok = WCGFrzHookOne(c, @selector(setFrame:), (IMP)WCGFrzSetFrame);
+        ok = WCGFrzHookOne(c, @selector(setCenter:), (IMP)WCGFrzSetCenter) && ok;
+        ok = WCGFrzHookOne(c, @selector(setBounds:), (IMP)WCGFrzSetBounds) && ok;
+        ok = WCGFrzHookOne(c, @selector(setTransform:), (IMP)WCGFrzSetTransform) && ok;
+    }
+    if (!ok) return [@"nohook:" stringByAppendingString:cn];
+    WCGFrzItem *it = [WCGFrzItem new];
+    it.v = v; it.isScroll = scroll;
+    [gWCGFrzItems addObject:it];
+    return [NSString stringWithFormat:@"%@%@", cn, NSStringFromCGRect(scroll ? CGRectMake(0, ((UIScrollView *)v).contentInset.bottom, 0, ((UIScrollView *)v).contentOffset.y) : v.frame)];
+}
+static UITableView *WCGFrzTableIn(UIView *root) {
+    UITableView *best = nil; CGFloat area = 0;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:root];
+    for (int d = 0; d < 6 && q.count; d++) {
+        NSMutableArray *nq = [NSMutableArray array];
+        for (UIView *x in q) for (UIView *c in x.subviews) {
+            if ([c isKindOfClass:[UITableView class]] && !c.hidden) { CGFloat a = c.bounds.size.width * c.bounds.size.height; if (a > area) { area = a; best = (UITableView *)c; } continue; }
+            [nq addObject:c];
+        }
+        q = nq;
+    }
+    return best;
+}
+static void WCGFrzRelease(NSString *why) {
+    if (!gWCGFrzActive) return;
+    gWCGFrzActive = NO;   // 先关：下面的设置走原方法
+    gWCGFrzState = 0;
+    gWCGFrzGen++;
+    gWCGFrzWaitShow = gWCGFrzWaitHide = NO;
+    [gWCGFrzTimer invalidate]; gWCGFrzTimer = nil;
+    NSArray *items = [gWCGFrzItems copy];
+    [gWCGFrzItems removeAllObjects];
+    CGFloat dy = 0; int blk = 0; BOOL dyDone = NO;
+    NSMutableArray *todo = [NSMutableArray array];
+    for (WCGFrzItem *it in items) {
+        UIView *v = it.v;
+        blk += it.blk;
+        if (!v) continue;
+        BOOL diff = NO;
+        if (it.isScroll) {
+            UIScrollView *s = (UIScrollView *)v;
+            if (it.hasI && !UIEdgeInsetsEqualToEdgeInsets(it.wi, s.contentInset)) diff = YES;
+            if (it.hasO && (fabs(it.wo.x - s.contentOffset.x) > 0.5 || fabs(it.wo.y - s.contentOffset.y) > 0.5)) diff = YES;
+        } else {
+            if (it.hasC && (fabs(it.wc.x - v.center.x) > 0.5 || fabs(it.wc.y - v.center.y) > 0.5)) diff = YES;
+            if (it.hasB && !CGRectEqualToRect(CGRectIntegral(it.wb), CGRectIntegral(v.bounds)) && (fabs(it.wb.size.width - v.bounds.size.width) > 0.5 || fabs(it.wb.size.height - v.bounds.size.height) > 0.5 || fabs(it.wb.origin.y - v.bounds.origin.y) > 0.5)) diff = YES;
+            if (it.hasT && !CGAffineTransformEqualToTransform(it.wt, v.transform)) diff = YES;
+            if (!dyDone) { dyDone = YES; CGFloat h = it.hasB ? it.wb.size.height : v.bounds.size.height; dy = ((it.hasC ? it.wc.y : v.center.y) - h / 2.0) - CGRectGetMinY(v.frame); }
+        }
+        if (diff) [todo addObject:it];
+    }
+    if (todo.count) {
+        void (^apply)(void) = ^{
+            for (WCGFrzItem *it in todo) {
+                UIView *v = it.v;
+                if (!v) continue;
+                if (it.isScroll) {
+                    UIScrollView *s = (UIScrollView *)v;
+                    if (it.hasI) s.contentInset = it.wi;
+                    if (it.hasO) s.contentOffset = it.wo;
+                } else {
+                    if (it.hasT) v.transform = it.wt;
+                    if (it.hasB) v.bounds = it.wb;
+                    if (it.hasC) v.center = it.wc;
+                }
+            }
+        };
+        NSTimeInterval dur = gWCGFrzKbDur > 0.05 ? gWCGFrzKbDur : 0.25;
+        [UIView animateWithDuration:dur delay:0 options:((UIViewAnimationOptions)gWCGFrzKbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:apply completion:nil];
+    }
+    WCGDiagLog([NSString stringWithFormat:@"emoji freeze off reason=%@ dy=%.1f blk=%d anim=%lu t=%.2f", why, dy, blk, (unsigned long)todo.count, CACurrentMediaTime() - gWCGFrzAt]);
+}
+@interface WCGFrzObs : NSObject
+- (void)kb:(NSNotification *)n;
+- (void)tick;
+@end
+static void WCGFrzDoClose(NSString *why);
+@implementation WCGFrzObs
+- (void)kb:(NSNotification *)n {
+    NSDictionary *u = n.userInfo;
+    if (u[UIKeyboardAnimationDurationUserInfoKey]) gWCGFrzKbDur = [u[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (u[UIKeyboardAnimationCurveUserInfoKey]) gWCGFrzKbCurve = [u[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+    NSString *nm = n.name;
+    if (u[UIKeyboardFrameEndUserInfoKey]) {
+        CGRect e = [u[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+        CGFloat H = UIScreen.mainScreen.bounds.size.height;
+        gWCGFrzKbVisible = e.size.height > 1 && CGRectGetMinY(e) < H - 1;
+    }
+    if ([nm isEqualToString:UIKeyboardDidHideNotification]) gWCGFrzKbVisible = NO;
+    if (!gWCGFrzActive || gWCGFrzState != 2) return;
+    if (gWCGFrzWaitShow && [nm isEqualToString:UIKeyboardDidShowNotification]) WCGFrzRelease(@"didShow");
+    else if (gWCGFrzWaitHide && [nm isEqualToString:UIKeyboardDidHideNotification]) WCGFrzRelease(@"didHide");
+}
+- (void)tick {
+    if (!gWCGFrzActive) { [gWCGFrzTimer invalidate]; gWCGFrzTimer = nil; return; }
+    UIViewController *chat = gWCGFrzChat;
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL gone = !chat || !chat.isViewLoaded;
+    if (!gone && !chat.view.window) {
+        UINavigationController *nav = chat.navigationController;
+        if (nav && nav.topViewController != gWCGFrzNavTop0) gone = YES;
+        if (!chat.presentedViewController && !nav.presentedViewController && !chat.tabBarController.presentedViewController) gone = YES;
+    }
+    if (gone) { WCGFrzRelease(@"chat gone"); return; }
+    if (now - gWCGFrzAt > 1800) { WCGFrzRelease(@"timeout"); return; }
+    UIWindow *w = chat.view.window;
+    UIViewController *top = w ? WCGEmojiTopVC(w.rootViewController) : nil;
+    BOOL atChat = w && (top == chat || top == gWCGFrzTop0);
+    if (gWCGFrzState == 0) {
+        if (!atChat) gWCGFrzState = 1;
+        else if (now - gWCGFrzAt > 3.0) WCGFrzRelease(@"no sheet 3s");
+    } else if (gWCGFrzState == 1) {
+        if (atChat && !gWCGEmojiQuietPhase) WCGFrzDoClose(@"back");   // 直接弹路；无感流程由 WCGEmojiQuietEnd 收面板后调
+    } else if (gWCGFrzState == 2 && now - gWCGFrzCloseAt > 3.0) WCGFrzRelease(@"close 3s");
+}
+@end
+static WCGFrzObs *WCGFrzObsShared(void) {
+    static WCGFrzObs *o; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        o = [WCGFrzObs new];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        for (NSString *nm in @[UIKeyboardWillShowNotification, UIKeyboardDidShowNotification, UIKeyboardWillHideNotification, UIKeyboardDidHideNotification, UIKeyboardWillChangeFrameNotification])
+            [nc addObserver:o selector:@selector(kb:) name:nm object:nil];
+    });
+    return o;
+}
+// 长按开始（点表情按钮 / 弹搜索页之前）调
+static void WCGEmojiFrzOn(UIView *btn) {
+    if (gWCGFrzActive) WCGFrzRelease(@"restart");
+    UIViewController *chat = WCGEmojiChatOf(btn);
+    UIView *tool = WCGEmojiToolOf(btn);
+    if (!chat || !chat.isViewLoaded || !chat.view.window || !tool) { WCGDiagLog([NSString stringWithFormat:@"emoji freeze on skip chat=%d tool=%d", chat != nil, tool != nil]); return; }
+    WCGFrzObs *obs = WCGFrzObsShared();
+    UIView *cont = nil;
+    int lv = 0;
+    for (UIView *x = tool.superview; x && lv < 6; x = x.superview, lv++) if ([NSStringFromClass([x class]) containsString:@"InputToolContainer"]) { cont = x; break; }
+    if (!gWCGFrzItems) gWCGFrzItems = [NSMutableArray array];
+    [gWCGFrzItems removeAllObjects];
+    UITextView *tv = WCGFindInputTextView(chat);
+    gWCGFrzKbWasUp = tv.isFirstResponder;
+    gWCGFrzChat = chat;
+    gWCGFrzTop0 = WCGEmojiTopVC(chat.view.window.rootViewController);
+    gWCGFrzNavTop0 = chat.navigationController.topViewController;
+    gWCGFrzAt = CACurrentMediaTime();
+    gWCGFrzState = 0;
+    gWCGFrzWaitShow = gWCGFrzWaitHide = NO;
+    NSString *cs = cont ? WCGFrzAdd(cont, NO) : @"none";
+    NSString *ts = WCGFrzAdd(tool, NO);
+    UITableView *tb = WCGFrzTableIn(chat.view);
+    NSString *bs = tb ? WCGFrzAdd(tb, YES) : @"none";
+    UIView *bar = cont ?: tool;
+    NSString *barS = bar.window ? NSStringFromCGRect([bar convertRect:bar.bounds toView:nil]) : @"-";
+    gWCGFrzActive = gWCGFrzItems.count > 0;
+    if (gWCGFrzActive) {
+        gWCGFrzGen++;
+        [gWCGFrzTimer invalidate];
+        gWCGFrzTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:obs selector:@selector(tick) userInfo:nil repeats:YES];
+    }
+    WCGDiagLog([NSString stringWithFormat:@"emoji freeze on kb=%d kbVis=%d bar=%@ cont=%@ tool=%@ table=%@ super=%@ on=%d", gWCGFrzKbWasUp, gWCGFrzKbVisible, barS, cs, ts, bs,
+        bar.superview ? NSStringFromClass([bar.superview class]) : @"-", gWCGFrzActive]);
+}
+static void WCGFrzDoClose(NSString *why) {
+    if (!gWCGFrzActive || gWCGFrzState == 2) return;
+    gWCGFrzState = 2;
+    gWCGFrzCloseAt = CACurrentMediaTime();
+    UIViewController *chat = gWCGFrzChat;
+    UITextView *tv = chat ? WCGFindInputTextView(chat) : nil;
+    unsigned gen = gWCGFrzGen;
+    NSString *act = @"-";
+    CFTimeInterval wait = 0.35;
+    if (gWCGFrzKbWasUp) {
+        if (tv && !tv.isFirstResponder) { act = [tv becomeFirstResponder] ? @"become" : @"become-fail"; }
+        gWCGFrzWaitShow = YES;
+    } else {
+        if (tv.isFirstResponder) { [tv resignFirstResponder]; act = @"resign"; }
+        if (gWCGFrzKbVisible) gWCGFrzWaitHide = YES; else wait = 0.05;
+    }
+    WCGDiagLog([NSString stringWithFormat:@"emoji freeze close why=%@ kb=%d act=%@ kbVis=%d wait=%.2f", why, gWCGFrzKbWasUp, act, gWCGFrzKbVisible, wait]);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen == gWCGFrzGen && gWCGFrzActive && gWCGFrzState == 2) WCGFrzRelease(wait < 0.1 ? @"kb already down" : @"timeout 0.35");
+    });
+}
+// 无感流程结束时调（收面板之后）：没在冻 / 已经在关就不管
+static void WCGEmojiFrzClose(NSString *why) {
+    if (!gWCGFrzActive) return;
+    if ([why isEqualToString:@"back to chat"]) WCGFrzDoClose(why);
+    else if (gWCGFrzState == 1) WCGFrzDoClose(why);
+    else if (gWCGFrzState == 0) WCGFrzRelease(why);   // 搜索页没出来（找不到按钮 / 超时）：直接放开（面板留着 → 动画到微信想要的位置）
+}
 // 逐帧：截图提到最前，面板 alpha 0
 @interface WCGEmojiQuietTicker : NSObject
 - (void)tick;
@@ -334,6 +644,7 @@ static void WCGEmojiQuietEnd(NSString *why, BOOL collapse) {
     gWCGEmojiQuietPanel = nil;
     gWCGEmojiQuietPhase = 0;
     WCGDiagLog([NSString stringWithFormat:@"emoji quiet end why=%@ collapse=%@ t=%.2f", why, how ?: @"-", CACurrentMediaTime() - gWCGEmojiQuietAt]);
+    @try { WCGEmojiFrzClose(why); } @catch (__unused NSException *e) { WCGFrzRelease(@"close EXC"); }   // 0.1-2l：收完面板再放开输入栏
     // 等这一轮布局提交了再拿掉截图（收面板的变化先画到截图下面）
     dispatch_async(dispatch_get_main_queue(), ^{ [cov removeFromSuperview]; });
 }
@@ -849,6 +1160,9 @@ static BOOL WCGEmojiDirectTry(UIView *btn) {
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         BOOL open = WCGEmojiPanelAny(win) != nil;
         WCGDiagLog([NSString stringWithFormat:@"emoji lp fire panelOpen=%d btn=%@", open, NSStringFromClass([btn class])]);
+        // 0.1-2l：先结束上一轮无感流程，再冻住输入栏（点表情按钮 / 弹搜索页之前记位置）
+        if (gWCGEmojiQuietPhase) WCGEmojiQuietEnd(@"restart", NO);
+        @try { WCGEmojiFrzOn(btn); } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"emoji freeze on EXC %@", e.reason]); }
         // 0.1-1：学到的路齐全就直接弹搜索页（不开面板）
         BOOL direct = NO;
         @try { direct = WCGEmojiDirectTry(btn); } @catch (NSException *e) { direct = NO; WCGDiagLog([NSString stringWithFormat:@"emoji direct EXC %@", e.reason]); }
