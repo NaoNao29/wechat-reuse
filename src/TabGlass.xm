@@ -772,6 +772,7 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         if (![bd isEqualToString:bar.items[i].badgeValue] && (bd || bar.items[i].badgeValue)) bar.items[i].badgeValue = bd;
         if (!bar.items[i].image) bar.items[i].image = WCGTabIconOf(items[i], 0);
     }
+    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, cap);   // 0.1-2q：钉住 frame，左滑返回过渡拉伸容器时系统栏不变形
     WCGSetFrameIfNeeded(bar, cap);
     [cont bringSubviewToFront:bar];
     NSString *via = nil;
