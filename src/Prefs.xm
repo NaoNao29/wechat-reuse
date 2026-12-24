@@ -84,6 +84,7 @@ static BOOL WCGPlusLongPressEnabledRead(void) {
     return [v boolValue];
 }
 BOOL WCGPlusLongPressEnabled(void) { WCG_PREF_CACHED(BOOL, WCGPlusLongPressEnabledRead()); }   // 0.0-8：缓存，WCGSetPref / 偏好变化通知时失效
+BOOL WCGTwoFingerPanelEnabled(void) { WCG_PREF_CACHED(BOOL, [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyTwoFingerPanel]); }   // 0.1-2k：tag 67，默认关
 // 0.0-7：右边缘左滑返回、移除分割线，默认关
 static BOOL WCGEdgeBackEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyEdgeBack]; }
 BOOL WCGEdgeBackEnabled(void) { WCG_PREF_CACHED(BOOL, WCGEdgeBackEnabledRead()); }   // 0.0-8：缓存，WCGSetPref / 偏好变化通知时失效

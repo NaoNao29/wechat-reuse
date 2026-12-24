@@ -317,6 +317,7 @@ enum { kWCGPinX = 1, kWCGPinY = 2, kWCGPinW = 4, kWCGPinH = 8, kWCGPinCX = 16, k
 BOOL WCGPinFrame(UIView *v, NSUInteger mask, CGRect r);
 BOOL WCGPinInvisible(UIView *v, BOOL on);
 BOOL WCGPinIsInvisible(UIView *v);
+BOOL WCGPinWantsVisible(UIView *v);   // 0.1-2k
 BOOL WCGPinClearBg(UIView *v, BOOL on);   // 0.1-2f：底色锁（+ 按钮背景图锁），不藏
 BOOL WCGPinIsClearBg(UIView *v);          // 0.1-2f
 BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v));
@@ -372,6 +373,7 @@ NSString *WCGSortChatNameOfWrap(CMessageWrap *w);
 NSString *WCGSortChatNameForVC(UIViewController *chatVC);
 NSInteger WCGSortCleanStaleShift(UIView *v);
 UIImageView *WCGStaticSnapshot(UIView *v, UIView *extra);
+BOOL WCGEmojiQuietCoverIs(UIView *v);   // 0.1-2k
 void WCGSearchCoverRemove(void);
 void WCGSearchCoverForget(void);
 void WCGSearchCoverHoldStart(void);
@@ -543,6 +545,10 @@ BOOL WCGHideAIEmojiEnabled(void);
 void WCGEmojiSearchVCSeen(UIViewController *vc);
 void WCGEmojiAIHooksInstallLearned(void);
 void WCGEmojiPresentSeen(UIViewController *presenter, UIViewController *vc);   // 0.1-1
+BOOL WCGEmojiSheetWantsOwnAnim(UIViewController *presenter, UIViewController *vc, BOOL animated);   // 0.1-2k
+void WCGEmojiSheetPrepare(UIViewController *vc);   // 0.1-2k
+void WCGEmojiSheetAnimIn(UIViewController *vc);    // 0.1-2k
+BOOL WCGEmojiSheetAnimOut(UIViewController *caller, BOOL animated, void (^fin)(void (^restore)(void)));   // 0.1-2k
 
 // 0.1-0：移除截图「AI处理」（src/ScreenshotAI.xm；开关 tag 61）
 BOOL WCGNoScreenshotAIEnabled(void);
@@ -566,7 +572,13 @@ extern NSUInteger gWCGChatGlassTouchedN;
 BOOL WCGChatGlassEnabled(void);
 BOOL WCGEdgeBlurEnabled(void);         // 0.1-2e：tag 65
 BOOL WCGChatAvatarMoreEnabled(void);   // 0.1-2i：tag 66
-UIImage *WCGHeadImageForUser(NSString *usr, NSString **via);   // 0.1-2i：MMHeadImageMgr getUsrHeadImgForLogin:（面板头像同一条路）
+BOOL WCGTwoFingerPanelEnabled(void);   // 0.1-2k：tag 67
+void WCGTwoFingerSetup(void);          // 0.1-2k：%ctor 调
+void WCGTwoFingerRefresh(void);        // 0.1-2k：开关切换时调
+UIImage *WCGHeadImageForUser(NSString *usr, NSString **via);
+UIView *WCGHeadViewIn(UIView *root);                       // 0.1-2k
+UIImage *WCGHeadViewImage(UIView *hv, NSString **via);     // 0.1-2k
+BOOL WCGImageLooksPlaceholder(UIImage *im);                // 0.1-2k   // 0.1-2i：MMHeadImageMgr getUsrHeadImgForLogin:（面板头像同一条路）
 void WCGEdgeBlurRefresh(void);         // 0.1-2e：开关切了让聊天页重排
 BOOL WCGChatGlassWantsTool(UIView *tool);
 void WCGChatGlassBarHook(UIView *tool);

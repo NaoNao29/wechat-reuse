@@ -761,6 +761,8 @@ BOOL WCGPinClearBg(UIView *v, BOOL on) {
 }
 BOOL WCGPinIsClearBg(UIView *v) { WCGPinPolicy *p = v ? objc_getAssociatedObject(v, &kWCGPinKey) : nil; return p.clearBg; }
 BOOL WCGPinIsInvisible(UIView *v) { WCGPinPolicy *p = v ? objc_getAssociatedObject(v, &kWCGPinKey) : nil; return p.invisible; }
+// 0.1-2k：微信想不想让它看得见（钉成看不见时读微信最后想要的 hidden / alpha）
+BOOL WCGPinWantsVisible(UIView *v) { WCGPinPolicy *p = v ? objc_getAssociatedObject(v, &kWCGPinKey) : nil; if (p.invisible) return !p.wHidden && p.wAlpha >= 0.01; return v && !v.hidden && v.alpha >= 0.01; }
 BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v)) {
     WCGPinPolicy *p = WCGPinPolicyOf(v, cb != nil);
     if (!p) return cb == nil;

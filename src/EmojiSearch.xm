@@ -282,6 +282,7 @@ static void WCGEmojiQuietHidePanelNow(void) {
     }
     if (p && p.alpha > 0.001) WCGEmojiNoAnim(^{ p.alpha = 0; });
 }
+BOOL WCGEmojiQuietCoverIs(UIView *v) { return v && v == gWCGEmojiQuietCover; }   // 0.1-2k：输入栏诊断 / 点按转发认我们的无感截图
 static void WCGEmojiQuietStopLink(void) { [gWCGEmojiQuietLink invalidate]; gWCGEmojiQuietLink = nil; }
 static void WCGEmojiQuietStopTimer(void) { [gWCGEmojiQuietTimer invalidate]; gWCGEmojiQuietTimer = nil; }
 // 收回到长按前的状态（在截图下面、不带动画）
@@ -379,8 +380,10 @@ void WCGEmojiSearchVCSeen(UIViewController *vc);
 }
 @end
 // 长按开始、面板没开：盖截图 + 无动画打开
+static CGFloat gWCGEmojiSheetFromY = -1;   // 0.1-2k 第 5 项：长按那一刻输入栏顶边（窗口 y），搜索页从这里升起
 static void WCGEmojiQuietOpen(UIView *btn) {
     if (gWCGEmojiQuietPhase) WCGEmojiQuietEnd(@"restart", NO);
+    @try { UIView *tl = WCGEmojiToolOf(btn) ?: btn; gWCGEmojiSheetFromY = tl.window ? CGRectGetMinY([tl convertRect:tl.bounds toView:nil]) : -1; } @catch (__unused NSException *e) { gWCGEmojiSheetFromY = -1; }
     UIViewController *chat = WCGEmojiChatOf(btn);
     UIImageView *cov = (chat.isViewLoaded && chat.view.window) ? WCGStaticSnapshot(chat.view, nil) : nil;
     if (cov) {
@@ -435,6 +438,140 @@ static void WCGEmojiTrySearch(UIWindow *win, int attempt) {
     WCGDiagLog([NSString stringWithFormat:@"emoji search not found panel=%@ cands=%@", panel ? NSStringFromClass([panel class]) : @"none", dump.length ? dump : @"-"]);
     WCGEmojiQuietEnd(@"search btn not found", NO);   // 0.1-0：找不到就把面板露出来（和 0.0-9 一样）
     WCGShowToast(@"没找到表情搜索，回传「功能诊断」给我");
+}
+
+// ================= 0.1-2k 第 5 项：表情搜索页自己做进出动画 =================
+// 录屏 19-11-59：长按表情后搜索页（MMUINavigationController → MMPageSheetContainerViewController，style 4 自定义弹出，诊断 `emoji learn present` 证实）
+// 暗层一下子全黑、页面约 0.3 秒弹上来；关的时候一帧就没了。现在只在我们的长按无感流程里（gWCGEmojiQuietPhase == 1、弹出者是聊天页 / 它的导航、
+// 弹的是导航控制器且根类名含 PageSheet、带动画）接管：UIKitHooks 的 present 钩子改成不带动画弹（弹之前 vc.view.alpha = 0，免得闪一帧），
+// 弹完（completion）拆部件：从导航视图往下，铺满窗口的视图里半透明底色 = 暗层（底色从透明渐变回原色），铺满且没子视图的半透明视图 / 毛玻璃 = 暗层（alpha 0→原值），
+// 没铺满的 = 页面本体；转场容器里和它并列的铺满半透明视图也算暗层。暗层 0.25 秒淡入；页面从长按时输入栏顶边（gWCGEmojiSheetFromY，拿不到 = 屏幕底）
+// 弹簧升起（0.5 秒、阻尼 0.86，和键盘同节奏）+ 0.2 秒淡入。拆不出页面 = 整个导航视图一起升起淡入。键盘是微信自己弹的，不碰。
+// 关：dismiss 钩子里（带动画、关的就是这张）先收键盘，页面往下回到输入栏位置 + 淡出、暗层淡出（0.25 秒），完了再不带动画 dismiss（原 completion 照调），
+// 之后把我们改过的 transform / alpha / 底色换回。普通点表情面板里的搜索（不是长按流程）完全不碰。诊断 `emoji sheet anim in dims= sheets= dy=`、`emoji sheet anim out`、
+// 一次性 `emoji sheet tree …`（导航视图往下 4 层）。
+static __weak UIViewController *gWCGEmojiSheetVC = nil;
+static BOOL gWCGEmojiSheetOut = NO;
+BOOL WCGEmojiSheetWantsOwnAnim(UIViewController *presenter, UIViewController *vc, BOOL animated) {
+    if (!animated || gWCGEmojiQuietPhase != 1 || ![vc isKindOfClass:[UINavigationController class]]) return NO;
+    UIViewController *chat = gWCGEmojiQuietChat;
+    if (!chat || !(presenter == chat || presenter == chat.navigationController || presenter == chat.tabBarController)) return NO;
+    UIViewController *root = [(UINavigationController *)vc viewControllers].firstObject;
+    return root && [NSStringFromClass([root class]) containsString:@"PageSheet"];
+}
+static BOOL WCGEmojiFull(UIView *v, CGRect wb) {
+    if (!v.window) return NO;
+    CGRect r = [v convertRect:v.bounds toView:nil];
+    return r.size.width >= wb.size.width * 0.95 && r.size.height >= wb.size.height * 0.9;
+}
+static BOOL WCGEmojiTranslucent(UIColor *c) {
+    if (!c) return NO;
+    CGFloat a = CGColorGetAlpha(c.CGColor);
+    return a > 0.02 && a < 0.98;
+}
+static void WCGEmojiSheetParts(UIView *v, CGRect wb, int depth, NSMutableArray *dims, NSMutableArray *sheets) {
+    if (WCGEmojiTranslucent(v.backgroundColor)) [dims addObject:@[v, @"bg"]];
+    for (UIView *c in v.subviews) {
+        if (c.hidden || c.alpha < 0.01) continue;
+        if (WCGEmojiFull(c, wb)) {
+            BOOL leafDim = (!c.subviews.count && WCGEmojiTranslucent(c.backgroundColor)) || [c isKindOfClass:[UIVisualEffectView class]];
+            if (leafDim) [dims addObject:@[c, @"alpha"]];
+            else if (depth < 6) WCGEmojiSheetParts(c, wb, depth + 1, dims, sheets);
+            continue;
+        }
+        [sheets addObject:c];
+    }
+}
+static void WCGEmojiSheetTree(UIView *v, int d, NSMutableString *o) {
+    if (d > 4 || o.length > 1500) return;
+    [o appendFormat:@" %d:%@%@a=%.2f bg=%.2f", d, NSStringFromClass([v class]), NSStringFromCGRect(v.frame), v.alpha, v.backgroundColor ? CGColorGetAlpha(v.backgroundColor.CGColor) : 0];
+    for (UIView *c in v.subviews) WCGEmojiSheetTree(c, d + 1, o);
+}
+static void WCGEmojiSheetCollect(UIViewController *vc, NSMutableArray *dims, NSMutableArray *sheets) {
+    UIView *root = vc.view;
+    CGRect wb = root.window.bounds;
+    WCGEmojiSheetParts(root, wb, 0, dims, sheets);
+    for (UIView *sib in root.superview.subviews) {
+        if (sib == root || sib.hidden || ![sib isKindOfClass:[UIView class]]) continue;
+        if (WCGEmojiFull(sib, wb) && (WCGEmojiTranslucent(sib.backgroundColor) || [sib isKindOfClass:[UIVisualEffectView class]] || sib.alpha < 0.98)) [dims addObject:@[sib, @"alpha"]];
+    }
+    if (!sheets.count) [sheets addObject:root];
+}
+static CGFloat WCGEmojiSheetDY(NSArray *sheets) {
+    CGFloat top = CGFLOAT_MAX, H = 0;
+    for (UIView *v in sheets) { CGRect r = [v convertRect:v.bounds toView:nil]; top = MIN(top, r.origin.y); H = v.window.bounds.size.height; }
+    if (top == CGFLOAT_MAX) return 0;
+    CGFloat dy = gWCGEmojiSheetFromY > 0 ? gWCGEmojiSheetFromY - top : 0;
+    if (dy < 40) dy = MAX(40, H - top);
+    return dy;
+}
+void WCGEmojiSheetPrepare(UIViewController *vc) {
+    gWCGEmojiSheetVC = vc;
+    gWCGEmojiSheetOut = NO;
+    vc.view.alpha = 0;   // 不带动画弹出那一帧先不露
+}
+void WCGEmojiSheetAnimIn(UIViewController *vc) {
+    if (!vc.view.window) { vc.view.alpha = 1; return; }
+    NSMutableArray *dims = [NSMutableArray array], *sheets = [NSMutableArray array];
+    WCGEmojiSheetCollect(vc, dims, sheets);
+    static BOOL treeLogged = NO;
+    if (!treeLogged) { treeLogged = YES; NSMutableString *o = [NSMutableString string]; WCGEmojiSheetTree(vc.view, 0, o); WCGDiagLog([@"emoji sheet tree" stringByAppendingString:o]); }
+    CGFloat dy = WCGEmojiSheetDY(sheets);
+    NSMutableArray *dimEnd = [NSMutableArray array];
+    [UIView performWithoutAnimation:^{
+        for (NSArray *d in dims) {
+            UIView *v = d[0];
+            if ([d[1] isEqualToString:@"bg"]) { [dimEnd addObject:v.backgroundColor ?: [UIColor clearColor]]; v.backgroundColor = [v.backgroundColor colorWithAlphaComponent:0]; }
+            else { [dimEnd addObject:@(v.alpha)]; v.alpha = 0; }
+        }
+        for (UIView *v in sheets) { v.transform = CGAffineTransformMakeTranslation(0, dy); if (v != vc.view) v.alpha = 0; }
+        vc.view.alpha = 1;
+        if ([sheets containsObject:vc.view]) vc.view.alpha = 0;
+    }];
+    [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+        for (NSUInteger i = 0; i < dims.count; i++) {
+            UIView *v = dims[i][0];
+            if ([dims[i][1] isEqualToString:@"bg"]) v.backgroundColor = dimEnd[i]; else v.alpha = [dimEnd[i] doubleValue];
+        }
+    } completion:nil];
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{ for (UIView *v in sheets) v.alpha = 1; } completion:nil];
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        for (UIView *v in sheets) v.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    NSMutableArray *dn = [NSMutableArray array], *sn = [NSMutableArray array];
+    for (NSArray *d in dims) [dn addObject:[NSString stringWithFormat:@"%@:%@", NSStringFromClass([d[0] class]), d[1]]];
+    for (UIView *v in sheets) [sn addObject:[NSString stringWithFormat:@"%@%@", NSStringFromClass([v class]), NSStringFromCGRect(v.frame)]];
+    WCGDiagLog([NSString stringWithFormat:@"emoji sheet anim in dims=%@ sheets=%@ dy=%.0f fromY=%.0f", dn.count ? [dn componentsJoinedByString:@","] : @"-", [sn componentsJoinedByString:@","], dy, gWCGEmojiSheetFromY]);
+}
+// dismiss 钩子调：是我们接管的那张、带动画 → 自己收，收完调 fin（里面不带动画 dismiss）；返回 YES = 接管了
+BOOL WCGEmojiSheetAnimOut(UIViewController *caller, BOOL animated, void (^fin)(void (^restore)(void))) {
+    UIViewController *sv = gWCGEmojiSheetVC;
+    if (!sv || !animated || gWCGEmojiSheetOut || !sv.view.window || sv.presentedViewController || sv.isBeingDismissed) return NO;
+    BOOL tgt = caller == sv || caller.presentedViewController == sv || (caller.navigationController == sv && !caller.presentedViewController);
+    if (!tgt) return NO;
+    gWCGEmojiSheetOut = YES;
+    [sv.view endEditing:YES];
+    NSMutableArray *dims = [NSMutableArray array], *sheets = [NSMutableArray array];
+    WCGEmojiSheetCollect(sv, dims, sheets);
+    CGFloat dy = WCGEmojiSheetDY(sheets);
+    NSMutableArray *orig = [NSMutableArray array];
+    for (NSArray *d in dims) [orig addObject:[d[1] isEqualToString:@"bg"] ? (((UIView *)d[0]).backgroundColor ?: [UIColor clearColor]) : @(((UIView *)d[0]).alpha)];
+    NSMutableArray *sAlpha = [NSMutableArray array];
+    for (UIView *v in sheets) [sAlpha addObject:@(v.alpha)];
+    void (^restore)(void) = ^{
+        for (NSUInteger i = 0; i < dims.count; i++) { UIView *v = dims[i][0]; if ([dims[i][1] isEqualToString:@"bg"]) v.backgroundColor = orig[i]; else v.alpha = [orig[i] doubleValue]; }
+        for (NSUInteger i = 0; i < sheets.count; i++) { UIView *v = sheets[i]; v.transform = CGAffineTransformIdentity; v.alpha = [sAlpha[i] doubleValue]; }
+        gWCGEmojiSheetOut = NO;
+    };
+    WCGDiagLog([NSString stringWithFormat:@"emoji sheet anim out dims=%lu sheets=%lu dy=%.0f caller=%@", (unsigned long)dims.count, (unsigned long)sheets.count, dy, NSStringFromClass([caller class])]);
+    [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        for (NSUInteger i = 0; i < dims.count; i++) { UIView *v = dims[i][0]; if ([dims[i][1] isEqualToString:@"bg"]) v.backgroundColor = [v.backgroundColor colorWithAlphaComponent:0]; else v.alpha = 0; }
+        for (UIView *v in sheets) { v.transform = CGAffineTransformMakeTranslation(0, dy); v.alpha = 0; }
+    } completion:^(__unused BOOL f) {
+        gWCGEmojiSheetVC = nil;
+        fin(restore);
+    }];
+    return YES;
 }
 
 // ================= 0.1-1：学表情搜索页怎么弹出来，能直接弹就不开面板 =================

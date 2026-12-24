@@ -171,7 +171,7 @@ static NSString *WCGCategorySymbol(NSString *name) {
         @"群聊工具": @"person.3.fill",
         @"消息功能": @"text.bubble.fill",
         @"手势": @"hand.draw.fill",
-        @"诊断与关于": @"stethoscope",
+        @"关于": @"info.circle",   // 0.1-2k：原「诊断与关于」
     };
     return m[name] ?: @"gearshape";
 }
@@ -230,6 +230,7 @@ static const CGFloat kWCGCellIconX = 16, kWCGCellIconS = 29, kWCGCellTextX = 59,
 @property (nonatomic, strong) UIImageView *wcgTileIcon;
 @end
 static const CGFloat kWCGHomeTileS = 36, kWCGHomeTileR = 9, kWCGHomeTileGlyph = 17, kWCGHomeTextX = 64;   // 0.1-2i：首页 / 子页方块图标同一尺寸
+static void WCGSettingCellUseHomeTile(WCGSettingCell *c, NSString *symbol);   // 0.1-2k 第 4 项：悬浮面板也用（定义在微信设置首页那段）
 @implementation WCGSettingCell
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
     if ((self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid])) {
@@ -495,12 +496,13 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sl", @"t": @"小丑弹窗透明度", @"i": @"circle.lefthalf.filled", @"c": orange, @"key": kWCGKeyClownPopupOpacity, @"min": @0.2, @"max": @1.0,
               @"get": ^CGFloat { return WCGClownPopupOpacity(); }, @"fmt": pct, @"dep": clownOn},
         ]},
-        @{@"h": @"手势", @"f": @"左右滑消息执行的动作在这里选。左滑加号一键清空；输入框里右滑粘贴、左滑清空；右边缘左滑返回上一级。", @"rows": @[
+        @{@"h": @"手势", @"f": @"左右滑消息执行的动作在这里选。左滑加号一键清空；输入框里右滑粘贴、左滑清空；右边缘左滑返回上一级；双指长按任意处打开本设置面板。", @"rows": @[
             @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"wcgShowSwipeRightPicker",
               @"detail": ^NSString * { return WCGSwipeActionName(NO); }},
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"wcgShowSwipeLeftPicker",
               @"detail": ^NSString * { return WCGSwipeActionName(YES); }},
             @{@"k": @"sw", @"t": @"长按加号进设置", @"i": @"plus.circle", @"c": green, @"tag": @1, @"key": kWCGKeyPlusLongPressEnabled, @"on": ^BOOL { return WCGPlusLongPressEnabled(); }},
+            @{@"k": @"sw", @"t": @"双指长按打开设置", @"i": @"hand.point.up.left.and.text", @"c": green, @"tag": @67, @"key": kWCGKeyTwoFingerPanel, @"on": ^BOOL { return WCGTwoFingerPanelEnabled(); }},   // 0.1-2k 第 6 项，默认关
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
             @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47, @"key": kWCGKeyInputSwipe, @"on": ^BOOL { return WCGInputSwipeEnabled(); }},
             @{@"k": @"sw", @"t": @"右边缘左滑返回", @"i": @"arrow.backward", @"c": teal, @"tag": @48, @"key": kWCGKeyEdgeBack, @"on": ^BOOL { return WCGEdgeBackEnabled(); }},
@@ -508,9 +510,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"边缘返回用系统过渡", @"i": @"rectangle.portrait.and.arrow.right", @"c": teal, @"tag": @56, @"key": kWCGKeyEdgeBackNative, @"on": ^BOOL { return WCGEdgeBackNativeEnabled(); },
               @"dep": ^BOOL { return WCGEdgeBackEnabled(); }},
         ]},
-        @{@"h": @"诊断与关于", @"f": @"出问题时打开诊断菜单复制或导出发给开发者（长按顶部插件名也能打开）。详细诊断打开后多记视图树等长内容。", @"rows": @[
-            @{@"k": @"nav", @"t": @"诊断菜单", @"i": @"stethoscope", @"c": accent, @"sel": @"wcgShowDiagMenu", @"detail": ^NSString * { return @""; }},
-            @{@"k": @"sw", @"t": @"详细诊断", @"i": @"doc.text.magnifyingglass", @"c": accent, @"tag": @57, @"key": kWCGKeyVerboseDiag, @"on": ^BOOL { return WCGDiagVerbose(); }},   // 0.0-8，默认关；0.1-2i 从隐藏行搬到这里（键 / tag 不变）
+        // 0.1-2k 第 3 项：「诊断与关于」→「关于」，只留版本；诊断菜单只剩悬浮面板顶部插件名（长按）这一个入口，「详细诊断」（tag 57）回到隐藏行、开关在诊断菜单里
+        @{@"h": @"关于", @"f": @"", @"rows": @[
             @{@"k": @"nav", @"t": @"版本", @"i": @"info.circle", @"c": accent, @"sel": @"wcgShowAbout", @"detail": ^NSString * { return kWCGPluginVersion; }},
         ]},
     ];
@@ -559,7 +560,8 @@ static NSArray<NSDictionary *> *WCGLeaveSections(void) {
 static NSArray<NSDictionary *> *WCGHiddenSwitchRows(void) {
     static NSArray *rows = nil;
     if (!rows) rows = @[
-        // 0.1-2i：「详细诊断」（tag 57）搬进「诊断与关于」组，这里不再重复（否则开关状态串里出现两次）
+        // 0.1-2k 第 3 项：「详细诊断」（tag 57）从「诊断与关于」组搬回这里（列表里不再显示；开关在诊断菜单里，键 / tag / 行为不变）
+        @{@"k": @"sw", @"t": @"详细诊断", @"i": @"doc.text.magnifyingglass", @"tag": @57, @"key": kWCGKeyVerboseDiag, @"on": ^BOOL { return WCGDiagVerbose(); }},
     ];
     return rows;
 }
@@ -784,8 +786,7 @@ static void WCGAttachDiagLongPress(UIView *v) {
     verLabel.textAlignment = NSTextAlignmentCenter;
     verLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [header addSubview:verLabel];
-    WCGAttachDiagLongPress(nameLabel);   // 0.0-9：长按插件名 / 版本 → 诊断菜单
-    WCGAttachDiagLongPress(verLabel);
+    // 0.1-2k 第 3 项：这里（设置页头部）不再挂诊断长按，唯一入口是悬浮面板顶部插件名
     // 0.0-8：搜索框（普通 UITextField，不用 UISearchBar，免得被查找聊天面板的 UISearchBar 钩子碰到）
     UITextField *sf = [[UITextField alloc] initWithFrame:CGRectMake(20, 128, header.bounds.size.width - 40, 36)];
     sf.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -1292,6 +1293,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         if (ips.count) [ss.tableView reloadRowsAtIndexPaths:ips withRowAnimation:UITableViewRowAnimationNone];
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
+    if (sw.tag == 67) WCGTwoFingerRefresh();   // 0.1-2k 第 6 项：双指长按（装 / 拆窗口上的手势）
     if (sw.tag == 65 || sw.tag == 62 || sw.tag == 66) WCGEdgeBlurRefresh();   // 0.1-2i：66「…」换头像也让聊天页重排   // 0.1-2e：渐变模糊
     // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。
     if (sw.tag == 19) WCGAntiRecallRefreshVisibleLabels();
@@ -1621,7 +1623,13 @@ static void WCGPanelLayoutFooter(UITableView *tv, UILabel *l) {
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [super tableView:tv cellForRowAtIndexPath:ip];
-    if ([c isKindOfClass:[WCGSettingCell class]]) WCGPanelStyleCell((WCGSettingCell *)c);
+    if ([c isKindOfClass:[WCGSettingCell class]]) {
+        WCGPanelStyleCell((WCGSettingCell *)c);
+        // 0.1-2k 第 4 项：悬浮面板子页每行也用微信设置同款方块图标（圆角方块、暗色调底、主色 SF 图标，WCGHomeTileStyle）
+        NSString *sym = nil;
+        @try { sym = [self wcgRowAt:ip][@"i"]; } @catch (__unused NSException *e) { sym = nil; }
+        WCGSettingCellUseHomeTile((WCGSettingCell *)c, sym);
+    }
     return c;
 }
 @end
@@ -1685,7 +1693,7 @@ static void WCGPanelLayoutFooter(UITableView *tv, UILabel *l) {
     if (!c) c = [[WCGSettingCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"wcgPanelCat"];
     NSString *name = self.wcgSections[ip.row][@"h"];
     NSDictionary *icon = [[self class] wcgCategoryIcon:name];
-    c.iconView.image = WCGSettingsTile(icon[@"i"], icon[@"c"]);
+    WCGSettingCellUseHomeTile(c, icon[@"i"]);   // 0.1-2k 第 4 项：分类行用微信设置同款方块图标（原 WCGSettingsTile 线条图标）
     c.titleLabel.text = name;
     c.slider.hidden = YES;
     c.badgeLabel.hidden = YES;
@@ -2048,7 +2056,7 @@ static NSArray<NSDictionary *> *WCGHomeGroups(void) {
             @{@"sec": @"手势", @"s": @"左右滑消息、长按 / 左滑加号、输入框滑动、边缘返回"},
         ]},
         @{@"h": @"其他", @"rows": @[
-            @{@"sec": @"诊断与关于", @"s": @"诊断菜单、详细诊断、版本"},
+            @{@"sec": @"关于", @"s": @"版本"},   // 0.1-2k
         ]},
     ];
     return g;
@@ -2121,7 +2129,7 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
         tl.text = @"WCGlow";
         tl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         [tl sizeToFit];
-        WCGAttachDiagLongPress(tl);   // 0.0-9：长按标题 → 诊断菜单
+        // 0.1-2k 第 3 项：微信设置里 WCGlow 标题不再挂诊断长按（唯一入口：悬浮面板顶部插件名）
         self.navigationItem.titleView = tl;
         // 头部只留搜索框 + 一行版本
         UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 70)];
@@ -2137,7 +2145,7 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
         ver.font = [UIFont systemFontOfSize:12];
         ver.textColor = [UIColor secondaryLabelColor];
         ver.textAlignment = NSTextAlignmentCenter;
-        WCGAttachDiagLongPress(ver);
+        // 0.1-2k 第 3 项：版本行不再挂诊断长按
         [header addSubview:ver];
         tv.tableHeaderView = header;
     } else if (self.wcgMode == WCGSettingsModeLeave) {
@@ -2241,6 +2249,88 @@ void WCGPushSettingsPage(UIViewController *fromVC) {
     if (now - lastPush < 1.0) return;
     lastPush = now;
     [top presentViewController:[[WCGPanelController alloc] init] animated:YES completion:nil];
+}
+
+// ================= 0.1-2k 第 6 项：双指长按任意处打开插件设置面板（开关 tag 67，键 WCGlowTwoFingerPanel，默认关）=================
+// 开着时给 app 的每个窗口（键盘 / 文字效果窗口除外）装一个 UILongPressGestureRecognizer：2 指、0.6 秒、允许移动 12pt；
+// cancelsTouchesInView = NO、delaysTouchesBegan/Ended = NO、和别的手势同时识别（单指点按 / 滑动 / 捏合照常），所以不抢微信的触摸。
+// 触发：轻震 → WCGPushSettingsPage（和长按 + 同一个面板，它自己去重：面板已经开着 / 1 秒内不重复）。窗口变 key / 变可见时补装（通知，不钩方法）；
+// 关掉开关把装过的拿掉。诊断 `two finger panel install n=` / `two finger panel fire top=`。
+static char kWCGTwoFingerKey;   // 窗口上：我们的手势
+@interface WCGTwoFingerTarget : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onLP:(UILongPressGestureRecognizer *)g;
+@end
+static UIViewController *WCGTwoFingerTopVC(UIWindow *w) {
+    UIViewController *top = w.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    return top;
+}
+@implementation WCGTwoFingerTarget
++ (instancetype)shared { static WCGTwoFingerTarget *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGTwoFingerTarget new]; }); return s; }
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (!WCGTwoFingerPanelEnabled()) return NO;
+    UIViewController *top = WCGTwoFingerTopVC((UIWindow *)g.view);
+    return top && ![top isKindOfClass:[WCGPanelController class]];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
+- (void)onLP:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan || !WCGTwoFingerPanelEnabled()) return;
+    UIWindow *w = [g.view isKindOfClass:[UIWindow class]] ? (UIWindow *)g.view : g.view.window;
+    UIViewController *top = WCGTwoFingerTopVC(w);
+    if (!top || [top isKindOfClass:[WCGPanelController class]]) return;
+    WCGHapticTick();
+    WCGDiagLog([NSString stringWithFormat:@"two finger panel fire top=%@", NSStringFromClass([top class])]);
+    @try { WCGPushSettingsPage(top); } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"two finger panel EXC %@", e.reason]); }
+}
+@end
+static BOOL WCGTwoFingerWindowOK(UIWindow *w) {
+    if (![w isKindOfClass:[UIWindow class]]) return NO;
+    NSString *cn = NSStringFromClass([w class]);
+    return !([cn containsString:@"Keyboard"] || [cn containsString:@"TextEffects"] || [cn hasPrefix:@"_"]);
+}
+static NSArray<UIWindow *> *WCGTwoFingerWindows(void) {
+    NSMutableArray *ws = [NSMutableArray array];
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) if (![ws containsObject:w]) [ws addObject:w];
+    }
+    return ws;
+}
+static BOOL WCGTwoFingerInstall(UIWindow *w) {
+    if (!WCGTwoFingerWindowOK(w) || objc_getAssociatedObject(w, &kWCGTwoFingerKey)) return NO;
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[WCGTwoFingerTarget shared] action:@selector(onLP:)];
+    lp.numberOfTouchesRequired = 2;
+    lp.minimumPressDuration = 0.6;
+    lp.allowableMovement = 12;
+    lp.cancelsTouchesInView = NO;
+    lp.delaysTouchesBegan = NO;
+    lp.delaysTouchesEnded = NO;
+    lp.delegate = [WCGTwoFingerTarget shared];
+    [w addGestureRecognizer:lp];
+    objc_setAssociatedObject(w, &kWCGTwoFingerKey, lp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+void WCGTwoFingerRefresh(void) {
+    BOOL on = WCGTwoFingerPanelEnabled();
+    int n = 0, rm = 0;
+    for (UIWindow *w in WCGTwoFingerWindows()) {
+        UIGestureRecognizer *g = objc_getAssociatedObject(w, &kWCGTwoFingerKey);
+        if (on) { if (WCGTwoFingerInstall(w)) n++; }
+        else if (g) { [w removeGestureRecognizer:g]; objc_setAssociatedObject(w, &kWCGTwoFingerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); rm++; }
+    }
+    if (n || rm) WCGDiagLog([NSString stringWithFormat:@"two finger panel install n=%d removed=%d on=%d", n, rm, on]);
+}
+void WCGTwoFingerSetup(void) {
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    void (^blk)(NSNotification *) = ^(NSNotification *n) {
+        if (!WCGTwoFingerPanelEnabled()) return;
+        UIWindow *w = [n.object isKindOfClass:[UIWindow class]] ? n.object : nil;
+        if (w && WCGTwoFingerInstall(w)) WCGDiagLog([NSString stringWithFormat:@"two finger panel install n=1 win=%@", NSStringFromClass([w class])]);
+    };
+    [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:blk];
+    [nc addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:blk];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { if (WCGTwoFingerPanelEnabled()) WCGTwoFingerRefresh(); }];
 }
 
 // ---------- 设置页 v16：只有一行「消息复用」，点进去是二级页 ----------
@@ -2356,13 +2446,11 @@ NSString *WCGSwitchStatesString(void) {
 // 0.1-1：消息组「退群监控」一行 → 二级页。悬浮面板里推面板子页，别处推新样式页（拿不到导航就套一个导航弹出来）
 @interface WCGSettingsViewController (WCGLeavePage)
 - (void)wcgOpenLeavePage;
-- (void)wcgShowDiagMenu;
 - (void)wcgShowAbout;
 @end
 @implementation WCGSettingsViewController (WCGLeavePage)
-// 0.1-2i 第 4 项：「诊断与关于」组的两行
-- (void)wcgShowDiagMenu { WCGShowDiagSheet(self, self.view); }
-- (void)wcgShowAbout { WCGDiagAlert(self, @"WCGlow", [NSString stringWithFormat:@"版本 %@\n长按顶部插件名也能打开诊断菜单。", kWCGPluginVersion]); }
+// 0.1-2k 第 3 项：「关于」组只剩版本（不再提示诊断入口；诊断菜单行删了）
+- (void)wcgShowAbout { WCGDiagAlert(self, @"WCGlow", [NSString stringWithFormat:@"版本 %@", kWCGPluginVersion]); }
 - (void)wcgOpenLeavePage {
     UINavigationController *nav = self.navigationController;
     if ([self isKindOfClass:[WCGPanelPageController class]] && nav) {

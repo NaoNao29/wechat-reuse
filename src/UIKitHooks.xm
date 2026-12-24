@@ -247,12 +247,33 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
         WCGSearchWatch(2000);
         return;
     }
+    // 0.1-2k 第 5 项：长按表情流程里的表情搜索页：不带动画弹，我们自己做升起 / 暗层淡入
+    BOOL ownAnim = NO;
+    @try { ownAnim = vc && WCGEmojiSheetWantsOwnAnim(self, vc, animated); } @catch (__unused NSException *e) { ownAnim = NO; }
+    if (ownAnim) {
+        WCGEmojiSheetPrepare(vc);
+        __weak UIViewController *wov = vc;
+        %orig(vc, NO, ^{
+            if (completion) completion();
+            UIViewController *sv = wov;
+            if (sv) { @try { WCGEmojiSheetAnimIn(sv); } @catch (__unused NSException *e) { sv.view.alpha = 1; } }
+        });
+    } else
     %orig;
     if (vc && WCGHideAIEmojiEnabled()) { @try { WCGEmojiSearchVCSeen(vc); } @catch (__unused NSException *e) {} }   // 0.1-0：表情搜索页弹出（开关关着什么都不做）
     if (vc) { @try { WCGEmojiPresentSeen(self, vc); } @catch (__unused NSException *e) {} }   // 0.1-1：长按表情无感打开期间学搜索页的弹出方式（不在那段时间直接返回）
 }
 // r6：搜索页关掉时，把聊天页截图垫在搜索页下面，收起动画露出来的是聊天页而不是群详情页
 - (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {
+    // 0.1-2k 第 5 项：我们接管弹出的表情搜索页：先自己往下收 + 淡出，再不带动画关
+    @try {
+        __weak UIViewController *wself = self;
+        if (WCGEmojiSheetAnimOut(self, animated, ^(void (^restore)(void)) {
+            UIViewController *ss = wself;
+            if (!ss) { if (completion) completion(); return; }
+            [ss dismissViewControllerAnimated:NO completion:^{ restore(); if (completion) completion(); }];
+        })) return;
+    } @catch (__unused NSException *e) {}
     UIViewController *nsv = gWCGSearchSheetVC;
     if (gWCGSearchSheetNative && nsv && nsv.view.superview && (self == nsv || self.presentedViewController == nsv)) {
         gWCGSearchSheetNative = NO;

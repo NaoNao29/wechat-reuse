@@ -50,6 +50,7 @@ enum {
     kWCGTagPrevGlass          = 9472,   // 右滑时重建的上一页玻璃层
     kWCGTagInputBtnGlass      = 9473,   // 卡片聊天页输入栏按钮后的圆玻璃
     kWCGTagInputFieldGlass    = 9474,   // 卡片聊天页输入框后的胶囊玻璃
+    kWCGTagInputExpandGlass   = 9475,   // 0.1-2k：输入栏左边「⤢」全屏输入按钮后的小圆玻璃（32pt）
     kWCGTagNoteNative         = 9476,   // 笔记原生滚动视图
     kWCGTagPillGlass          = 9477,   // 新消息胶囊玻璃
     kWCGTagNavGlass           = 9481,   // 0.1-0：聊天页液态玻璃：导航栏按钮 / 标题后面的玻璃（在所有跳过区间之外）；0.1-1 起不再创建（导航栏整个藏掉）

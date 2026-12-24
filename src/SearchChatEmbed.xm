@@ -138,7 +138,7 @@ static void WCGChatInputGlassOff(UIView *tool) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
         for (UIView *c in [x.subviews copy]) {
-            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass) { [c removeFromSuperview]; continue; }
+            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass || c.tag == kWCGTagInputExpandGlass) { [c removeFromSuperview]; continue; }
             objc_setAssociatedObject(c, &kWCGInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (d < 4) [st addObject:@[c, @(d + 1)]];
         }
@@ -187,7 +187,7 @@ void WCGChatInputGlassStripIfStale(UIView *tool) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
         for (UIView *c in [x.subviews copy]) {
-            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass) { [c removeFromSuperview]; n++; continue; }
+            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass || c.tag == kWCGTagInputExpandGlass) { [c removeFromSuperview]; n++; continue; }
             if (d < 4) [st addObject:@[c, @(d + 1)]];
         }
     }
@@ -572,6 +572,48 @@ static NSString *WCGInHitExtUpdate(UIView *R, BOOL on) {
     }
     return ch.count ? [ch componentsJoinedByString:@","] : @"-";
 }
+// 0.1-2k 第 1 项：诊断 2a9306308461 `chat input grow v3 … super=InputToolContainerView{{0,514},{440,442}} chain=- hit=UIImageView(OTHER)` 三次都紧跟 `emoji lp fire`：
+// 那是长按表情无感打开时我们盖在聊天页上、故意挡触摸的截图（gWCGEmojiQuietCover），诊断现在写 hit=UIImageView(cover)。
+// 另外加一层保险：输入栏容器（R 的父视图，诊断证实是 InputToolContainerView）的真实类装 hitTest:withEvent:（MSHookMessageEx，一个类一次，非 UI/_UI 开头），
+// 原结果是没挂手势的 UIImageView（背景图）且点在输入栏里 → 改问输入栏自己 hitTest，拿到的不是这种背景图就用它（我们的按钮 / MMTextView 优先）；
+// 聊天页液态玻璃关着、容器没打标（kWCGInContToolKey 记着它的输入栏）一律原样返回。
+static char kWCGInContToolKey;
+static IMP gWCGInContHitOrig = NULL;
+static NSString *gWCGInContHitCls = nil;
+static BOOL WCGInIsBgImage(UIView *v) { return [v isKindOfClass:[UIImageView class]] && !v.gestureRecognizers.count && !v.subviews.count; }
+static UIView *WCGInContHitTest(UIView *self, SEL _cmd, CGPoint p, UIEvent *e) {
+    UIView *r = gWCGInContHitOrig ? ((UIView *(*)(id, SEL, CGPoint, UIEvent *))gWCGInContHitOrig)(self, _cmd, p, e) : nil;
+    if (!r || !WCGInIsBgImage(r) || !WCGChatGlassEnabled()) return r;
+    WCGWeakBox *tb = objc_getAssociatedObject(self, &kWCGInContToolKey);
+    UIView *tool = tb.view;
+    if (!tool || !tool.window || tool.hidden || ![tool isDescendantOfView:self] || WCGEmojiQuietCoverIs(r)) return r;
+    CGPoint q = [self convertPoint:p toView:tool];
+    if (!CGRectContainsPoint(tool.bounds, q)) return r;
+    UIView *t = [tool hitTest:q withEvent:e];
+    if (t && t != r && !WCGInIsBgImage(t)) {
+        static int n = 0;
+        if (n < 3) { n++; WCGDiagLog([NSString stringWithFormat:@"chat input hit fwd from=%@ to=%@", NSStringFromClass([r class]), NSStringFromClass([t class])]); }
+        return t;
+    }
+    return r;
+}
+static void WCGInContHitInstall(UIView *S, UIView *tool) {
+    if (!S || !tool) return;
+    WCGWeakBox *tb = objc_getAssociatedObject(S, &kWCGInContToolKey);
+    if (tb.view != tool) { WCGWeakBox *nb = [WCGWeakBox new]; nb.view = tool; objc_setAssociatedObject(S, &kWCGInContToolKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (gWCGInContHitCls) return;   // 只装一个类（诊断证实只有 InputToolContainerView）
+    Class c = object_getClass(S);
+    NSString *cn = NSStringFromClass(c);
+    if ([cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"] || [cn hasPrefix:@"WCGPin_"]) return;
+    Method m = class_getInstanceMethod(c, @selector(hitTest:withEvent:));
+    if (!m || !strstr(method_getTypeEncoding(m) ?: "", "{CGPoint")) return;
+    IMP orig = NULL;
+    MSHookMessageEx(c, @selector(hitTest:withEvent:), (IMP)WCGInContHitTest, &orig);
+    if (!orig) return;
+    gWCGInContHitOrig = orig;
+    gWCGInContHitCls = cn;
+    WCGDiagLog([NSString stringWithFormat:@"chat input hit hook cls=%@", cn]);
+}
 // 文字模式、「信息」排法、WCGInMsgLayout 之前调：定输入框 / 容器 / 文字视图的高
 static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
     UITextView *tv = grow ? WCGFindTextViewInView(grow) : nil;
@@ -654,7 +696,8 @@ static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
         if (S && !st[@"sBase"]) st[@"sBase"] = [NSValue valueWithCGRect:S.frame];
         CGPoint gc = [grow convertPoint:CGPointMake(CGRectGetMidX(grow.bounds), CGRectGetMidY(grow.bounds)) toView:nil];
         UIView *hv = [tool.window hitTest:gc withEvent:nil];
-        NSString *hit = hv ? ([hv isDescendantOfView:tool] ? [NSString stringWithFormat:@"%@(in)", NSStringFromClass([hv class])] : [NSString stringWithFormat:@"%@(OTHER)", NSStringFromClass([hv class])]) : @"nil";
+        @try { WCGInContHitInstall(S, tool); } @catch (__unused NSException *e) {}   // 0.1-2k 第 1 项
+        NSString *hit = WCGEmojiQuietCoverIs(hv) ? @"UIImageView(cover)" : hv ? ([hv isDescendantOfView:tool] ? [NSString stringWithFormat:@"%@(in)", NSStringFromClass([hv class])] : [NSString stringWithFormat:@"%@(OTHER)", NSStringFromClass([hv class])]) : @"nil";
         NSString *l3 = [NSString stringWithFormat:@"chat input grow v3 bar=%@ super=%@%@ superBase=%@ chain=%@ hit=%@ d=%.0f", NSStringFromCGRect(R.frame), S ? NSStringFromClass([S class]) : @"-", S ? NSStringFromCGRect(S.frame) : @"",
             st[@"sBase"] ? NSStringFromCGRect([st[@"sBase"] CGRectValue]) : @"-", chain, hit, d];
         static NSString *last3 = nil; static CFTimeInterval lastT3 = 0;
@@ -670,6 +713,82 @@ static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
             WCGInG2Num(grow, @"measureHeight"), WCGInG2Num(grow, @"getTextViewHeight"), textH, lines, over ? @"+scroll" : @"", lineH, want, gBase, oneH, oneTY, oneTH, d, grow.frame.size.height + 8,
             NSStringFromCGRect(R.frame), NSStringFromCGRect(rBase), NSStringFromCGRect(tv.frame), kh]);
     }
+}
+// ================= 0.1-2k 第 1 项：「⤢」全屏输入按钮（多行时微信放在输入框左边、语音上面）=================
+// 截图 IMG_2894：多行时输入框左边、语音按钮上面有个小「⤢」（约 x24 y530pt），没有玻璃。类名没核对过 → 按位置找：
+// 输入栏下 ≤ 4 层（不进输入框 / 滚动视图 / 我们的 9431–9480）、看得见、能交互，是 UIControl 或挂着手势、或类名含 Button；宽高 12–48；
+// 中心在输入框左边（窗口 x < 输入框左边），不是语音 / 表情 / +、也不是包着它们的容器；中心比语音中心高 ≥ 8pt（语音不在 = 在输入框竖直范围里）。
+// 取 UIControl 优先、再取最靠上的。找到：后面垫一个 32pt 圆玻璃（tag 9475，和语音 / + 同一个 WCGInputGlassBehind，跟着它的 hidden / alpha），
+// UIButton 自己的底色清掉，按下动画同语音（按钮 + 玻璃一起缩）；动作是微信自己的（我们不碰 target / 手势）。
+// 上次的「⤢」这次找不到（微信藏了 / 单行）：它的玻璃跟着藏。诊断（一次性）：`chat input expand cls= frame= ctl= grs= via=`；
+// 多行（输入框高 ≥ 60）还找不到：`chat input expand none left=<输入框左边的视图 类 frame ctl grs>`（一次）
+static char kWCGInExpandRefKey;   // 输入栏上：WCGWeakBox（上次认到的「⤢」）
+static BOOL WCGInExpandLooksTappable(UIView *c) {
+    if ([c isKindOfClass:[UIControl class]]) return ((UIControl *)c).enabled;
+    if (c.gestureRecognizers.count) return YES;
+    return [NSStringFromClass([c class]) containsString:@"Button"];
+}
+static void WCGInExpandApply(UIView *tool, UIView *grow, UIView *voice, UIView *emoji, UIView *plus, NSMapTable *m) {
+    WCGWeakBox *ob = objc_getAssociatedObject(tool, &kWCGInExpandRefKey);
+    UIView *last = ob.view;
+    UIView *found = nil;
+    if (grow && grow.window && !grow.hidden) {
+        CGRect gw = [grow convertRect:grow.bounds toView:nil];
+        CGFloat vcy = voice ? CGRectGetMidY([voice convertRect:voice.bounds toView:nil]) : CGFLOAT_MAX;
+        NSMutableArray *st = [NSMutableArray arrayWithObject:@[tool, @0]];
+        NSMutableString *left = nil;
+        BOOL multi = grow.bounds.size.height >= 60;
+        static BOOL loggedNone = NO, loggedHit = NO;
+        if (multi && !loggedNone) left = [NSMutableString string];
+        int gd = 0, bestCtl = -1; CGFloat bestY = CGFLOAT_MAX;
+        while (st.count && gd++ < 300) {
+            NSArray *e = st.lastObject; [st removeLastObject];
+            UIView *x = e[0]; int d = [e[1] intValue];
+            for (UIView *c in x.subviews) {
+                if (c.hidden || c.alpha < 0.01 || c == grow || [c isKindOfClass:[UIScrollView class]]) continue;
+                if (c.tag >= kWCGTagSkipLo && c.tag <= kWCGTagSkipHiR26) continue;
+                CGRect cw = [c convertRect:c.bounds toView:nil];
+                CGFloat cx = CGRectGetMidX(cw), cy = CGRectGetMidY(cw);
+                CGSize z = c.bounds.size;
+                BOOL isBtn = c == voice || c == emoji || c == plus;
+                BOOL container = (voice && [voice isDescendantOfView:c]) || (emoji && [emoji isDescendantOfView:c]) || (plus && [plus isDescendantOfView:c]);
+                if (left && cx < gw.origin.x && z.width <= 80 && left.length < 900)
+                    [left appendFormat:@"%@%@%@ ctl=%d grs=%lu ui=%d;", left.length ? @" " : @"", NSStringFromClass([c class]), NSStringFromCGRect(cw), [c isKindOfClass:[UIControl class]], (unsigned long)c.gestureRecognizers.count, c.userInteractionEnabled];
+                if (!isBtn && !container && c.userInteractionEnabled && z.width >= 12 && z.width <= 48 && z.height >= 12 && z.height <= 48 && cx < gw.origin.x &&
+                    (voice ? cy < vcy - 8 : (cy >= gw.origin.y && cy <= CGRectGetMaxY(gw))) && WCGInExpandLooksTappable(c)) {
+                    int ctl = [c isKindOfClass:[UIControl class]] ? 1 : 0;
+                    if (ctl > bestCtl || (ctl == bestCtl && cy < bestY)) { found = c; bestCtl = ctl; bestY = cy; }
+                    continue;
+                }
+                if (d < 4 && !isBtn) [st addObject:@[c, @(d + 1)]];
+            }
+        }
+        if (found && !loggedHit) {
+            loggedHit = YES;
+            NSMutableArray *gn = [NSMutableArray array];
+            for (UIGestureRecognizer *g in found.gestureRecognizers) [gn addObject:NSStringFromClass([g class])];
+            NSString *acts = @"-";
+            if ([found isKindOfClass:[UIControl class]]) { NSMutableArray *a = [NSMutableArray array]; for (id t in [(UIControl *)found allTargets]) for (NSString *sn in [(UIControl *)found actionsForTarget:t forControlEvent:UIControlEventTouchUpInside] ?: @[]) [a addObject:[NSString stringWithFormat:@"%@.%@", NSStringFromClass([t class]), sn]]; if (a.count) acts = [a componentsJoinedByString:@","]; }
+            WCGDiagLog([NSString stringWithFormat:@"chat input expand cls=%@ frame=%@ win=%@ super=%@ ctl=%d grs=%@ acts=%@", NSStringFromClass([found class]), NSStringFromCGRect(found.frame), NSStringFromCGRect([found convertRect:found.bounds toView:nil]),
+                NSStringFromClass([found.superview class]), [found isKindOfClass:[UIControl class]], gn.count ? [gn componentsJoinedByString:@","] : @"-", acts]);
+        }
+        if (!found && left && !loggedNone) { loggedNone = YES; WCGDiagLog([NSString stringWithFormat:@"chat input expand none growH=%.0f left=%@", grow.bounds.size.height, left.length ? left : @"-"]); }
+    }
+    if (last && last != found) {   // 上次的不是这次的：它的玻璃藏起来（还在就留着对象，下次认回来复用）
+        UIView *og = objc_getAssociatedObject(last, &kWCGInGlassKey);
+        if (og.tag == kWCGTagInputExpandGlass && !og.hidden) og.hidden = YES;
+    }
+    if (!found) { if (last && (!last.window || last.hidden || last.alpha < 0.01)) objc_setAssociatedObject(tool, &kWCGInExpandRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    WCGWeakBox *nb = [WCGWeakBox new]; nb.view = found;
+    objc_setAssociatedObject(tool, &kWCGInExpandRefKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat side = 32;
+    CGRect fr = CGRectMake(CGRectGetMidX(found.frame) - side / 2.0, CGRectGetMidY(found.frame) - side / 2.0, side, side);
+    if (CGAffineTransformIsIdentity(found.transform)) fr = CGRectMake(found.center.x - side / 2.0, found.center.y - side / 2.0, side, side);
+    UIView *og = objc_getAssociatedObject(found, &kWCGInGlassKey);
+    if (og && og.tag != kWCGTagInputExpandGlass) { [og removeFromSuperview]; objc_setAssociatedObject(found, &kWCGInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    UIView *gv = WCGInputGlassBehind(found, kWCGTagInputExpandGlass, fr, side / 2.0);
+    WCGPressAnimAttach(found, gv ? @[found, gv] : @[found]);
+    if ([found isKindOfClass:[UIButton class]] && WCGColorVisible(found.backgroundColor)) WCGInGlassClearBg(found, m);
 }
 static void WCGChatInputGlassApply(UIView *tool) { WCGChatInputGlassApplyEx(tool, nil); }
 static int gWCGInApplyDepth = 0;   // 0.1-2e：hidden 回调改成同步后防重入
@@ -731,9 +850,12 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     UIView *voice = nil, *emoji = nil;
     CGFloat growMinX = CGRectIsNull(growR) ? tool.bounds.size.width * 0.3 : growR.origin.x;
     CGFloat growMaxX = CGRectIsNull(growR) ? tool.bounds.size.width * 0.7 : CGRectGetMaxX(growR);
-    if (row.count && row.firstObject != plus) {
-        UIView *f = row.firstObject;
-        if ([f.superview convertPoint:f.center toView:tool].x < growMinX) voice = f;
+    // 0.1-2k 第 1 项：输入框左边可能有两个控件（多行时微信在语音上面加「⤢」全屏输入）：语音 = 左边最靠下的那个（以前取最左，x 一样时会认成「⤢」）
+    for (UIView *f in row) {
+        if (f == plus) continue;
+        CGPoint fc = [f.superview convertPoint:f.center toView:tool];
+        if (fc.x >= growMinX) continue;
+        if (!voice || fc.y > [voice.superview convertPoint:voice.center toView:tool].y + 4) voice = f;
     }
     NSUInteger pi = plus ? [row indexOfObject:plus] : NSNotFound;
     if (pi != NSNotFound && pi > 0) {
@@ -847,6 +969,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
             if (WCGColorVisible(bb.backgroundColor)) WCGInGlassClearBg(bb, m);
         }
     }
+    @try { WCGInExpandApply(tool, grow, voice, emoji, plus, m); } @catch (__unused NSException *e) {}   // 0.1-2k 第 1 项：「⤢」全屏输入按钮的小圆玻璃
     // r27：受保护的视图（本身和祖先永远不淡成 alpha 0）：+ / 语音 / 表情、r21 记着的「+」、输入框和它里面的文字视图
     NSMutableArray *prot = [NSMutableArray arrayWithArray:glassBtns];
     UIView *plusRef = WCGPlusRefGet(tool, &kWCGPlusR21RefKey);

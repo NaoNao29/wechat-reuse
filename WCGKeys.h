@@ -82,6 +82,7 @@
 #define kWCGKeyLeave10002Empty              @"WCGlowLeave10002Empty"        // 0.1-2c：设备上见过我们插的系统模板消息（10002）显示成空 → 退群提示直接插 10000；「重新开始记录」清掉
 #define kWCGKeyEmojiDirectLearn             @"WCGlowEmojiDirectLearn"       // 0.1-1：学到的表情搜索页弹出方式（根 / 导航 / 容器类、现场变量、常量），直接弹用
 #define kWCGKeyChatGlass                    @"WCGlowChatGlass"              // 0.1-0：tag 62，聊天页液态玻璃，默认关
+#define kWCGKeyTwoFingerPanel               @"WCGlowTwoFingerPanel"         // 0.1-2k：tag 67，双指长按任意处打开插件设置面板，默认关
 #define kWCGKeyChatAvatarMore               @"WCGlowChatAvatarMore"         // 0.1-2i：tag 66，聊天页右上胶囊「…」换成这个聊天的头像（聊天页液态玻璃开着时），默认关
 #define kWCGKeyEdgeBlur                     @"WCGlowEdgeBlur"               // 0.1-2e：tag 65，顶部 / 底部渐变模糊（聊天页液态玻璃开着时），默认关
 #define kWCGKeyBubbleGlass                  @"WCGlowBubbleGlass"            // 0.1-2b：tag 63，气泡液态玻璃，默认关

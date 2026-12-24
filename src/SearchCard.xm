@@ -569,6 +569,34 @@ static UIView *WCGSearchFindAvatarIn(UIView *root) {
     }
     return sq;
 }
+// 0.1-2k 第 2 项：导出给聊天页「…」头像用：root 里的头像视图（MMHeadImageView / 方形图）和它已经画好的图（同 r21 取法）
+UIView *WCGHeadViewIn(UIView *root) { return WCGSearchFindAvatarIn(root); }
+UIImage *WCGHeadViewImage(UIView *hv, NSString **via) { return WCGMemHeadImageR21(hv, via); }
+// 默认头像（灰底白人影）判断：缩到 16×16，几乎没有彩色（每点 max−min 通道均值 < 10）且亮度标准差 < 60 → 当成占位图
+BOOL WCGImageLooksPlaceholder(UIImage *im) {
+    if (![im isKindOfClass:[UIImage class]] || !im.CGImage) return YES;
+    unsigned char px[16 * 16 * 4];
+    memset(px, 0, sizeof(px));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return NO;
+    CGContextRef ctx = CGBitmapContextCreate(px, 16, 16, 8, 16 * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 16, 16), im.CGImage);
+    CGContextRelease(ctx);
+    double chroma = 0, sum = 0, sum2 = 0; int n = 0;
+    for (int i = 0; i < 256; i++) {
+        unsigned char *q = px + i * 4;
+        if (q[3] < 16) continue;
+        int mx = MAX(q[0], MAX(q[1], q[2])), mn = MIN(q[0], MIN(q[1], q[2]));
+        double l = 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
+        chroma += mx - mn; sum += l; sum2 += l * l; n++;
+    }
+    if (n < 16) return YES;
+    chroma /= n;
+    double mean = sum / n, sd = sqrt(MAX(0, sum2 / n - mean * mean));
+    return chroma < 10 && sd < 60;
+}
 // 兜底路径：hook 表格代理类的 tableView:heightForRowAtIndexPath:
 static __weak WCGSearchCardHost *gWCGMemFBHost = nil;
 static NSMutableDictionary *gWCGMemHeightOrig = nil;   // 类名 -> 原实现（NSValue 指针）

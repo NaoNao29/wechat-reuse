@@ -165,6 +165,7 @@ NSString * const kWCGPluginVersion = @"0.1-2";   // 0.1-2：control 0.12.0。0.1
     if ([ud objectForKey:kWCGKeyBubbleGlassAlpha]) WCGSetPref(kWCGKeyBubbleGlassAlpha, nil);   // 0.1-2d：「我的气泡玻璃浓度」滑杆删了，存过的值清掉
     WCGPrefsSetup();   // 0.0-8：开关缓存的兜底失效
     WCGLazyHooksCheck();   // 0.0-8 B6：「新消息提示玻璃」「移除分割线」开着才装它们的钩子
+    WCGTwoFingerSetup();   // 0.1-2k 第 6 项：双指长按开面板（开关关着时通知回调直接返回）
     WCGDiagSetup();   // 0.0-8：诊断日志搬到 Caches 文件（旧键读进内存后删掉），进后台时写盘
     if (migrated >= 0) WCGDiagLog([NSString stringWithFormat:@"prefs migrated from WeChatReuse: %ld keys", (long)migrated]);   // 0.0-9
 }
