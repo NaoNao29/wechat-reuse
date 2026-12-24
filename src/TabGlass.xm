@@ -371,11 +371,11 @@ CGFloat WCGTabBottomGet(void) { return WCGTabBottomFor(WCGTabSafeBottom(nil)); }
 static CGRect WCGTabCCapsule(UIView *cont) {
     CGFloat W = cont.bounds.size.width, H = cont.bounds.size.height;
     CGFloat sb = WCGTabSafeBottom(cont);
-    CGFloat capH = WCGTabHeightFor(sb);
-    CGFloat bm = WCGTabBottomFor(sb);
+    CGFloat bm = MIN(WCGTabBottomFor(sb), MAX(0, H - 44));
+    CGFloat capH = MIN(WCGTabHeightFor(sb), H - bm);   // 高度+离底部不能超过容器，否则离底部调了没反应、系统栏被拉变形
     CGFloat capW = round(W * WCGTabWidthPctFor(W) / 100.0);
     CGFloat y = MAX(0, H - bm - capH);
-    return CGRectMake(round((W - capW) / 2.0), y, capW, MIN(capH, H));
+    return CGRectMake(round((W - capW) / 2.0), y, capW, capH);
 }
 // ================= 0.1-2f 第 6 项：选中胶囊换成真的液态玻璃小胶囊 =================
 // 截图 IMG_2853：选中胶囊是一块平的灰色（0.1-2b 起就是 UIView + 浅灰底色）。现在：胶囊（tag 9486）= 透明容器（0.5pt 浅色边框 + 淡阴影），
