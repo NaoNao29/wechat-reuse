@@ -443,17 +443,7 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"聊天页液态玻璃", @"i": @"drop", @"c": teal, @"tag": @62, @"key": kWCGKeyChatGlass, @"on": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-0，默认关
             @{@"k": @"sw", @"t": @"顶部/底部渐变模糊", @"i": @"aqi.medium", @"c": teal, @"tag": @65, @"key": kWCGKeyEdgeBlur, @"on": ^BOOL { return WCGEdgeBlurEnabled(); },
               @"dep": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-2e，默认关；聊天页液态玻璃开着才可用
-            @{@"k": @"sw", @"t": @"底部tab悬浮玻璃", @"i": @"dock.rectangle", @"c": teal, @"tag": @64, @"key": kWCGKeyTabGlass, @"on": ^BOOL { return WCGTabGlassEnabled(); }},   // 0.1-2b，默认关
             // 0.1-2e 第 3 项：tab 胶囊尺寸（只在 tag 64 开着时显示；改了马上重排）
-            @{@"k": @"sl", @"t": @"tab 宽度", @"i": @"arrow.left.and.right", @"c": teal, @"key": kWCGKeyTabWidthPct, @"min": @40, @"max": @100, @"int": @YES,
-              @"get": ^CGFloat { return WCGTabWidthPctGet(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d%%", (int)lround(v)]; },
-              @"vis": ^BOOL { return WCGTabGlassEnabled(); }, @"after": ^{ WCGTabGlassRefresh(); }},
-            @{@"k": @"sl", @"t": @"tab 高度", @"i": @"arrow.up.and.down", @"c": teal, @"key": kWCGKeyTabHeight, @"min": @40, @"max": @100, @"int": @YES,
-              @"get": ^CGFloat { return WCGTabHeightGet(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d pt", (int)lround(v)]; },
-              @"vis": ^BOOL { return WCGTabGlassEnabled(); }, @"after": ^{ WCGTabGlassRefresh(); }},
-            @{@"k": @"sl", @"t": @"tab 离底部高度", @"i": @"arrow.down.to.line", @"c": teal, @"key": kWCGKeyTabBottom, @"min": @0, @"max": @80, @"int": @YES,
-              @"get": ^CGFloat { return WCGTabBottomGet(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d pt", (int)lround(v)]; },
-              @"vis": ^BOOL { return WCGTabGlassEnabled(); }, @"after": ^{ WCGTabGlassRefresh(); }},
             @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
             @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"eye.slash", @"c": teal, @"tag": @41, @"key": kWCGKeyHideScreenshotForward, @"on": ^BOOL { return WCGHideScreenshotForwardEnabled(); }},
             @{@"k": @"sw", @"t": @"移除截图AI处理", @"i": @"wand.and.stars", @"c": teal, @"tag": @61, @"key": kWCGKeyNoScreenshotAI, @"on": ^BOOL { return WCGNoScreenshotAIEnabled(); }},   // 0.1-0，默认关
@@ -1260,7 +1250,6 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
     if (sw.tag == 65 || sw.tag == 62) WCGEdgeBlurRefresh();   // 0.1-2e：渐变模糊
-    if (sw.tag == 64) { WCGTabGlassRefresh(); [self.tableView reloadData]; }   // 0.1-2b：tab 悬浮玻璃（开 / 关都让 tab 栏重新布局）；0.1-2e：尺寸滑杆跟着显示 / 隐藏
     // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。
     if (sw.tag == 19) WCGAntiRecallRefreshVisibleLabels();
     // 平滑光标开关：切了立刻生效，不用等下次进聊天页。

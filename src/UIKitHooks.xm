@@ -125,7 +125,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
             if (ps) objc_setAssociatedObject(vc, &kWCGEdgePrevSnapKey, ps, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             // r11：底栏单独再画一张，返回后盖在底栏位置，等真底栏显示好再拿掉（微信自己的底栏会淡入，看起来像延迟）
             // r17：底栏正常显示着就现拍（顺便更新全局缓存），否则用缓存的那张
-            if (withTab && !WCGTabGlassEnabled()) {   // 系统 tab 栏在时不要底栏截图盖层（会和真栏叠成双份/压扁条）
+            if (withTab) {   // 系统 tab 栏在时不要底栏截图盖层（会和真栏叠成双份/压扁条）
                 NSString *src = @"none";
                 UIImageView *ti = nil;
                 if (WCGEdgeTabShowing(tb)) {
@@ -450,7 +450,6 @@ char kWCGResTblKey, kWCGResPendKey, kWCGResDoneKey;
     } else if (gWCGTabSnapImg && (!WCGEdgeBackEnabled() || WCGEdgeBackNativeEnabled())) {
         gWCGTabSnapImg = nil;   // 0.0-8 B7：老路径的右边缘返回没开（关着或用系统过渡）就不留底栏缓存图
     } } @catch (__unused NSException *e) {}
-    if (WCGTabGlassEnabled() || gWCGTabGlassTouchedN) { @try { WCGTabGlassLayout(self); } @catch (__unused NSException *e) {} }   // 0.1-2b：tab 悬浮玻璃（开关开着 / 改过才进）
     if (!WCGNoSeparatorEnabled()) return;
     @try {
         if (self.standardAppearance.shadowColor) {

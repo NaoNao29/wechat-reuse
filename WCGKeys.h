@@ -87,7 +87,3 @@
 #define kWCGKeyBubbleGlassAlpha             @"WCGlowBubbleGlassAlpha"       // 0.1-2c：我的气泡玻璃浓度（0.1-2d 起删掉：滑杆没了，%ctor 清掉存过的值）
 #define kWCGKeyBubbleTextColorLight         @"WCGlowBubbleTextColorLight"   // 0.1-2d：气泡文字颜色（浅色模式，气泡液态玻璃下）："#RRGGBB"，空 = 自动
 #define kWCGKeyBubbleTextColorDark          @"WCGlowBubbleTextColorDark"    // 0.1-2d：气泡文字颜色（深色模式）："#RRGGBB"，空 = 自动
-#define kWCGKeyTabGlass                     @"WCGlowTabGlass"               // 0.1-2b：tag 64，底部 tab 悬浮玻璃，默认关
-#define kWCGKeyTabWidthPct                  @"WCGlowTabWidthPct"            // 0.1-2e：tab 胶囊宽度（屏宽百分比 60–100；没存 = 自动 = 屏宽 − 32）
-#define kWCGKeyTabHeight                    @"WCGlowTabHeight"              // 0.1-2e：tab 胶囊高度（44–80pt；没存 = 自动 62 / 无 home 条 56）
-#define kWCGKeyTabBottom                    @"WCGlowTabBottom"              // 0.1-2e：tab 胶囊离底部（0–40pt；没存 = 自动 max(8, 安全区 − 13)）

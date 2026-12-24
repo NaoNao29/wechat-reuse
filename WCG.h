@@ -565,12 +565,6 @@ void WCGChatGlassBarHook(UIView *tool);
 void WCGChatGlassTableTick(UITableView *tv);
 void WCGChatGlassInstall(void);
 
-// 0.1-2b：底部 tab 悬浮玻璃（src/TabGlass.xm；开关 tag 64）
-extern NSUInteger gWCGTabGlassTouchedN;
-BOOL WCGTabGlassEnabled(void);
-void WCGTabGlassLayout(UITabBar *bar);
-void WCGTabGlassInstall(void);
-void WCGTabGlassRefresh(void);
 CGFloat WCGTabWidthPctGet(void);   // 0.1-2e：tab 胶囊宽 / 高 / 离底（没存 = 自动值）
 CGFloat WCGTabHeightGet(void);
 CGFloat WCGTabBottomGet(void);
