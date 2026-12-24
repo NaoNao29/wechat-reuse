@@ -25,7 +25,6 @@ static UIView *WCGTabCFindIn(UIView *root, int maxD);   // 0.1-2c
 static void WCGTabCLayout(UIView *cont);
 static void WCGTabCHookClass(UIView *cont);
 static BOOL WCGTabCScan(void);
-static void WCGTabNativeVisTick(void);
 
 static NSMutableDictionary *WCGTabSaved(UITabBar *bar, BOOL create) {
     NSMutableDictionary *d = objc_getAssociatedObject(bar, &kWCGTabSavedKey);
@@ -246,7 +245,6 @@ void WCGTabGlassInstall(void) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([d doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
             });
-        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(__unused NSTimer *t) { if (WCGTabGlassEnabled()) WCGTabNativeVisTick(); }];
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
             if (WCGTabGlassEnabled()) { @try { WCGTabCScan(); } @catch (__unused NSException *e) {} }
         }];
@@ -701,8 +699,7 @@ static void WCGTabCRestore(UIView *cont) {
     if (bar && sv[@"tr"] && bar.translucent != [sv[@"tr"] boolValue]) bar.translucent = [sv[@"tr"] boolValue];
     for (UIView *it in cont.subviews) for (UIGestureRecognizer *g in [it.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCTap shared]) [it removeGestureRecognizer:g];
     for (UIGestureRecognizer *g in [cont.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCDrag shared]) [cont removeGestureRecognizer:g];   // 0.1-2e
-    [WCGTabSub(cont, 9491) removeFromSuperview];
-    if (cont.window) [WCGTabSub(cont.window, 9491) removeFromSuperview];   // 0.1-2r
+    [WCGTabSub(cont, 9491) removeFromSuperview];   // 0.1-2n
     for (UIView *it in WCGTabCItems(cont)) { it.layer.sublayerTransform = CATransform3DIdentity; WCGPinInvisible(it, NO); it.alpha = 1; it.hidden = NO; }
     objc_setAssociatedObject(cont, &kWCGTabCDragKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (UIView *it in WCGTabCItems(cont)) WCGPressAnimAttach(it, @[]);   // 0.1-2c：关掉后按下不再动画（手势留着，没有目标就什么都不做）
@@ -748,29 +745,8 @@ static NSString *WCGTabBadgeOf(UIView *v, int depth) {
     for (UIView *x in v.subviews) { NSString *b = WCGTabBadgeOf(x, depth + 1); if (b) return b; }
     return nil;
 }
-static __weak UIView *gWCGTabNativeCont = nil;
-static void WCGTabNativeVisTick(void) {
-    UIView *cont = gWCGTabNativeCont;
-    if (!cont) return;
-    UITabBar *bar = nil;
-    for (UIWindow *w in [UIApplication sharedApplication].windows) { bar = (UITabBar *)WCGTabSub(w, 9491); if (bar) break; }
-    if (!bar) return;
-    // 0.1-2s：窗口层盖着必须自己判断该不该露：选中 tab 的导航栈只有根页才露；
-    // 左滑返回进行中（有 transitionCoordinator）也露——静态盖着不变形，进聊天页不露
-    BOOL vis = cont.window != nil && !cont.hidden;
-    UITabBarController *tbc = vis ? WCGTabCController(cont) : nil;
-    UIViewController *sel = tbc.selectedViewController;
-    if ([sel isKindOfClass:[UINavigationController class]]) {
-        UINavigationController *nav = (UINavigationController *)sel;
-        vis = nav.viewControllers.count <= 1 || nav.transitionCoordinator != nil;
-    } else if (sel) {
-        vis = sel.navigationController == nil || sel.navigationController.viewControllers.count <= 1 || sel.navigationController.transitionCoordinator != nil;
-    }
-    if (bar.hidden == vis) bar.hidden = !vis;
-}
 static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
-    gWCGTabNativeCont = cont;
-    UITabBar *bar = cont.window ? (UITabBar *)WCGTabSub(cont.window, 9491) : (UITabBar *)WCGTabSub(cont, 9491);
+    UITabBar *bar = (UITabBar *)WCGTabSub(cont, 9491);
     if (!bar) {
         bar = [UITabBar new];
         bar.tag = 9491;
@@ -778,7 +754,7 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         bar.tintColor = [UIColor labelColor];
         bar.unselectedItemTintColor = [UIColor secondaryLabelColor];
         objc_setAssociatedObject(bar, &kWCGTabNativeContKey, cont, OBJC_ASSOCIATION_ASSIGN);
-        [(cont.window ?: cont) addSubview:bar];   // 0.1-2r：挂窗口上，不跟导航过渡一起缩放变形
+        [cont addSubview:bar];
         WCGDiagLog(@"tab native bar created");
     }
     static NSArray<NSString *> *titles = nil;
@@ -796,12 +772,15 @@ static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap)
         if (![bd isEqualToString:bar.items[i].badgeValue] && (bd || bar.items[i].badgeValue)) bar.items[i].badgeValue = bd;
         if (!bar.items[i].image) bar.items[i].image = WCGTabIconOf(items[i], 0);
     }
-    CGRect wf = cont.window ? [cont convertRect:cap toView:nil] : cap;
-    if (bar.superview != (cont.window ?: cont)) [(cont.window ?: cont) addSubview:bar];
-    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, wf);
-    WCGSetFrameIfNeeded(bar, wf);
-    [bar.superview bringSubviewToFront:bar];
-    WCGTabNativeVisTick();
+    // 回到 0.1-2q + 查高度：系统栏高度固定 62、底边锚容器底（不跟滑杆高度/容器高度变），
+    // cap 变化时记诊断，看左滑返回时容器高/cap 是不是在跳
+    CGRect bf = CGRectMake(cap.origin.x, cont.bounds.size.height - (cont.bounds.size.height - CGRectGetMaxY(cap)) - 62, cap.size.width, 62);
+    static CGRect lastCap = {{0,0},{0,0}}; static int ln2 = 0;
+    if (!CGRectEqualToRect(cap, lastCap) && ln2 < 20) { ln2++; lastCap = cap;
+        WCGDiagLog([NSString stringWithFormat:@"tab native cap=%@ cont=%@ bf=%@", NSStringFromCGRect(cap), NSStringFromCGRect(cont.bounds), NSStringFromCGRect(bf)]); }
+    WCGPinFrame(bar, kWCGPinX | kWCGPinY | kWCGPinW | kWCGPinH, bf);
+    WCGSetFrameIfNeeded(bar, bf);
+    [cont bringSubviewToFront:bar];
     NSString *via = nil;
     NSInteger si = WCGTabCSelIndex(cont, items, &via);
     if (si >= 0 && si < (NSInteger)bar.items.count && bar.selectedItem != bar.items[si]) bar.selectedItem = bar.items[si];
