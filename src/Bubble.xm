@@ -330,7 +330,23 @@ static void WCGRV2Dump(UIView *rich, NSString *tag) {
     WCGDiagLog([NSString stringWithFormat:@"rich v2 dump tag=%@ styles=%lu cls=%@ style=%@ ivars=%@ attr=%@ ivars=%@", tag, (unsigned long)([arr isKindOfClass:[NSArray class]] ? [(NSArray *)arr count] : 0),
         [cls componentsJoinedByString:@","], first ? NSStringFromClass([first class]) : @"-", ivl(first), attr ? NSStringFromClass([attr class]) : @"-", ivl(attr)]);
 }
+// 0.1-2i 第 1 项：样式文字和时间串的关系。0 = 不含；1 exact = 去空白后就是时间串；2 part = 是时间串的一截（时间被拆成几张样式）；
+// 3 mixed = 含时间串还有别的字（拆不开，不当时间样式，整张按正文 / 名字走）。
+static int WCGRV2TsCase(NSString *st, NSString *ts) {
+    if (!st.length || !ts.length) return 0;
+    NSString *tr = [st stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!tr.length) return 0;
+    if ([tr isEqualToString:ts]) return 1;
+    if ([ts rangeOfString:tr].location != NSNotFound) return 2;
+    if ([tr rangeOfString:ts].location != NSNotFound) return 3;
+    return 0;
+}
+static NSString *WCGRV2TsCaseName(int k) { return k == 1 ? @"exact" : k == 2 ? @"part" : k == 3 ? @"mixed" : @"no"; }
 // 一个样式对象换色；返回换了的实例变量名（"名" 或 "名=time" / "名=name"）
+// 0.1-2i 第 1 项：诊断（f9698f2c55ff）证实时间 = TextStyle[0]（`tsStyles=0:TextStyle:12/24 18:18`），它的 _oTextColor 是 nil（跟视图的 oTextColor = 正文色），
+// 0.1-2h 只改了它的 _oDrawColor（`at=DrawRect via=style:_oDrawColor=time` 每次画都要重改 = 微信画前按 _oTextColor ?: 视图色重算 _oDrawColor），截图时间仍是正文色。
+// 现在：时间样式（exact / part）先认出来，只走时间这一路：颜色槽（_oTextColor、_oDrawColor；nil 也设，原值 NSNull 记着）全设时间色，不再进名字 / 正文判断；
+// mixed（时间和别的字在同一张样式里）拆不开 → 不当时间，按正文 / 名字走，诊断 tsCase=mixed。_oDrawHLColor 等（WCGRV2ColorIvars 跳过）不碰。
 static void WCGRV2Style(id obj, NSDictionary *sp, NSString *wlHex, NSString *content, NSMutableArray *vias) {
     if (!obj) return;
     NSArray *ivs = WCGRV2ColorIvars(object_getClass(obj));
@@ -339,8 +355,23 @@ static void WCGRV2Style(id obj, NSDictionary *sp, NSString *wlHex, NSString *con
     UIColor *c = sp[@"c"], *l = sp[@"l"], *t = sp[@"t"];
     NSString *ts = sp[@"ts"];
     BOOL isTime = NO;
-    if (leave && t && ts.length) { NSString *st = WCGRV2StyleText(obj, content); isTime = st.length && ([st rangeOfString:ts].location != NSNotFound || [ts rangeOfString:st].location != NSNotFound); }
+    if (leave && t && ts.length) { int k = WCGRV2TsCase(WCGRV2StyleText(obj, content), ts); isTime = (k == 1 || k == 2); }
     NSMutableDictionary *orig = objc_getAssociatedObject(obj, &kWCGRV2StyleOrigKey);
+    if (isTime) {   // 时间样式：只设时间色（nil 槽也设），不进正文 / 名字
+        for (NSValue *v in ivs) {
+            Ivar iv = (Ivar)v.pointerValue;
+            NSString *nm = [NSString stringWithUTF8String:ivar_getName(iv)];
+            if (![nm isEqualToString:@"_oTextColor"] && ![nm isEqualToString:@"_oDrawColor"]) continue;
+            id cur = object_getIvar(obj, iv);
+            if (cur && ![cur isKindOfClass:[UIColor class]]) continue;
+            if (WCGRV2Same(cur, t)) continue;
+            if (!orig) { orig = [NSMutableDictionary dictionary]; objc_setAssociatedObject(obj, &kWCGRV2StyleOrigKey, orig, OBJC_ASSOCIATION_RETAIN); }
+            if (!orig[nm]) orig[nm] = cur ?: [NSNull null];
+            object_setIvar(obj, iv, t);
+            [vias addObject:[NSString stringWithFormat:@"style:%@=time%@", nm, cur ? @"" : @"(nil)"]];
+        }
+        return;
+    }
     for (NSValue *v in ivs) {
         Ivar iv = (Ivar)v.pointerValue;
         NSString *nm = [NSString stringWithUTF8String:ivar_getName(iv)];
@@ -352,7 +383,6 @@ static void WCGRV2Style(id obj, NSDictionary *sp, NSString *wlHex, NSString *con
         UIColor *to = nil;
         NSString *why = @"";
         if (!leave) { if ([wh isEqualToString:wlHex]) continue; to = c; }
-        else if (isTime) { to = t; why = @"=time"; }
         else if ([wh isEqualToString:wlHex]) { to = l; why = @"=name"; }
         else { to = c; why = @"=text"; }
         if (!to || WCGRV2Same(cur, to)) continue;
@@ -563,7 +593,8 @@ NSString *WCGRichV2Mark(UIView *rich, NSDictionary *spec) {
         for (NSUInteger i = 0; i < objs.count && hits.count < 6; i++) {
             NSString *st = nil;
             @try { st = WCGRV2StyleText(objs[i], content); } @catch (__unused NSException *e) { st = nil; }
-            if (st.length && ([st rangeOfString:ts].location != NSNotFound || [ts rangeOfString:st].location != NSNotFound)) [hits addObject:[NSString stringWithFormat:@"%lu:%@:%@", (unsigned long)i, NSStringFromClass([objs[i] class]), st.length > 24 ? [st substringToIndex:24] : st]];
+            int k = WCGRV2TsCase(st, ts);   // 0.1-2i：带 exact / part / mixed（mixed = 不当时间样式）
+            if (k) [hits addObject:[NSString stringWithFormat:@"%lu:%@:%@:%@", (unsigned long)i, NSStringFromClass([objs[i] class]), WCGRV2TsCaseName(k), st.length > 24 ? [st substringToIndex:24] : st]];
         }
         tsInfo = [NSString stringWithFormat:@" styles=%lu tsInContent=%d tsStyles=%@", (unsigned long)objs.count, content ? [content rangeOfString:ts].location != NSNotFound : -1, hits.count ? [hits componentsJoinedByString:@"|"] : @"none"];
     }

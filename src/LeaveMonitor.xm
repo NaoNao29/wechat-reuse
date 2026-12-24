@@ -241,7 +241,7 @@ static void WCGLeaveInsertTip(NSString *group, NSArray<NSString *> *leavers) {
         if (!via) WCGDiagLog(@"leave tip 10002 insert failed -> 10000");
     }
     if (!via) { type = 10000; via = WCGLeaveInsertPlain(group, names, ts, now); }
-    WCGDiagLog([NSString stringWithFormat:@"leave tip group=%@ n=%lu type=%u via=%@", group, (unsigned long)leavers.count, type, via ?: @"none(no local insert api)"]);
+    WCGDiagLog([NSString stringWithFormat:@"leave tip group=%@ n=%lu type=%u via=%@ t=%.2f", group, (unsigned long)leavers.count, type, via ?: @"none(no local insert api)", CACurrentMediaTime()]);   // 0.1-2i：t = 单调钟秒（和 hit / confirm 的 t 相减 = 延迟）
 }
 
 // ---------- 比对（0.1-2b 重写：持久基线 + 已报名单 + 延迟确认）----------
@@ -344,7 +344,7 @@ static void WCGLeaveFlush(NSString *group) {
     if (gWCGLeaveSeen[key]) dup = YES;
     else if (gWCGLeaveSeen.count < 64) gWCGLeaveSeen[key] = @(now);
     os_unfair_lock_unlock(&gWCGLeaveLock);
-    WCGDiagLog([NSString stringWithFormat:@"leave confirm group=%@ n=%lu dup=%d", group, (unsigned long)leavers.count, dup]);
+    WCGDiagLog([NSString stringWithFormat:@"leave confirm group=%@ n=%lu dup=%d t=%.2f", group, (unsigned long)leavers.count, dup, now]);
     if (!dup) WCGLeaveInsertTip(group, leavers);
 }
 static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> *oldL, NSArray<NSString *> *newL) {
@@ -357,6 +357,7 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
     NSString *logLine = nil;
     BOOL isBaseLog = NO;
     NSUInteger candN = 0;
+    BOOL immediate = NO;   // 0.1-2i 第 3 项
     BOOL dirty = NO;
     os_unfair_lock_lock(&gWCGLeaveLock);
     WCGLeaveStoreLoadLocked();
@@ -430,11 +431,14 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
                 if (!pend) { pend = [NSMutableSet set]; gWCGLeavePend[group] = pend; }
                 [pend unionSet:cands];
                 candN = cands.count;
+                // 0.1-2i 第 3 项：干净的严格子集（这一支里没有新增的人；不是 partial）且这次只少了 1–3 人、都不是瞬时 → 马上提示（不等 3 秒），
+                //   去重照旧（WCGLeaveFlush：已报名单 + 2 秒进程内去重）；少得多的照旧 3 秒确认。
+                if (added.count == 0 && left.count >= 1 && left.count <= 3 && !transient && cands.count == left.count) immediate = YES;
             }
             if (left.count || transient)
-                logLine = logLine ?: [NSString stringWithFormat:@"leave hit src=%@ group=%@ old=%lu base=%lu new=%lu left=%lu reported=%lu transient=%lu rejoin=%lu pend=%lu | leave decide %@", src, group, (unsigned long)oldL.count,
+                logLine = logLine ?: [NSString stringWithFormat:@"leave hit src=%@ group=%@ old=%lu base=%lu new=%lu left=%lu reported=%lu transient=%lu rejoin=%lu pend=%lu imm=%d t=%.2f | leave decide %@", src, group, (unsigned long)oldL.count,
                     (unsigned long)(base.count - added.count + left.count), (unsigned long)newSet.count, (unsigned long)left.count, (unsigned long)repN, (unsigned long)transient, (unsigned long)rejoinN, (unsigned long)candN,
-                    [decide componentsJoinedByString:@"; "]];
+                    immediate, mono, [decide componentsJoinedByString:@"; "]];
             else if (rejoinN) logLine = logLine ?: [NSString stringWithFormat:@"leave rejoin group=%@ n=%lu (unreported after >=3s back)", group, (unsigned long)rejoinN];
         }
     }
@@ -442,10 +446,80 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
     static int baseLogN = 0, hitLogN = 0;   // 第一次装上时每个群都建基线：只记前 12 个
     if (logLine && (isBaseLog ? baseLogN++ < 12 : hitLogN++ < 300)) WCGDiagLog(logLine);
     if (dirty) WCGLeaveStoreSaveSoon();
-    if (candN) {
+    if (candN && immediate) {
+        NSString *g = group;
+        dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGLeaveFlush(g); } @catch (__unused NSException *ex) {} });
+    } else if (candN) {
         NSString *g = group;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { WCGLeaveFlush(g); } @catch (__unused NSException *ex) {} });
     }
+}
+
+// ================= 0.1-2i 第 3 项：进群聊时请微信刷新成员列表——还没有证实的 API =================
+// 代码 / CODE_MAP / probe.js 里没有任何证实过的「刷新群成员」方法（CODE_MAP 0.1-2 只有猜的 CGroupMgr，群成员查找按 get…member… 规则挑、只读）。
+// 所以这一版**不调任何方法**，只在第一次进群聊（聊天页 viewDidAppear，会话名以 @chatroom 结尾、退群监控开着）时一次性列候选：
+//   主程序镜像里类名含 ChatRoom / GroupMgr / RoomMember、以 Mgr / Service / Logic / Manager / Helper / Mgr 结尾的类（≤ 16 个，先看 CGroupMgr / ChatRoomMgr），
+//   每类实例 + 类方法里名字含 ember / RoomInfo / ChatRoomData、且以 get / update / refresh / sync / load / req / fetch / check 开头的方法（≤ 30 个，带签名）。
+// 诊断 `leave room api cls=<类> super= protos= sels=-/+方法@签名 …`（每类一行，一次）、`leave room appear group= base= t=`（进群聊，5 秒最多一行，用来对时间）。
+void WCGLeaveRoomAppear(UIViewController *chat) {
+    if (!WCGLeaveMonitorEnabled()) return;
+    NSString *g = nil;
+    @try { g = WCGSortChatNameForVC(chat); } @catch (__unused NSException *e) { g = nil; }
+    if (![g hasSuffix:@"@chatroom"]) return;
+    NSUInteger baseN = 0;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    WCGLeaveStoreLoadLocked();
+    baseN = [(NSSet *)gWCGLeaveStore[g][@"m"] count];
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    static CFTimeInterval lastT = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - lastT > 5) { lastT = now; WCGDiagLog([NSString stringWithFormat:@"leave room appear group=%@ base=%lu t=%.2f (refresh api unproven, not called)", g, (unsigned long)baseN, now]); }
+    static BOOL dumped = NO;
+    if (dumped) return;
+    dumped = YES;
+    Class anchor = NSClassFromString(@"CContactMgr");
+    const char *img = anchor ? class_getImageName(anchor) : NULL;
+    NSMutableOrderedSet *names = [NSMutableOrderedSet orderedSetWithArray:@[@"CGroupMgr", @"ChatRoomMgr", @"CChatRoomMgr"]];
+    if (img) {
+        unsigned int n = 0;
+        const char **cn = objc_copyClassNamesForImage(img, &n);
+        for (unsigned int i = 0; cn && i < n && names.count < 16; i++) {
+            NSString *s = [NSString stringWithUTF8String:cn[i]];
+            if (!s) continue;
+            BOOL kw = [s rangeOfString:@"ChatRoom"].location != NSNotFound || [s rangeOfString:@"GroupMgr"].location != NSNotFound || [s rangeOfString:@"RoomMember"].location != NSNotFound;
+            BOOL tail = NO;
+            for (NSString *t in @[@"Mgr", @"Service", @"Logic", @"Manager", @"Helper"]) if ([s hasSuffix:t]) tail = YES;
+            if (kw && tail) [names addObject:s];
+        }
+        if (cn) free(cn);
+    }
+    NSUInteger shown = 0;
+    for (NSString *cnm in names) {
+        Class c = NSClassFromString(cnm);
+        if (!c) continue;
+        // 不调 getService:（会新建服务实例 = 副作用）；只记父类和协议，判断是不是 MMService
+        NSMutableArray *prs = [NSMutableArray array];
+        unsigned int pc = 0;
+        Protocol * __unsafe_unretained *pl = class_copyProtocolList(c, &pc);
+        for (unsigned int i = 0; pl && i < pc && prs.count < 6; i++) [prs addObject:[NSString stringWithUTF8String:protocol_getName(pl[i])] ?: @"?"];
+        if (pl) free(pl);
+        NSMutableArray *sels = [NSMutableArray array];
+        for (int meta = 0; meta < 2; meta++) {
+            unsigned int mc = 0;
+            Method *ms = class_copyMethodList(meta ? object_getClass((id)c) : c, &mc);
+            for (unsigned int i = 0; ms && i < mc && sels.count < 30; i++) {
+                NSString *sn = NSStringFromSelector(method_getName(ms[i]));
+                BOOL kw = [sn rangeOfString:@"ember"].location != NSNotFound || [sn rangeOfString:@"RoomInfo"].location != NSNotFound || [sn rangeOfString:@"ChatRoomData"].location != NSNotFound;
+                BOOL verb = NO;
+                for (NSString *v in @[@"get", @"update", @"refresh", @"sync", @"load", @"req", @"fetch", @"check", @"Get", @"Update", @"Refresh", @"Sync", @"Load", @"Req", @"Fetch", @"Check"]) if ([sn hasPrefix:v]) verb = YES;
+                if (kw && verb) [sels addObject:[NSString stringWithFormat:@"%@%@@%s", meta ? @"+" : @"-", sn, method_getTypeEncoding(ms[i]) ?: ""]];
+            }
+            if (ms) free(ms);
+        }
+        WCGDiagLog([NSString stringWithFormat:@"leave room api cls=%@ super=%@ protos=%@ sels=%@", cnm, NSStringFromClass(class_getSuperclass(c)) ?: @"-", prs.count ? [prs componentsJoinedByString:@","] : @"-", sels.count ? [sels componentsJoinedByString:@" "] : @"-"]);
+        shown++;
+    }
+    if (!shown) WCGDiagLog(@"leave room api cls=none");
 }
 
 // ---------- 通用钩子（1 个对象参数，返回 void / BOOL）----------

@@ -3,11 +3,13 @@
 // 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
 #import "WCG.h"
+#import <substrate.h>   // 0.1-2i 第 5 项：pointInside 钩子
 
 // 本文件内部的前置声明（原来在 Tweak.xm 开头）
 static void WCGChatInputGlassApply(UIView *tool);  // r25
 static void WCGInMsgUnpin(UIView *tool);   // 0.1-2d
 static void WCGInTalkRestore(UIView *tool);   // 0.1-2d
+static NSString *WCGInHitExtUpdate(UIView *R, BOOL on);   // 0.1-2i 第 5 项
 static char kWCGInModeKey;        // 0.1-2f：输入栏上：@1 文字 / @2 语音（只在变了时做事）
 static char kWCGInLastPillKey;    // 0.1-2f：输入栏上：上次排好的胶囊（输入栏坐标；过渡中排不出时沿用）
 
@@ -497,6 +499,7 @@ static void WCGInGrowReset(UIView *tool, UIView *grow) {
     WCGWeakBox *rb = st[@"row"];
     UIView *R = rb.view;
     if (R && st[@"rSet"] && CGRectEqualToRect(R.frame, [st[@"rSet"] CGRectValue])) R.frame = [st[@"rBase"] CGRectValue];
+    if (R) { @try { WCGInHitExtUpdate(R, NO); } @catch (__unused NSException *e) {} }   // 0.1-2i 第 5 项：清触摸扩展标
     if (grow && d > 0.5) {
         CGRect gf = grow.frame;
         if (fabs(gf.size.height - [st[@"gH"] doubleValue]) < 0.5) { gf.size.height -= d; if (st[@"gY"]) gf.origin.y = [st[@"gY"] doubleValue]; grow.frame = gf; }
@@ -505,6 +508,69 @@ static void WCGInGrowReset(UIView *tool, UIView *grow) {
     }
     objc_setAssociatedObject(tool, &kWCGInG2StKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (d > 0.5) { WCGInGrowRelayout(tool); WCGDiagLog([NSString stringWithFormat:@"chat input grow v2 reset d=%.0f", d]); }
+}
+// ================= 0.1-2i 第 5 项：长高后输入栏点不到 =================
+// 设备诊断 a7d78e91c04b：微信自己会长（base 40→57→77→98→118，我们只多加 d=3–4），但按钮行容器（InputToolContainerView）在父视图里
+// 跑到负 y：`bar={{0, -92}, {440, 114}}`、`{{0, -128}, {440, 134}}`（barBase 是微信自己设的值），父视图高度没变 → 容器整个在父视图 bounds 外面，
+// 输入框 / 语音 / 表情 / + 都点不到；`input audit … hit=EmoticonMessageCellView(OTHER)`：点按穿到消息表格。
+// 改：① 微信已经长到位（想要 − 微信的高 ≤ 4）就不再加 d（d=0），只有微信没长才补；
+//     ② 让触摸进得去：从容器的父视图往上，每个「容器（在它坐标里）不完全在它 bounds 里」的祖先打标 kWCGInHitExtKey，
+//        给它的真实类（object_getClass，非 UI / _UI 开头的类；可能是 WCGPin_ 子类）装 pointInside:withEvent:：
+//        原来的结果 NO 且打了标 → 点落在看得见、能交互的子视图里（打了标的子视图再往里看，≤ 4 层）就算 YES，
+//        UIView 默认 hitTest 就会往下找到真正的按钮 / 输入框。祖先是 UIView 等系统类 → 不钩，诊断 chain= 里记 skip。
+//     不去改微信容器 / 父视图的 frame（微信每轮自己重排，barBase 就是它设的负 y；改了只会和它来回打架）。
+// 诊断 `chat input grow v3 bar=<容器在父视图里> super=<父视图类 frame> superBase=<第一次看到的父视图 frame> chain=<打标的祖先类:hooked|skip> hit=<窗口在输入框中心 hitTest 到的类>`（变了才记，1 秒最多一行）。
+static char kWCGInHitExtKey;
+static NSMutableDictionary<NSString *, NSValue *> *gWCGInHitExtOrig;
+static BOOL WCGInHitExtContains(UIView *v, CGPoint p, int depth) {
+    for (UIView *c in v.subviews) {
+        if (c.hidden || c.alpha < 0.01 || !c.userInteractionEnabled) continue;
+        CGPoint q = [v convertPoint:p toView:c];
+        if (CGRectContainsPoint(c.bounds, q)) return YES;
+        if (depth < 4 && objc_getAssociatedObject(c, &kWCGInHitExtKey) && WCGInHitExtContains(c, q, depth + 1)) return YES;
+    }
+    return NO;
+}
+static BOOL WCGInHitExtPointInside(UIView *self, SEL _cmd, CGPoint p, UIEvent *e) {
+    IMP o = NULL;
+    for (Class c = object_getClass(self); c && !o; c = class_getSuperclass(c)) { NSValue *v = gWCGInHitExtOrig[NSStringFromClass(c)]; if (v) o = (IMP)v.pointerValue; }
+    BOOL r = o ? ((BOOL (*)(id, SEL, CGPoint, UIEvent *))o)(self, _cmd, p, e) : CGRectContainsPoint(self.bounds, p);
+    if (r || !objc_getAssociatedObject(self, &kWCGInHitExtKey)) return r;
+    return WCGInHitExtContains(self, p, 0);
+}
+// 装到一个类上（和已装的类有父子关系就不装，免得原 IMP 查表转圈）；返回 hooked / skip(原因)
+static NSString *WCGInHitExtHook(Class c) {
+    if (!gWCGInHitExtOrig) gWCGInHitExtOrig = [NSMutableDictionary dictionary];
+    NSString *cn = NSStringFromClass(c);
+    if (gWCGInHitExtOrig[cn]) return @"hooked";
+    if ([cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"]) return @"skip(system)";
+    for (NSString *k in gWCGInHitExtOrig) { Class h = NSClassFromString(k); if (h && ([c isSubclassOfClass:h] || [h isSubclassOfClass:c])) return @"skip(related)"; }
+    SEL sel = @selector(pointInside:withEvent:);
+    Method m = class_getInstanceMethod(c, sel);
+    if (!m || !strstr(method_getTypeEncoding(m) ?: "", "{CGPoint")) return @"skip(enc)";
+    IMP orig = NULL;
+    MSHookMessageEx(c, sel, (IMP)WCGInHitExtPointInside, &orig);
+    if (!orig) return @"skip(hook)";
+    gWCGInHitExtOrig[cn] = [NSValue valueWithPointer:(const void *)orig];
+    return @"hooked";
+}
+// 容器 R 往上：不完全装得下 R 的祖先打标 + 装钩子；装得下的祖先清标。返回 chain 诊断串
+static NSString *WCGInHitExtUpdate(UIView *R, BOOL on) {
+    NSMutableArray *ch = [NSMutableArray array];
+    int n = 0;
+    for (UIView *a = R.superview; a && n < 6; a = a.superview, n++) {
+        CGRect rr = [R convertRect:R.bounds toView:a];
+        BOOL out = on && !CGRectContainsRect(CGRectInset(a.bounds, -0.5, -0.5), rr);
+        BOOL had = objc_getAssociatedObject(a, &kWCGInHitExtKey) != nil;
+        if (out) {
+            if (!had) objc_setAssociatedObject(a, &kWCGInHitExtKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [ch addObject:[NSString stringWithFormat:@"%@:%@", NSStringFromClass(object_getClass(a)), WCGInHitExtHook(object_getClass(a))]];
+        } else {
+            if (had) objc_setAssociatedObject(a, &kWCGInHitExtKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (on) break;   // 装得下：再往上的祖先也装得下这块（窗口 / 聊天页视图）
+        }
+    }
+    return ch.count ? [ch componentsJoinedByString:@","] : @"-";
 }
 // 文字模式、「信息」排法、WCGInMsgLayout 之前调：定输入框 / 容器 / 文字视图的高
 static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
@@ -553,7 +619,7 @@ static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
     CGFloat want = oneH + (MIN(lines, 5) - 1) * lineH;
     want = round(MAX(40, MIN(want, oneH + 4 * lineH)));
     CGFloat d = MAX(0, want - gBase);
-    if (d < 0.5) d = 0;
+    if (d <= 4.5) d = 0;   // 0.1-2i 第 5 项：微信自己长到位了（差 ≤ 4）就不再加
     // 容器往上长 d（底边不动）
     CGRect wantR = CGRectMake(rBase.origin.x, rBase.origin.y - d, rBase.size.width, rBase.size.height + d);
     if (!CGRectEqualToRect(R.frame, wantR)) R.frame = wantR;
@@ -580,6 +646,21 @@ static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
     else if (tv.contentOffset.y > 0.5 && textH <= tv.bounds.size.height + 0.5) tv.contentOffset = CGPointZero;
     st[@"d"] = @(d);
     if (fabs(d - dOld) > 0.5) WCGInGrowRelayout(tool);
+    // 0.1-2i 第 5 项：容器跑出父视图时让触摸进得去 + 诊断
+    NSString *chain = @"-";
+    @try { chain = WCGInHitExtUpdate(R, YES); } @catch (__unused NSException *e) { chain = @"exc"; }
+    {
+        UIView *S = R.superview;
+        if (S && !st[@"sBase"]) st[@"sBase"] = [NSValue valueWithCGRect:S.frame];
+        CGPoint gc = [grow convertPoint:CGPointMake(CGRectGetMidX(grow.bounds), CGRectGetMidY(grow.bounds)) toView:nil];
+        UIView *hv = [tool.window hitTest:gc withEvent:nil];
+        NSString *hit = hv ? ([hv isDescendantOfView:tool] ? [NSString stringWithFormat:@"%@(in)", NSStringFromClass([hv class])] : [NSString stringWithFormat:@"%@(OTHER)", NSStringFromClass([hv class])]) : @"nil";
+        NSString *l3 = [NSString stringWithFormat:@"chat input grow v3 bar=%@ super=%@%@ superBase=%@ chain=%@ hit=%@ d=%.0f", NSStringFromCGRect(R.frame), S ? NSStringFromClass([S class]) : @"-", S ? NSStringFromCGRect(S.frame) : @"",
+            st[@"sBase"] ? NSStringFromCGRect([st[@"sBase"] CGRectValue]) : @"-", chain, hit, d];
+        static NSString *last3 = nil; static CFTimeInterval lastT3 = 0;
+        CFTimeInterval n3 = CACurrentMediaTime();
+        if (![l3 isEqualToString:last3 ?: @""] && n3 - lastT3 > 1) { last3 = l3; lastT3 = n3; WCGDiagLog(l3); }
+    }
     // 诊断：行数或 d 变了才记，1 秒最多一行
     static int lastLines = -1; static CGFloat lastD = -1; static CFTimeInterval lastT = 0;
     CFTimeInterval now = CACurrentMediaTime();

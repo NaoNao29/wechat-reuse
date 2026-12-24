@@ -536,6 +536,7 @@ BOOL WCGLeaveMonitorEnabled(void);
 NSArray<NSString *> *WCGLeaveWhitelist(void);
 NSInteger WCGLeaveScope(void);
 void WCGLeaveHooksInstall(void);
+void WCGLeaveRoomAppear(UIViewController *chat);   // 0.1-2i：进群聊记时间 + 一次性列刷新成员候选方法（不调用）
 
 // 0.1-0：隐藏「AI找表情」（src/EmojiSearch.xm；开关 tag 60）
 BOOL WCGHideAIEmojiEnabled(void);
@@ -564,6 +565,8 @@ void WCGRichColorChanged(void);
 extern NSUInteger gWCGChatGlassTouchedN;
 BOOL WCGChatGlassEnabled(void);
 BOOL WCGEdgeBlurEnabled(void);         // 0.1-2e：tag 65
+BOOL WCGChatAvatarMoreEnabled(void);   // 0.1-2i：tag 66
+UIImage *WCGHeadImageForUser(NSString *usr, NSString **via);   // 0.1-2i：MMHeadImageMgr getUsrHeadImgForLogin:（面板头像同一条路）
 void WCGEdgeBlurRefresh(void);         // 0.1-2e：开关切了让聊天页重排
 BOOL WCGChatGlassWantsTool(UIView *tool);
 void WCGChatGlassBarHook(UIView *tool);

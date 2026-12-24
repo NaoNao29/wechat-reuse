@@ -880,6 +880,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { WCGInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
+    @try { WCGLeaveRoomAppear(self); } @catch (__unused NSException *e) {}   // 0.1-2i 第 3 项：只记时间 + 一次性列候选，不调没证实的刷新方法
     __weak typeof(self) weakChat = self;
     // r27：输入栏自愈 + 审计（「+」长按 / 左滑、输入框滑动的手势是否在看得见的视图上）
     @try { UIView *t0 = WCGChatToolOf(self); if (t0) WCGInputBarHeal(t0, @"appear0"); } @catch (__unused NSException *e) {}

@@ -363,6 +363,7 @@ static void WCGCGBarTreeDump(UIView *bar, UIViewController *vc) {
 @property (nonatomic, strong) UIVisualEffectView *rightGlass;
 @end
 static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov);
+static void WCGCGMoreAvatarApply(WCGCGOverlay *ov);   // 0.1-2i 第 6 项
 @implementation WCGCGOverlay
 - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
     UIView *h = [super hitTest:p withEvent:e];
@@ -378,6 +379,7 @@ static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov);
         WCGCGOverlay *s = ws;
         if (!s || !s.window) { [t invalidate]; return; }
         @try { WCGCGOverlayRefreshTitle(s); } @catch (__unused NSException *e) {}
+        @try { WCGCGMoreAvatarApply(s); } @catch (__unused NSException *e) {}   // 0.1-2i：头像没取到时每秒重试（节流见函数里）
     }];
 }
 @end
@@ -559,6 +561,68 @@ static void WCGCGOverlayLayout(WCGCGOverlay *ov) {
     WCGSetFrameIfNeeded(ov.search, CGRectMake(0, 0, side, side));
     WCGSetFrameIfNeeded(ov.more, CGRectMake(capW - side, 0, side, side));
     WCGCGOverlayRefreshTitle(ov);
+    @try { WCGCGMoreAvatarApply(ov); } @catch (__unused NSException *e) {}   // 0.1-2i 第 6 项
+}
+// ================= 0.1-2i 第 6 项：右上胶囊的「…」换成这个聊天的头像（tag 66，默认关）=================
+// 只换样子：ov.more 按钮本身、它的 target/action（more: → 微信导航项自己的 target/action / 栏里最右按钮 sendActions，0.1-1 起就这样）都不动。
+// 头像：会话用户名 WCGSortChatNameForVC（单聊 = 对方 wxid，群 = xxx@chatroom）→ WCGHeadImageForUser = MMHeadImageMgr getUsrHeadImgForLogin:
+//   （面板顶栏头像同一条路，诊断 `panel avatar ok` 证实对自己有效；对别人 / 群能不能拿到、群是不是拼图头像是猜的，看诊断）。
+// 30pt 圆（按钮 44pt 居中，在胶囊里），拿到图：按钮图标清空、盖一个圆 UIImageView（不接触摸）；拿不到 / 关掉 / 不是聊天：换回「…」。
+// 换了会话（用户名变了）重新取；取不到每 2 秒重试，同一会话最多 10 次。诊断 `chat more avatar via= ok= size= usr=<前 6 位> group=`（每个会话结果变了才记）。
+static char kWCGCGMoreAvKey, kWCGCGMoreUsrKey, kWCGCGMoreTryKey;
+BOOL WCGChatAvatarMoreEnabled(void) { WCG_PREF_CACHED(BOOL, [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyChatAvatarMore]); }
+static void WCGCGMoreGlyph(UIButton *b, UIImageView *av) {
+    if (av) av.hidden = YES;
+    if (![b imageForState:UIControlStateNormal]) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+        [b setImage:[UIImage systemImageNamed:@"ellipsis" withConfiguration:cfg] forState:UIControlStateNormal];
+    }
+}
+static void WCGCGMoreAvatarApply(WCGCGOverlay *ov) {
+    UIButton *b = ov.more;
+    if (!b) return;
+    UIImageView *av = objc_getAssociatedObject(b, &kWCGCGMoreAvKey);
+    NSString *usr = nil;
+    if (WCGChatAvatarMoreEnabled() && ov.chat) { @try { usr = WCGSortChatNameForVC(ov.chat); } @catch (__unused NSException *e) { usr = nil; } }
+    if (!usr.length) { WCGCGMoreGlyph(b, av); objc_setAssociatedObject(b, &kWCGCGMoreUsrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    CGFloat s = 30;
+    CGRect want = CGRectMake(round((b.bounds.size.width - s) / 2.0), round((b.bounds.size.height - s) / 2.0), s, s);
+    NSString *had = objc_getAssociatedObject(b, &kWCGCGMoreUsrKey);
+    if ([had isEqualToString:usr] && av && !av.hidden && av.image) { WCGSetFrameIfNeeded(av, want); [b bringSubviewToFront:av]; return; }
+    // 同一会话没取到：2 秒一次，最多 10 次
+    NSArray *tr = objc_getAssociatedObject(b, &kWCGCGMoreTryKey);
+    CFTimeInterval now = CACurrentMediaTime();
+    int n = 0;
+    if ([tr.firstObject isEqualToString:usr]) {
+        n = [tr[1] intValue];
+        if (n >= 10 || now - [tr[2] doubleValue] < 2) { WCGCGMoreGlyph(b, av); return; }
+    }
+    objc_setAssociatedObject(b, &kWCGCGMoreTryKey, @[usr, @(n + 1), @(now)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSString *via = nil;
+    UIImage *img = WCGHeadImageForUser(usr, &via);
+    BOOL ok = img && img.size.width > 1 && img.size.height > 1;
+    NSString *line = [NSString stringWithFormat:@"chat more avatar via=%@ ok=%d size=%@ usr=%@ group=%d", via ?: @"-", ok, img ? NSStringFromCGSize(img.size) : @"-",
+        usr.length > 6 ? [[usr substringToIndex:6] stringByAppendingString:@"…"] : usr, [usr hasSuffix:@"@chatroom"]];
+    static NSString *lastLine = nil;
+    if (![line isEqualToString:lastLine ?: @""]) { lastLine = line; WCGDiagLog(line); }
+    if (!ok) { WCGCGMoreGlyph(b, av); return; }
+    if (!av) {
+        av = [[UIImageView alloc] initWithFrame:want];
+        av.contentMode = UIViewContentModeScaleAspectFill;
+        av.clipsToBounds = YES;
+        av.userInteractionEnabled = NO;
+        av.layer.cornerRadius = s / 2.0;
+        av.layer.borderWidth = 0.5;
+        av.layer.borderColor = WCGSearchTileBorder().CGColor;
+        [b addSubview:av];
+        objc_setAssociatedObject(b, &kWCGCGMoreAvKey, av, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    av.image = img;
+    av.hidden = NO;
+    WCGSetFrameIfNeeded(av, want);
+    [b bringSubviewToFront:av];
+    [b setImage:nil forState:UIControlStateNormal];
+    objc_setAssociatedObject(b, &kWCGCGMoreUsrKey, usr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 // 0.1-2b 第 2 项：字号 16 往下缩，最小 12（75%）；
 // 0.1-2c：胶囊永远在屏幕水平居中：可用宽 = 屏宽 − 2 × max(左边占的宽, 右边占的宽)（左 = ‹ 右边 +8，右 = 右胶囊左边 −8）；
@@ -1114,7 +1178,8 @@ static NSMutableDictionary *WCGCGPinSaved(NSMutableDictionary *sv) {
     if (!ps) {
         ps = [@{@"bg": [NSMapTable weakToStrongObjectsMapTable], @"inv": [NSHashTable weakObjectsHashTable], @"hid": [NSHashTable weakObjectsHashTable],
                 @"pinF": [NSHashTable weakObjectsHashTable], @"lay": [NSMapTable weakToStrongObjectsMapTable], @"glass": [NSHashTable weakObjectsHashTable],
-                @"orig": [NSMapTable weakToStrongObjectsMapTable], @"tf": [NSMapTable weakToStrongObjectsMapTable]} mutableCopy];
+                @"orig": [NSMapTable weakToStrongObjectsMapTable], @"tf": [NSMapTable weakToStrongObjectsMapTable],
+                @"peekG": [NSHashTable weakObjectsHashTable]} mutableCopy];
         sv[@"pin"] = ps;
     }
     return ps;
@@ -1129,6 +1194,7 @@ static void WCGCGPinBarRestore(NSMutableDictionary *sv) {
     NSMutableDictionary *ps = sv[@"pin"];
     if (!ps) return;
     for (UIView *g in [(NSHashTable *)ps[@"glass"] allObjects]) [g removeFromSuperview];
+    for (UIView *g in [(NSHashTable *)ps[@"peekG"] allObjects]) [g removeFromSuperview];   // 0.1-2i 第 2 项
     for (UIView *x in [(NSHashTable *)ps[@"pinF"] allObjects]) { WCGPinFrame(x, 0, CGRectZero); [x.superview setNeedsLayout]; }
     for (UIView *x in [(NSHashTable *)ps[@"inv"] allObjects]) WCGPinInvisible(x, NO);
     for (UIView *x in [(NSHashTable *)ps[@"hid"] allObjects]) x.hidden = NO;
@@ -1192,6 +1258,73 @@ static UIVisualEffectView *WCGCGPinCardApply(NSMutableDictionary *ps, UIView *ba
     WCGPressAnimAttach(cover ?: card, @[card]);
     return g;
 }
+// ================= 0.1-2i 第 2 项：多条置顶的叠层窄条跟着卡片走 =================
+// 诊断 f9698f2c55ff `pin banner v2 dump`：MMNewMsgContentNavBar > UIView{0,0,440,0} 下两个兄弟：
+//   UIView{{16, 47}, {408, 12}} bg=#2C2C2C/0.50（叠层窄条，在 MMMsgCommonTipsView 前面 = 在它后面画）和 MMMsgCommonTipsView{{0, 120}}（卡片，我们 transform ty=112）。
+//   微信原位：卡片 8…53，窄条 47…59（压在卡片底下 6pt、露出 6pt）。我们只挪了卡片，窄条没动 → 截图 IMG_2889 错位。
+// 现在：窄条 = 最外层横幅类视图的兄弟里 看得见、高 4–20、宽 ≥ 200、不是横幅类的那块；
+//   • 位置：最外层横幅的 transform 是我们设的（via translate / none）时，窄条 transform = 同一个平移（同一父视图，微信原来的相对位置保持 = 卡片底 − 6）；
+//     transform 不是我们设的（微信动画）不动；记在 ps[@"tf"]，关掉时和卡片一起还原；
+//   • 底色清掉（记着），里面一块小玻璃（tag 9491）：左右各缩 14pt（比卡片窄）、从卡片底边上 3pt（藏在卡片圆角后）到窄条底，只圆下面两个角；
+//     卡片把窄条全盖住 → 玻璃藏起来；
+//   • 没有窄条（置顶少了）/ 换了窄条 → 不在现有窄条里的小玻璃拿掉；窄条被微信藏 → 玻璃跟着藏。卡片里藏着的 UIView{16,120,424,45} 不碰。
+static NSString *WCGCGPinPeekApply(NSMutableDictionary *ps, UIView *outer, NSArray *cards, CGFloat ty, BOOL oursTf) {
+    UIView *peek = nil;
+    if (outer.superview) for (UIView *x in outer.superview.subviews) {
+        if (x == outer || x.tag == kWCGTagPinPeekGlass || x.tag == kWCGTagPinGlass || WCGCGPinIsTipsCls(x)) continue;
+        if (x.hidden || x.alpha < 0.01) continue;
+        CGSize z = x.bounds.size;
+        if (z.height >= 4 && z.height <= 20 && z.width >= 200) { peek = x; break; }
+    }
+    NSHashTable *pg = ps[@"peekG"];
+    UIView *g = nil;
+    for (UIView *c in peek.subviews) if (c.tag == kWCGTagPinPeekGlass) g = c;
+    for (UIView *old in [pg allObjects]) if (old != g) { [old removeFromSuperview]; [pg removeObject:old]; }
+    if (!peek) return pg.count || !cards.count ? nil : @"pin banner v3 peek=none";
+    // 位置：同卡片一样的平移
+    NSString *tfVia = @"skip";
+    if (oursTf) {
+        NSMapTable *tfm = ps[@"tf"];
+        NSArray *rec = [tfm objectForKey:peek];
+        CGFloat cur = rec ? [rec[1] doubleValue] : 0;
+        BOOL mine = CGAffineTransformIsIdentity(peek.transform) || (rec && CGAffineTransformEqualToTransform(peek.transform, CGAffineTransformMakeTranslation(0, cur)));
+        if (!mine) tfVia = @"skip(wechat transform)";
+        else {
+            if (fabs(ty - cur) > 0.5 || !CGAffineTransformEqualToTransform(peek.transform, CGAffineTransformMakeTranslation(0, ty))) {
+                [tfm setObject:@[rec ? rec[0] : [NSValue valueWithCGAffineTransform:CGAffineTransformIdentity], @(ty)] forKey:peek];
+                peek.transform = ty > 0.5 ? CGAffineTransformMakeTranslation(0, ty) : CGAffineTransformIdentity;
+            }
+            tfVia = @"translate";
+        }
+    }
+    WCGCGPinClearBg(ps, peek);
+    // 小玻璃：从卡片底边（窄条坐标）上 3pt 到窄条底
+    CGFloat cardMaxY = -CGFLOAT_MAX;
+    for (UIView *c in cards) cardMaxY = MAX(cardMaxY, CGRectGetMaxY([c convertRect:c.bounds toView:peek]));
+    CGRect pb = peek.bounds;
+    CGFloat top = MAX(0, (cardMaxY > -CGFLOAT_MAX ? cardMaxY : 0) - 3);
+    CGFloat h = CGRectGetMaxY(pb) - top, inset = MIN(14, pb.size.width * 0.05);
+    if (!g) {
+        UIVisualEffectView *ng = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
+        ng.tag = kWCGTagPinPeekGlass; ng.userInteractionEnabled = NO; ng.clipsToBounds = YES;
+        ng.layer.cornerCurve = kCACornerCurveContinuous;
+        ng.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        ng.layer.borderWidth = 0.5; ng.layer.borderColor = WCGSearchTileBorder().CGColor;
+        [peek insertSubview:ng atIndex:0];
+        [pg addObject:ng];
+        g = ng;
+    }
+    if (peek.clipsToBounds) peek.clipsToBounds = NO;
+    BOOL show = h >= 2;
+    if (g.hidden == show) g.hidden = !show;
+    if (show) {
+        WCGSetFrameIfNeeded(g, CGRectMake(inset, top, pb.size.width - inset * 2, h));
+        CGFloat r = MIN(h, 10);
+        if (fabs(g.layer.cornerRadius - r) > 0.1) g.layer.cornerRadius = r;
+    }
+    return [NSString stringWithFormat:@"pin banner v3 peek=%@%@ glass=%@ ty=%.0f tf=%@ cardMaxY=%.1f", NSStringFromClass([peek class]), NSStringFromCGRect([peek convertRect:peek.bounds toView:nil]),
+        show ? NSStringFromCGRect([g convertRect:g.bounds toView:nil]) : @"hidden", ty, tfVia, cardMaxY];
+}
 static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv) {
     UIView *bar = WCGCGPinBarFind(vc);
     if (!bar || !bar.window) return;
@@ -1251,6 +1384,8 @@ static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv) {
             }
         }
     }
+    // 5) 0.1-2i 第 2 项：多条置顶的叠层窄条（peek strip）
+    NSString *peekInfo = WCGCGPinPeekApply(ps, outer, cards, ty, [via isEqualToString:@"translate"] || [via isEqualToString:@"none"]);
     // 诊断
     if (![ps[@"dumped"] boolValue] && cards.count) {
         static int dumpN = 0;
@@ -1267,6 +1402,9 @@ static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv) {
     static CFTimeInterval lastT = 0;
     CFTimeInterval now = CACurrentMediaTime();
     if (cards.count && ![line isEqualToString:lastLine ?: @""] && now - lastT > 5) { lastLine = line; lastT = now; WCGDiagLog(line); }
+    static NSString *lastPeek = nil;   // 0.1-2i：`pin banner v3 peek=<窄条窗口 frame>|none glass=<玻璃窗口 frame>|- ty= …`（变了才记，3 秒最多一行）
+    static CFTimeInterval lastPT = 0;
+    if (peekInfo && ![peekInfo isEqualToString:lastPeek ?: @""] && now - lastPT > 3) { lastPeek = peekInfo; lastPT = now; WCGDiagLog(peekInfo); }
 }
 // ================= 0.1-2e 第 6 项：顶部 / 底部渐变模糊（tag 65，聊天页液态玻璃开着时）=================
 // 照录屏（iOS 26）：越靠屏幕边缘越模糊。两块，都不接触摸（userInteractionEnabled NO），在消息表格上面、我们的玻璃按钮下面：

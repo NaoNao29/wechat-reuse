@@ -113,13 +113,20 @@ static UIImage *WCGSelfAvatarImage(UIViewController *selfVC, NSString *usrName) 
             }
         }
     } @catch (__unused NSException *e) {}
+    return WCGHeadImageForUser(usrName, NULL);   // 0.1-2i：抽成共用（聊天页「…」头像也走这条）
+}
+// MMHeadImageMgr getUsrHeadImgForLogin:（类方法，按用户名同步取头像；面板顶栏头像 `panel avatar ok` 就是这条路）
+UIImage *WCGHeadImageForUser(NSString *usr, NSString **via) {
+    if (via) *via = @"none";
+    if (!usr.length) return nil;
     @try {
         Class mgrCls = %c(MMHeadImageMgr);
-        if (mgrCls && usrName.length && [mgrCls respondsToSelector:@selector(getUsrHeadImgForLogin:)]) {
-            id img = [mgrCls getUsrHeadImgForLogin:usrName];
-            if ([img isKindOfClass:[UIImage class]]) return (UIImage *)img;
-        }
-    } @catch (__unused NSException *e) {}
+        if (mgrCls && [mgrCls respondsToSelector:@selector(getUsrHeadImgForLogin:)]) {
+            id img = [mgrCls getUsrHeadImgForLogin:usr];
+            if ([img isKindOfClass:[UIImage class]]) { if (via) *via = @"MMHeadImageMgr.getUsrHeadImgForLogin"; return (UIImage *)img; }
+            if (via) *via = img ? [NSString stringWithFormat:@"MMHeadImageMgr(%@)", NSStringFromClass([img class])] : @"MMHeadImageMgr(nil)";
+        } else if (via) *via = @"no MMHeadImageMgr";
+    } @catch (__unused NSException *e) { if (via) *via = @"exc"; }
     return nil;
 }
 
@@ -152,6 +159,21 @@ static UIImage *WCGSettingsTile(NSString *symbol, UIColor *color) {
     img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
     [cache setObject:img forKey:ck];
     return img;
+}
+// 0.1-2i 第 4 项：8 组的分类图标（悬浮面板首页、微信设置里 WCGlow 首页共用）
+static NSString *WCGCategorySymbol(NSString *name) {
+    static NSDictionary *m = nil;
+    if (!m) m = @{
+        @"外观与玻璃": @"drop.fill",
+        @"聊天页": @"bubble.left.and.bubble.right.fill",
+        @"首页与底栏": @"house.fill",
+        @"搜索面板": @"magnifyingglass",
+        @"群聊工具": @"person.3.fill",
+        @"消息功能": @"text.bubble.fill",
+        @"手势": @"hand.draw.fill",
+        @"诊断与关于": @"stethoscope",
+    };
+    return m[name] ?: @"gearshape";
 }
 static char kWCGRowIPKey;
 static char kWCGRowKeyKey;   // 0.0-8 B8：开关上记着它那一行的设置键
@@ -204,7 +226,10 @@ static const CGFloat kWCGCellIconX = 16, kWCGCellIconS = 29, kWCGCellTextX = 59,
 @property (nonatomic, strong) UILabel *badgeLabel;    // 滑杆行右侧的数值胶囊
 @property (nonatomic, strong) UISlider *slider;
 @property (nonatomic, assign) CGFloat contentYOffset;   // 0.0-3：面板里行是小卡片，内容下移 3pt 居中
+@property (nonatomic, strong) UIView *wcgTileBg;        // 0.1-2i 第 4 项：微信设置里 WCGlow 子页的方块图标底（和首页同款，WCGHomeTileStyle）
+@property (nonatomic, strong) UIImageView *wcgTileIcon;
 @end
+static const CGFloat kWCGHomeTileS = 36, kWCGHomeTileR = 9, kWCGHomeTileGlyph = 17, kWCGHomeTextX = 64;   // 0.1-2i：首页 / 子页方块图标同一尺寸
 @implementation WCGSettingCell
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
     if ((self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid])) {
@@ -234,6 +259,12 @@ static const CGFloat kWCGCellIconX = 16, kWCGCellIconS = 29, kWCGCellTextX = 59,
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
     _iconView.frame = CGRectMake(kWCGCellIconX, (kWCGCellTopH - kWCGCellIconS) / 2.0, kWCGCellIconS, kWCGCellIconS);
+    BOOL tile = _wcgTileBg && !_wcgTileBg.hidden;   // 0.1-2i：方块图标（36pt，文字从 64 起，和首页一样）
+    CGFloat kWCGCellTextX = tile ? kWCGHomeTextX : 59;
+    if (tile) {
+        _wcgTileBg.frame = CGRectMake(kWCGCellIconX, (kWCGCellTopH - kWCGHomeTileS) / 2.0 + _contentYOffset, kWCGHomeTileS, kWCGHomeTileS);
+        _wcgTileIcon.frame = _wcgTileBg.bounds;
+    }
     CGFloat right = w - 16;
     if (!_badgeLabel.hidden) {
         CGSize bs = [_badgeLabel sizeThatFits:CGSizeMake(200, 22)];
@@ -341,67 +372,42 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     BOOL (^bubbleOn)(void) = ^BOOL { return WCGRoundBubbleEnabled() || WCGBubbleGlassEnabled(); };   // 0.1-2b：气泡玻璃也用圆角 / 颜色
     void (^antiRefresh)(void) = ^{ WCGAntiRecallRefreshVisibleLabels(); };
     void (^bubbleRefresh)(void) = ^{ WCGBubbleRefreshVisible(); };
-    // 0.0-7 r3：精简成 7 组（设置键、开关 tag 不变）
+    // 0.1-2i 第 4 项：8 组（外观与玻璃 / 聊天页 / 首页与底栏 / 搜索面板 / 群聊工具 / 消息功能 / 手势 / 诊断与关于），按常用程度排；
+    //   每一行的类型、设置键、开关 tag、取值 / 依赖 / 刷新原样搬过来，只换了位置、图标，少数挪了组后看不懂的标题加了前缀（菜单背景…、撤回标签…、光标…）。
     secs = @[
-        @{@"h": @"通用", @"f": @"长按输入框右侧加号进入本页。右边缘左滑返回上一级；移除分割线关掉后，已隐藏的线重启微信恢复。", @"rows": @[
-            @{@"k": @"sw", @"t": @"消息复用", @"i": @"arrow.up.arrow.down", @"c": green, @"tag": @0, @"key": kWCGKeyEnabled, @"on": ^BOOL { return WCGSwitchEnabled(); }},
-            @{@"k": @"sw", @"t": @"长按加号进设置", @"i": @"plus.circle", @"c": green, @"tag": @1, @"key": kWCGKeyPlusLongPressEnabled, @"on": ^BOOL { return WCGPlusLongPressEnabled(); }},
-            @{@"k": @"sw", @"t": @"右边缘左滑返回", @"i": @"arrow.backward", @"c": teal, @"tag": @48, @"key": kWCGKeyEdgeBack, @"on": ^BOOL { return WCGEdgeBackEnabled(); }},
-            // r26：右边缘返回改由系统原生跟手过渡驱动（底栏原生处理），默认关
-            @{@"k": @"sw", @"t": @"边缘返回用系统过渡", @"i": @"rectangle.portrait.and.arrow.right", @"c": teal, @"tag": @56, @"key": kWCGKeyEdgeBackNative, @"on": ^BOOL { return WCGEdgeBackNativeEnabled(); },
-              @"dep": ^BOOL { return WCGEdgeBackEnabled(); }},
-            @{@"k": @"sw", @"t": @"移除分割线", @"i": @"minus", @"c": teal, @"tag": @49, @"key": kWCGKeyNoSeparator, @"on": ^BOOL { return WCGNoSeparatorEnabled(); }},
+        @{@"h": @"外观与玻璃", @"f": @"聊天页液态玻璃总开关、新消息提示玻璃、头像圆角、长按菜单的圆角和背景。深浅两档分别对应浅色和深色模式。", @"rows": @[
+            @{@"k": @"sw", @"t": @"聊天页液态玻璃", @"i": @"drop.fill", @"c": teal, @"tag": @62, @"key": kWCGKeyChatGlass, @"on": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-0，默认关
+            // 0.1-2e 第 3 项：tab 胶囊尺寸（只在 tag 64 开着时显示；改了马上重排）
+            @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
+            @{@"k": @"sw", @"t": @"圆角头像", @"i": @"person.crop.circle", @"c": teal, @"tag": @43, @"key": kWCGKeyRoundAvatar, @"on": ^BOOL { return WCGRoundAvatarEnabled(); }},
+            @{@"k": @"sl", @"t": @"头像圆角", @"i": @"circle", @"c": teal, @"key": kWCGKeyAvatarCornerRadius, @"min": @0, @"max": @20,
+              @"get": ^CGFloat { return WCGAvatarCornerRadius(); }, @"fmt": num,
+              @"dep": ^BOOL { return WCGRoundAvatarEnabled(); }},
+            @{@"k": @"sl", @"t": @"长按菜单圆角", @"i": @"rectangle.roundedtop", @"c": purple, @"key": kWCGKeyMenuCornerRadius, @"min": @0, @"max": @40,
+              @"get": ^CGFloat { return WCGMenuCornerRadius(); }, @"fmt": num},
+            @{@"k": @"sl", @"t": @"菜单背景 · 浅色模式", @"i": @"sun.max", @"c": purple, @"key": kWCGKeyMenuBgLightAlpha, @"min": @0, @"max": @0.9,
+              @"get": ^CGFloat { return WCGMenuBgLightAlpha(); }, @"fmt": pct},
+            @{@"k": @"sl", @"t": @"菜单背景 · 深色模式", @"i": @"moon", @"c": purple, @"key": kWCGKeyMenuBgDarkAlpha, @"min": @0, @"max": @0.9,
+              @"get": ^CGFloat { return WCGMenuBgDarkAlpha(); }, @"fmt": pct},
+            @{@"k": @"nav", @"t": @"菜单背景颜色", @"i": @"paintpalette", @"c": purple, @"sel": @"wcgShowMenuBgColorPicker",
+              @"detail": ^NSString * { return WCGMenuBgColorName(); }},
         ]},
-        @{@"h": @"输入框与光标", @"f": @"左滑加号一键清空；输入框里右滑粘贴、左滑清空。光标在输入框里平滑移动；下面的参数改完下次打字生效。", @"rows": @[
-            @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
-            @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47, @"key": kWCGKeyInputSwipe, @"on": ^BOOL { return WCGInputSwipeEnabled(); }},
-            @{@"k": @"sw", @"t": @"长按表情按钮搜表情", @"i": @"face.smiling.inverse", @"c": teal, @"tag": @58, @"key": kWCGKeyEmojiLongPressSearch, @"on": ^BOOL { return WCGEmojiLongPressSearchEnabled(); }},   // 0.0-9，默认关
-            @{@"k": @"sw", @"t": @"隐藏AI找表情", @"i": @"sparkles", @"c": teal, @"tag": @60, @"key": kWCGKeyHideAIEmoji, @"on": ^BOOL { return WCGHideAIEmojiEnabled(); }},   // 0.1-0，默认关：表情搜索页底部「AI找表情」那条
-            @{@"k": @"sl", @"t": @"输入框圆角", @"i": @"rectangle.roundedbottom", @"c": green, @"key": kWCGKeyInputBoxCornerRadius, @"min": @0, @"max": @30,
-              @"get": ^CGFloat { return WCGInputBoxCornerRadius(); }, @"fmt": num},
-            @{@"k": @"sw", @"t": @"光标平滑滑动", @"i": @"text.cursor", @"c": blue, @"tag": @5, @"key": kWCGKeySmoothCursorEnabled, @"on": ^BOOL { return WCGSmoothCursorEnabled(); }},
-            @{@"k": @"sl", @"t": @"轮询间隔", @"i": @"timer", @"c": blue, @"key": kWCGKeyCursorPollInterval, @"min": @0.02, @"max": @0.2,
-              @"get": ^CGFloat { return WCGCursorPollInterval(); }, @"fmt": sec, @"dep": cursorOn},
-            @{@"k": @"sl", @"t": @"滑动时长", @"i": @"move.3d", @"c": blue, @"key": kWCGKeyCursorAnimDuration, @"min": @0.05, @"max": @0.5,
-              @"get": ^CGFloat { return WCGCursorAnimDuration(); }, @"fmt": sec, @"dep": cursorOn},
-            @{@"k": @"sl", @"t": @"光标宽度", @"i": @"rectangle.portrait", @"c": blue, @"key": kWCGKeyCursorWidth, @"min": @1, @"max": @4,
-              @"get": ^CGFloat { return WCGCursorWidth(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%.1f", v]; }, @"dep": cursorOn},
-            @{@"k": @"sl", @"t": @"闪烁间隔", @"i": @"lightbulb", @"c": blue, @"key": kWCGKeyCursorBlinkInterval, @"min": @0.3, @"max": @1.0,
-              @"get": ^CGFloat { return WCGCursorBlinkInterval(); }, @"fmt": sec, @"dep": cursorOn},
-        ]},
-        @{@"h": @"消息", @"f": @"左右滑消息执行的动作在这里选；点引用可跳到原消息。对方撤回的消息照常保留，气泡旁标出「已撤回」。", @"rows": @[
-            @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"wcgShowSwipeRightPicker",
-              @"detail": ^NSString * { return WCGSwipeActionName(NO); }},
-            @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"wcgShowSwipeLeftPicker",
-              @"detail": ^NSString * { return WCGSwipeActionName(YES); }},
-            @{@"k": @"sw", @"t": @"快速定位引用", @"i": @"arrow.uturn.up", @"c": teal, @"tag": @44, @"key": kWCGKeyQuoteLocate, @"on": ^BOOL { return WCGQuoteLocateEnabled(); }},
-            @{@"k": @"sw", @"t": @"多选拖动排序", @"i": @"line.3.horizontal", @"c": teal, @"tag": @40, @"key": kWCGKeyMsgSortEnabled, @"on": ^BOOL { return WCGMsgSortEnabled(); }},
-            @{@"k": @"sw", @"t": @"防撤回", @"i": @"arrow.uturn.backward", @"c": red, @"tag": @19, @"key": kWCGKeyAntiRecallEnabled, @"on": ^BOOL { return WCGAntiRecallEnabled(); }},
-            @{@"k": @"sl", @"t": @"标签字号", @"i": @"textformat.size", @"c": red, @"key": kWCGKeyAntiRecallLabelFontSize, @"min": @10, @"max": @24,
-              @"get": ^CGFloat { return WCGAntiRecallLabelFontSize(); }, @"fmt": num, @"dep": antiOn, @"after": antiRefresh},
-            @{@"k": @"nav", @"t": @"标签颜色", @"i": @"paintpalette", @"c": red, @"sel": @"wcgShowAntiRecallColorPicker",
-              @"detail": ^NSString * { return WCGAntiRecallLabelColorName(); }, @"dep": antiOn},
-            @{@"k": @"sl", @"t": @"标签粗细", @"i": @"bold", @"c": red, @"key": kWCGKeyAntiRecallLabelWeight, @"min": @0, @"max": @1,
-              @"get": ^CGFloat { id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyAntiRecallLabelWeight]; return v ? [v floatValue] : 0.392f; },
-              @"fmt": pct, @"dep": antiOn, @"after": antiRefresh},
-            // 0.1-1：退群监控的行都收进二级页「退群监控」（键 / tag 不变；行定义在 WCGLeaveSections）
-            @{@"k": @"nav", @"t": @"退群监控", @"i": @"person.badge.minus", @"c": red, @"sel": @"wcgOpenLeavePage",
-              @"detail": ^NSString * { return WCGLeaveMonitorEnabled() ? @"已开" : @"已关"; }},
-            @{@"k": @"sw", @"t": @"小丑改消息", @"i": @"theatermasks", @"c": orange, @"tag": @3, @"key": kWCGKeyClownEnabled, @"on": ^BOOL { return WCGClownEnabled(); }},
-            @{@"k": @"sl", @"t": @"弹窗透明度", @"i": @"circle.lefthalf.filled", @"c": orange, @"key": kWCGKeyClownPopupOpacity, @"min": @0.2, @"max": @1.0,
-              @"get": ^CGFloat { return WCGClownPopupOpacity(); }, @"fmt": pct, @"dep": clownOn},
-        ]},
-        @{@"h": @"气泡与头像", @"f": @"圆角气泡去掉小尖角，只对文字消息生效。浅色模式文字是黑的，选浅一点的颜色；深色模式文字是白的，选深一点的。深色选「自动」会跟着浅色的选择自动配深色版。", @"rows": @[
-            @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30, @"key": kWCGKeyRoundBubbleEnabled, @"on": ^BOOL { return WCGRoundBubbleEnabled(); }},
+        @{@"h": @"聊天页", @"f": @"气泡、输入栏、模糊。圆角气泡去掉小尖角，只对文字消息生效；浅色模式文字是黑的，选浅一点的气泡颜色，深色模式反之。光标参数改完下次打字生效。", @"rows": @[
+            // 0.1-2i 第 6 项：右上胶囊「…」换成这个聊天的头像（动作不变），默认关；聊天页液态玻璃开着才有浮层
+            @{@"k": @"sw", @"t": @"「…」换成聊天头像", @"i": @"person.crop.circle.fill", @"c": teal, @"tag": @66, @"key": kWCGKeyChatAvatarMore, @"on": ^BOOL { return WCGChatAvatarMoreEnabled(); },
+              @"dep": ^BOOL { return WCGChatGlassEnabled(); }},
+            @{@"k": @"sw", @"t": @"顶部/底部渐变模糊", @"i": @"aqi.medium", @"c": teal, @"tag": @65, @"key": kWCGKeyEdgeBlur, @"on": ^BOOL { return WCGEdgeBlurEnabled(); },
+              @"dep": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-2e，默认关；聊天页液态玻璃开着才可用
             // 0.1-2b：文字 / 引用文字气泡换成液态玻璃（圆角 = 气泡圆角；我的气泡带一点「我的气泡」颜色，对方的不带色），默认关
             @{@"k": @"sw", @"t": @"气泡液态玻璃", @"i": @"bubble.left.fill", @"c": teal, @"tag": @63, @"key": kWCGKeyBubbleGlass, @"on": ^BOOL { return WCGBubbleGlassEnabled(); }},
+            @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30, @"key": kWCGKeyRoundBubbleEnabled, @"on": ^BOOL { return WCGRoundBubbleEnabled(); }},
+            @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
+              @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
             // 0.1-2d：「我的气泡玻璃浓度」滑杆删掉；气泡文字颜色（玻璃模式，我的和对方的都管；自动 = 我的按亮度黑 / 白、对方微信原色）
             @{@"k": @"nav", @"t": @"气泡文字颜色（浅色模式）", @"i": @"textformat", @"c": teal, @"sel": @"wcgShowBubbleTextColorLight",
               @"detail": ^NSString * { return WCGBubbleTextColorDetail(NO); }},   // 0.1-2f：不再依赖气泡玻璃
             @{@"k": @"nav", @"t": @"气泡文字颜色（深色模式）", @"i": @"textformat", @"c": teal, @"sel": @"wcgShowBubbleTextColorDark",
               @"detail": ^NSString * { return WCGBubbleTextColorDetail(YES); }},   // 0.1-2f：不再依赖气泡玻璃
-            @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
-              @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
             @{@"k": @"nav", @"t": @"我的气泡 · 浅色", @"i": @"sun.max", @"c": teal, @"sel": @"wcgShowSelfLightBubbleColorPicker",
               @"detail": ^NSString * { return WCGBubbleColorName(YES, NO); }, @"dep": bubbleOn},
             @{@"k": @"nav", @"t": @"我的气泡 · 深色", @"i": @"moon", @"c": teal, @"sel": @"wcgShowSelfDarkBubbleColorPicker",
@@ -410,19 +416,39 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"detail": ^NSString * { return WCGBubbleColorName(NO, NO); }, @"dep": bubbleOn},
             @{@"k": @"nav", @"t": @"对方气泡 · 深色", @"i": @"moon.fill", @"c": teal, @"sel": @"wcgShowOtherDarkBubbleColorPicker",
               @"detail": ^NSString * { return WCGBubbleColorName(NO, YES); }, @"dep": bubbleOn},
+            @{@"k": @"sw", @"t": @"引用圆角", @"i": @"text.quote", @"c": teal, @"tag": @50, @"key": kWCGKeyQuoteRound, @"on": ^BOOL { return WCGQuoteRoundEnabled(); }},
             @{@"k": @"sl", @"t": @"表情包圆角", @"i": @"face.smiling", @"c": teal, @"key": kWCGKeyEmoticonCornerRadius, @"min": @0, @"max": @30,
               @"get": ^CGFloat { return WCGEmoticonCornerRadius(); }, @"fmt": num},
             // 0.0-9：图片 / 视频消息缩略图圆角，0 = 不动（全屏查看器不受影响）
             @{@"k": @"sl", @"t": @"图片视频圆角", @"i": @"photo", @"c": teal, @"key": kWCGKeyMediaCornerRadius, @"min": @0, @"max": @30,
               @"get": ^CGFloat { return WCGMediaCornerRadius(); }, @"fmt": ^NSString *(CGFloat v) { return lround(v) == 0 ? @"不动" : [NSString stringWithFormat:@"%d", (int)lround(v)]; },
               @"after": ^{ WCGMediaCornerRefreshVisible(); }},
-            @{@"k": @"sw", @"t": @"引用圆角", @"i": @"text.quote", @"c": teal, @"tag": @50, @"key": kWCGKeyQuoteRound, @"on": ^BOOL { return WCGQuoteRoundEnabled(); }},
-            @{@"k": @"sw", @"t": @"圆角头像", @"i": @"person.crop.circle", @"c": teal, @"tag": @43, @"key": kWCGKeyRoundAvatar, @"on": ^BOOL { return WCGRoundAvatarEnabled(); }},
-            @{@"k": @"sl", @"t": @"头像圆角", @"i": @"circle", @"c": teal, @"key": kWCGKeyAvatarCornerRadius, @"min": @0, @"max": @20,
-              @"get": ^CGFloat { return WCGAvatarCornerRadius(); }, @"fmt": num,
-              @"dep": ^BOOL { return WCGRoundAvatarEnabled(); }},
+            @{@"k": @"sl", @"t": @"输入框圆角", @"i": @"rectangle.roundedbottom", @"c": green, @"key": kWCGKeyInputBoxCornerRadius, @"min": @0, @"max": @30,
+              @"get": ^CGFloat { return WCGInputBoxCornerRadius(); }, @"fmt": num},
+            @{@"k": @"sw", @"t": @"光标平滑滑动", @"i": @"character.cursor.ibeam", @"c": blue, @"tag": @5, @"key": kWCGKeySmoothCursorEnabled, @"on": ^BOOL { return WCGSmoothCursorEnabled(); }},
+            @{@"k": @"sl", @"t": @"光标轮询间隔", @"i": @"timer", @"c": blue, @"key": kWCGKeyCursorPollInterval, @"min": @0.02, @"max": @0.2,
+              @"get": ^CGFloat { return WCGCursorPollInterval(); }, @"fmt": sec, @"dep": cursorOn},
+            @{@"k": @"sl", @"t": @"光标滑动时长", @"i": @"move.3d", @"c": blue, @"key": kWCGKeyCursorAnimDuration, @"min": @0.05, @"max": @0.5,
+              @"get": ^CGFloat { return WCGCursorAnimDuration(); }, @"fmt": sec, @"dep": cursorOn},
+            @{@"k": @"sl", @"t": @"光标宽度", @"i": @"rectangle.portrait", @"c": blue, @"key": kWCGKeyCursorWidth, @"min": @1, @"max": @4,
+              @"get": ^CGFloat { return WCGCursorWidth(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%.1f", v]; }, @"dep": cursorOn},
+            @{@"k": @"sl", @"t": @"光标闪烁间隔", @"i": @"lightbulb", @"c": blue, @"key": kWCGKeyCursorBlinkInterval, @"min": @0.3, @"max": @1.0,
+              @"get": ^CGFloat { return WCGCursorBlinkInterval(); }, @"fmt": sec, @"dep": cursorOn},
         ]},
-        @{@"h": @"聊天页与会话列表", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。", @"rows": @[
+        @{@"h": @"首页与底栏", @"f": @"置顶数量达到这个数就折叠，微信原版是 7 个。移除分割线关掉后，已隐藏的线重启微信恢复。", @"rows": @[
+            @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": kWCGKeyFoldTopCount, @"min": @1, @"max": @20, @"int": @YES,
+              @"get": ^CGFloat { return (CGFloat)WCGFoldTopCount(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d 个", (int)lround(v)]; },
+              @"after": ^{
+                  @try {
+                      id context = [%c(MMContext) currentContext];
+                      id center = context ? [context serviceCenter] : nil;
+                      id mgr = center ? [center getService:%c(MainSessionMgr)] : nil;
+                      if (mgr && [mgr respondsToSelector:@selector(updateMainSessionList)]) [mgr updateMainSessionList];
+                  } @catch (__unused NSException *e) {}
+              }},
+            @{@"k": @"sw", @"t": @"移除分割线", @"i": @"minus", @"c": teal, @"tag": @49, @"key": kWCGKeyNoSeparator, @"on": ^BOOL { return WCGNoSeparatorEnabled(); }},
+        ]},
+        @{@"h": @"搜索面板", @"f": @"聊天页右上角的搜索按钮和查找聊天面板；面板圆角、动画也能在面板左上角的设置小窗里调。长按表情按钮直接搜表情。", @"rows": @[
             @{@"k": @"sw", @"t": @"聊天页搜索按钮", @"i": @"magnifyingglass", @"c": teal, @"tag": @45, @"key": kWCGKeyChatSearchButton, @"on": ^BOOL { return WCGChatSearchButtonEnabled(); }},
             @{@"k": @"sw", @"t": @"查找聊天面板", @"i": @"rectangle.bottomhalf.inset.filled", @"c": teal, @"tag": @51, @"key": kWCGKeySearchPanel, @"on": ^BOOL { return WCGSearchPanelEnabled(); },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled(); }},
@@ -434,42 +460,58 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"nav", @"t": @"面板圆角", @"i": @"rectangle.roundedbottom", @"c": teal, @"sel": @"wcgShowSearchRadiusPicker",
               @"detail": ^NSString * { float r = [[NSUserDefaults standardUserDefaults] floatForKey:kWCGKeySearchPanelRadius]; return r > 0 ? [NSString stringWithFormat:@"%d", (int)lroundf(r)] : @"自动"; },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled() && [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchPanel]; }},
-            @{@"k": @"nav", @"t": @"打开/关闭动画", @"i": @"sparkles", @"c": teal, @"sel": @"wcgShowSearchAnimPicker",
+            @{@"k": @"nav", @"t": @"面板打开/关闭动画", @"i": @"sparkles", @"c": teal, @"sel": @"wcgShowSearchAnimPicker",
               @"detail": ^NSString * { return [[NSUserDefaults standardUserDefaults] integerForKey:kWCGKeySearchPanelAnim] == 1 ? @"弹簧" : @"浮现"; },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled() && [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchPanel]; }},
             // r26：笔记页在面板里用原生视图显示（默认关）；聊天页「N条新消息」等胶囊换液态玻璃（默认关）
             @{@"k": @"sw", @"t": @"笔记原生显示", @"i": @"note.text", @"c": teal, @"tag": @54, @"key": kWCGKeySearchNoteNative, @"on": ^BOOL { return WCGNoteNativeEnabled(); },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled() && [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchPanel]; }},
-            @{@"k": @"sw", @"t": @"聊天页液态玻璃", @"i": @"drop", @"c": teal, @"tag": @62, @"key": kWCGKeyChatGlass, @"on": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-0，默认关
-            @{@"k": @"sw", @"t": @"顶部/底部渐变模糊", @"i": @"aqi.medium", @"c": teal, @"tag": @65, @"key": kWCGKeyEdgeBlur, @"on": ^BOOL { return WCGEdgeBlurEnabled(); },
-              @"dep": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-2e，默认关；聊天页液态玻璃开着才可用
-            // 0.1-2e 第 3 项：tab 胶囊尺寸（只在 tag 64 开着时显示；改了马上重排）
-            @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
-            @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"eye.slash", @"c": teal, @"tag": @41, @"key": kWCGKeyHideScreenshotForward, @"on": ^BOOL { return WCGHideScreenshotForwardEnabled(); }},
-            @{@"k": @"sw", @"t": @"移除截图AI处理", @"i": @"wand.and.stars", @"c": teal, @"tag": @61, @"key": kWCGKeyNoScreenshotAI, @"on": ^BOOL { return WCGNoScreenshotAIEnabled(); }},   // 0.1-0，默认关
-            @{@"k": @"sw", @"t": @"隐藏备注下原群名", @"i": @"person.2", @"c": teal, @"tag": @42, @"key": kWCGKeyHideGroupOrigName, @"on": ^BOOL { return WCGHideGroupOrigNameEnabled(); }},
-            @{@"k": @"sl", @"t": @"置顶折叠", @"i": @"pin.fill", @"c": indigo, @"key": kWCGKeyFoldTopCount, @"min": @1, @"max": @20, @"int": @YES,
-              @"get": ^CGFloat { return (CGFloat)WCGFoldTopCount(); }, @"fmt": ^NSString *(CGFloat v) { return [NSString stringWithFormat:@"%d 个", (int)lround(v)]; },
-              @"after": ^{
-                  @try {
-                      id context = [%c(MMContext) currentContext];
-                      id center = context ? [context serviceCenter] : nil;
-                      id mgr = center ? [center getService:%c(MainSessionMgr)] : nil;
-                      if (mgr && [mgr respondsToSelector:@selector(updateMainSessionList)]) [mgr updateMainSessionList];
-                  } @catch (__unused NSException *e) {}
-              }},
+            @{@"k": @"sw", @"t": @"长按表情按钮搜表情", @"i": @"face.smiling.inverse", @"c": teal, @"tag": @58, @"key": kWCGKeyEmojiLongPressSearch, @"on": ^BOOL { return WCGEmojiLongPressSearchEnabled(); }},   // 0.0-9，默认关
+            @{@"k": @"sw", @"t": @"隐藏AI找表情", @"i": @"face.dashed", @"c": teal, @"tag": @60, @"key": kWCGKeyHideAIEmoji, @"on": ^BOOL { return WCGHideAIEmojiEnabled(); }},   // 0.1-0，默认关：表情搜索页底部「AI找表情」那条
         ]},
-        @{@"h": @"长按菜单", @"f": @"长按消息弹出的菜单；深浅两档分别对应浅色和深色模式。", @"rows": @[
-            @{@"k": @"nav", @"t": @"隐藏菜单按钮", @"i": @"eye.slash", @"c": purple, @"sel": @"wcgShowHiddenMenuEditor",
+        @{@"h": @"群聊工具", @"f": @"退群监控：有人退出群聊时在聊天里插一条本地提示（不会发到群里）。", @"rows": @[
+            // 0.1-1：退群监控的行都收进二级页「退群监控」（键 / tag 不变；行定义在 WCGLeaveSections）
+            @{@"k": @"nav", @"t": @"退群监控", @"i": @"person.badge.minus", @"c": red, @"sel": @"wcgOpenLeavePage",
+              @"detail": ^NSString * { return WCGLeaveMonitorEnabled() ? @"已开" : @"已关"; }},
+            @{@"k": @"sw", @"t": @"隐藏备注下原群名", @"i": @"person.2", @"c": teal, @"tag": @42, @"key": kWCGKeyHideGroupOrigName, @"on": ^BOOL { return WCGHideGroupOrigNameEnabled(); }},
+        ]},
+        @{@"h": @"消息功能", @"f": @"对方撤回的消息照常保留，气泡旁标出「已撤回」；点引用可跳到原消息。", @"rows": @[
+            @{@"k": @"sw", @"t": @"防撤回", @"i": @"arrow.uturn.backward", @"c": red, @"tag": @19, @"key": kWCGKeyAntiRecallEnabled, @"on": ^BOOL { return WCGAntiRecallEnabled(); }},
+            @{@"k": @"sl", @"t": @"撤回标签字号", @"i": @"textformat.size", @"c": red, @"key": kWCGKeyAntiRecallLabelFontSize, @"min": @10, @"max": @24,
+              @"get": ^CGFloat { return WCGAntiRecallLabelFontSize(); }, @"fmt": num, @"dep": antiOn, @"after": antiRefresh},
+            @{@"k": @"nav", @"t": @"撤回标签颜色", @"i": @"paintpalette", @"c": red, @"sel": @"wcgShowAntiRecallColorPicker",
+              @"detail": ^NSString * { return WCGAntiRecallLabelColorName(); }, @"dep": antiOn},
+            @{@"k": @"sl", @"t": @"撤回标签粗细", @"i": @"bold", @"c": red, @"key": kWCGKeyAntiRecallLabelWeight, @"min": @0, @"max": @1,
+              @"get": ^CGFloat { id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyAntiRecallLabelWeight]; return v ? [v floatValue] : 0.392f; },
+              @"fmt": pct, @"dep": antiOn, @"after": antiRefresh},
+            @{@"k": @"sw", @"t": @"快速定位引用", @"i": @"arrow.uturn.up", @"c": teal, @"tag": @44, @"key": kWCGKeyQuoteLocate, @"on": ^BOOL { return WCGQuoteLocateEnabled(); }},
+            @{@"k": @"sw", @"t": @"多选拖动排序", @"i": @"line.3.horizontal", @"c": teal, @"tag": @40, @"key": kWCGKeyMsgSortEnabled, @"on": ^BOOL { return WCGMsgSortEnabled(); }},
+            @{@"k": @"nav", @"t": @"隐藏长按菜单按钮", @"i": @"eye.slash", @"c": purple, @"sel": @"wcgShowHiddenMenuEditor",
               @"detail": ^NSString * { return WCGHiddenMenuSummary(); }},
-            @{@"k": @"sl", @"t": @"菜单圆角", @"i": @"rectangle.roundedtop", @"c": purple, @"key": kWCGKeyMenuCornerRadius, @"min": @0, @"max": @40,
-              @"get": ^CGFloat { return WCGMenuCornerRadius(); }, @"fmt": num},
-            @{@"k": @"sl", @"t": @"背景深浅 · 浅色模式", @"i": @"sun.max", @"c": purple, @"key": kWCGKeyMenuBgLightAlpha, @"min": @0, @"max": @0.9,
-              @"get": ^CGFloat { return WCGMenuBgLightAlpha(); }, @"fmt": pct},
-            @{@"k": @"sl", @"t": @"背景深浅 · 深色模式", @"i": @"moon", @"c": purple, @"key": kWCGKeyMenuBgDarkAlpha, @"min": @0, @"max": @0.9,
-              @"get": ^CGFloat { return WCGMenuBgDarkAlpha(); }, @"fmt": pct},
-            @{@"k": @"nav", @"t": @"背景颜色", @"i": @"paintpalette", @"c": purple, @"sel": @"wcgShowMenuBgColorPicker",
-              @"detail": ^NSString * { return WCGMenuBgColorName(); }},
+            @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"camera.viewfinder", @"c": teal, @"tag": @41, @"key": kWCGKeyHideScreenshotForward, @"on": ^BOOL { return WCGHideScreenshotForwardEnabled(); }},
+            @{@"k": @"sw", @"t": @"移除截图AI处理", @"i": @"wand.and.stars", @"c": teal, @"tag": @61, @"key": kWCGKeyNoScreenshotAI, @"on": ^BOOL { return WCGNoScreenshotAIEnabled(); }},   // 0.1-0，默认关
+            @{@"k": @"sw", @"t": @"消息复用", @"i": @"arrow.up.arrow.down", @"c": green, @"tag": @0, @"key": kWCGKeyEnabled, @"on": ^BOOL { return WCGSwitchEnabled(); }},
+            @{@"k": @"sw", @"t": @"小丑改消息", @"i": @"theatermasks", @"c": orange, @"tag": @3, @"key": kWCGKeyClownEnabled, @"on": ^BOOL { return WCGClownEnabled(); }},
+            @{@"k": @"sl", @"t": @"小丑弹窗透明度", @"i": @"circle.lefthalf.filled", @"c": orange, @"key": kWCGKeyClownPopupOpacity, @"min": @0.2, @"max": @1.0,
+              @"get": ^CGFloat { return WCGClownPopupOpacity(); }, @"fmt": pct, @"dep": clownOn},
+        ]},
+        @{@"h": @"手势", @"f": @"左右滑消息执行的动作在这里选。左滑加号一键清空；输入框里右滑粘贴、左滑清空；右边缘左滑返回上一级。", @"rows": @[
+            @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"wcgShowSwipeRightPicker",
+              @"detail": ^NSString * { return WCGSwipeActionName(NO); }},
+            @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"wcgShowSwipeLeftPicker",
+              @"detail": ^NSString * { return WCGSwipeActionName(YES); }},
+            @{@"k": @"sw", @"t": @"长按加号进设置", @"i": @"plus.circle", @"c": green, @"tag": @1, @"key": kWCGKeyPlusLongPressEnabled, @"on": ^BOOL { return WCGPlusLongPressEnabled(); }},
+            @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
+            @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47, @"key": kWCGKeyInputSwipe, @"on": ^BOOL { return WCGInputSwipeEnabled(); }},
+            @{@"k": @"sw", @"t": @"右边缘左滑返回", @"i": @"arrow.backward", @"c": teal, @"tag": @48, @"key": kWCGKeyEdgeBack, @"on": ^BOOL { return WCGEdgeBackEnabled(); }},
+            // r26：右边缘返回改由系统原生跟手过渡驱动（底栏原生处理），默认关
+            @{@"k": @"sw", @"t": @"边缘返回用系统过渡", @"i": @"rectangle.portrait.and.arrow.right", @"c": teal, @"tag": @56, @"key": kWCGKeyEdgeBackNative, @"on": ^BOOL { return WCGEdgeBackNativeEnabled(); },
+              @"dep": ^BOOL { return WCGEdgeBackEnabled(); }},
+        ]},
+        @{@"h": @"诊断与关于", @"f": @"出问题时打开诊断菜单复制或导出发给开发者（长按顶部插件名也能打开）。详细诊断打开后多记视图树等长内容。", @"rows": @[
+            @{@"k": @"nav", @"t": @"诊断菜单", @"i": @"stethoscope", @"c": accent, @"sel": @"wcgShowDiagMenu", @"detail": ^NSString * { return @""; }},
+            @{@"k": @"sw", @"t": @"详细诊断", @"i": @"doc.text.magnifyingglass", @"c": accent, @"tag": @57, @"key": kWCGKeyVerboseDiag, @"on": ^BOOL { return WCGDiagVerbose(); }},   // 0.0-8，默认关；0.1-2i 从隐藏行搬到这里（键 / tag 不变）
+            @{@"k": @"nav", @"t": @"版本", @"i": @"info.circle", @"c": accent, @"sel": @"wcgShowAbout", @"detail": ^NSString * { return kWCGPluginVersion; }},
         ]},
     ];
     return secs;
@@ -517,7 +559,7 @@ static NSArray<NSDictionary *> *WCGLeaveSections(void) {
 static NSArray<NSDictionary *> *WCGHiddenSwitchRows(void) {
     static NSArray *rows = nil;
     if (!rows) rows = @[
-        @{@"k": @"sw", @"t": @"详细诊断", @"tag": @57, @"key": kWCGKeyVerboseDiag, @"on": ^BOOL { return WCGDiagVerbose(); }},   // 0.0-8，默认关
+        // 0.1-2i：「详细诊断」（tag 57）搬进「诊断与关于」组，这里不再重复（否则开关状态串里出现两次）
     ];
     return rows;
 }
@@ -1250,7 +1292,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         if (ips.count) [ss.tableView reloadRowsAtIndexPaths:ips withRowAnimation:UITableViewRowAnimationNone];
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
-    if (sw.tag == 65 || sw.tag == 62) WCGEdgeBlurRefresh();   // 0.1-2e：渐变模糊
+    if (sw.tag == 65 || sw.tag == 62 || sw.tag == 66) WCGEdgeBlurRefresh();   // 0.1-2i：66「…」换头像也让聊天页重排   // 0.1-2e：渐变模糊
     // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。
     if (sw.tag == 19) WCGAntiRecallRefreshVisibleLabels();
     // 平滑光标开关：切了立刻生效，不用等下次进聊天页。
@@ -1632,19 +1674,9 @@ static void WCGPanelLayoutFooter(UITableView *tv, UILabel *l) {
     self.tableView.frame = CGRectMake(12, 56, b.size.width - 24, b.size.height - 56);
     WCGPanelLayoutFooter(self.tableView, self.wcgFooterLabel);
 }
+// 0.1-2i 第 4 项：分类图标跟着新 8 组（和微信设置里 WCGlow 首页同一套 SF 图标，见 WCGCategorySymbol）
 + (NSDictionary *)wcgCategoryIcon:(NSString *)name {
-    static NSDictionary *m = nil;
-    if (!m) m = @{
-        @"输入框": @[@"keyboard", WCGAccentColor()],
-        @"防撤回": @[@"arrow.uturn.backward.circle", WCGAccentColor()],
-        @"小丑改消息": @[@"theatermasks", WCGAccentColor()],
-        @"光标": @[@"character.cursor.ibeam", WCGAccentColor()],
-        @"长按菜单": @[@"hand.tap", WCGAccentColor()],
-        @"聊天页面": @[@"bubble.left.and.bubble.right", WCGAccentColor()],
-        @"会话列表": @[@"list.bullet.rectangle", WCGAccentColor()],
-    };
-    NSArray *v = m[name];
-    return v ? @{@"i": v[0], @"c": v[1]} : @{@"i": @"gearshape", @"c": WCGAccentColor()};
+    return @{@"i": WCGCategorySymbol(name), @"c": WCGAccentColor()};
 }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.wcgSections.count; }
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip { return kWCGCellTopH + 6; }
@@ -1970,21 +2002,53 @@ static UIColor *WCGHomeIconBg(void) {   // 图标方块底：浅色淡桃色，�
                                                                  : [UIColor colorWithRed:1.0 green:0.92 blue:0.90 alpha:1];
     }];
 }
+// 0.1-2i 第 4 项：方块图标（首页分组行和子页每一行共用）：圆角方块 36pt / 9pt（深色暗红褐、浅色淡桃色底），中间主色 SF 图标 17pt medium
+static void WCGHomeTileStyle(UIView *bg, UIImageView *icon) {
+    bg.layer.cornerRadius = kWCGHomeTileR;
+    bg.layer.cornerCurve = kCACornerCurveContinuous;
+    bg.backgroundColor = WCGHomeIconBg();
+    bg.userInteractionEnabled = NO;
+    icon.contentMode = UIViewContentModeCenter;
+    icon.tintColor = WCGHomeAccent();
+}
+static UIImage *WCGHomeTileGlyph(NSString *symbol) {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:kWCGHomeTileGlyph weight:UIImageSymbolWeightMedium];
+    return [UIImage systemImageNamed:symbol withConfiguration:cfg] ?: [UIImage systemImageNamed:@"gearshape" withConfiguration:cfg];
+}
+// 子页的一行换成方块图标（原来的线条图标 iconView 清空；cell 布局按 wcgTileBg 让出 36pt）
+static void WCGSettingCellUseHomeTile(WCGSettingCell *c, NSString *symbol) {
+    if (!c.wcgTileBg) {
+        UIView *bg = [UIView new];
+        UIImageView *ic = [UIImageView new];
+        WCGHomeTileStyle(bg, ic);
+        [bg addSubview:ic];
+        [c.contentView addSubview:bg];
+        c.wcgTileBg = bg;
+        c.wcgTileIcon = ic;
+        c.separatorInset = UIEdgeInsetsMake(0, kWCGHomeTextX, 0, 0);
+    }
+    c.wcgTileBg.hidden = NO;
+    c.wcgTileIcon.image = WCGHomeTileGlyph(symbol.length ? symbol : @"gearshape");
+    c.iconView.image = nil;
+    [c setNeedsLayout];
+}
 // 首页分组：组名 + 每行（对应行表里的组名、SF 图标、摘要）
 static NSArray<NSDictionary *> *WCGHomeGroups(void) {
     static NSArray *g = nil;
-    if (!g) g = @[
-        @{@"h": @"聊天增强", @"rows": @[
-            @{@"sec": @"消息", @"i": @"bubble.left.fill", @"s": @"左右滑动作、定位引用、拖动排序、防撤回、退群监控、小丑"},
-            @{@"sec": @"长按菜单", @"i": @"hand.tap", @"s": @"隐藏按钮、菜单圆角、背景深浅与颜色"},
-            @{@"sec": @"输入框与光标", @"i": @"keyboard", @"s": @"清空与粘贴手势、表情搜索、输入框圆角、平滑光标"},
+    if (!g) g = @[   // 0.1-2i 第 4 项：跟行表的 8 组一致（图标 WCGCategorySymbol）
+        @{@"h": @"界面", @"rows": @[
+            @{@"sec": @"外观与玻璃", @"s": @"液态玻璃、新消息玻璃、头像圆角、长按菜单外观"},
+            @{@"sec": @"聊天页", @"s": @"气泡、输入栏、模糊、光标"},
+            @{@"sec": @"首页与底栏", @"s": @"置顶折叠、分割线"},
         ]},
-        @{@"h": @"界面与外观", @"rows": @[
-            @{@"sec": @"气泡与头像", @"i": @"paintbrush.pointed", @"s": @"圆角气泡、气泡颜色、表情与图片圆角、头像"},
-            @{@"sec": @"聊天页与会话列表", @"i": @"rectangle.stack", @"s": @"搜索按钮、查找面板、新消息玻璃、置顶折叠"},
+        @{@"h": @"功能", @"rows": @[
+            @{@"sec": @"搜索面板", @"s": @"搜索按钮、查找面板、面板圆角与动画、表情搜索"},
+            @{@"sec": @"群聊工具", @"s": @"退群监控、原群名"},
+            @{@"sec": @"消息功能", @"s": @"防撤回、引用定位、拖动排序、截图、隐藏菜单按钮、小丑"},
+            @{@"sec": @"手势", @"s": @"左右滑消息、长按 / 左滑加号、输入框滑动、边缘返回"},
         ]},
-        @{@"h": @"通用", @"rows": @[
-            @{@"sec": @"通用", @"i": @"gearshape", @"s": @"消息复用、长按加号、边缘返回、分割线"},
+        @{@"h": @"其他", @"rows": @[
+            @{@"sec": @"诊断与关于", @"s": @"诊断菜单、详细诊断、版本"},
         ]},
     ];
     return g;
@@ -2004,13 +2068,9 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
     if ((self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid])) {
         _iconBg = [UIView new];
-        _iconBg.layer.cornerRadius = 9;
-        _iconBg.layer.cornerCurve = kCACornerCurveContinuous;
-        _iconBg.backgroundColor = WCGHomeIconBg();
-        [self.contentView addSubview:_iconBg];
         _icon = [UIImageView new];
-        _icon.contentMode = UIViewContentModeCenter;
-        _icon.tintColor = WCGHomeAccent();
+        WCGHomeTileStyle(_iconBg, _icon);   // 0.1-2i：和子页每行同一个方块图标样式
+        [self.contentView addSubview:_iconBg];
         [_iconBg addSubview:_icon];
         _title = [UILabel new];
         _title.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
@@ -2029,9 +2089,9 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width, h = self.contentView.bounds.size.height;
-    _iconBg.frame = CGRectMake(16, (h - 36) / 2.0, 36, 36);
+    _iconBg.frame = CGRectMake(16, (h - kWCGHomeTileS) / 2.0, kWCGHomeTileS, kWCGHomeTileS);
     _icon.frame = _iconBg.bounds;
-    CGFloat tx = 64, tw = MAX(w - tx - 8, 40);
+    CGFloat tx = kWCGHomeTextX, tw = MAX(w - tx - 8, 40);
     _title.frame = CGRectMake(tx, h / 2.0 - 20, tw, 21);
     _subtitle.frame = CGRectMake(tx, h / 2.0 + 2, tw, 17);
 }
@@ -2126,14 +2186,18 @@ static NSInteger WCGSectionIndexNamed(NSString *name) {
         WCGHomeCell *c = [tv dequeueReusableCellWithIdentifier:@"wcgGlowHome"];
         if (!c) c = [[WCGHomeCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"wcgGlowHome"];
         NSDictionary *r = WCGHomeGroups()[ip.section][@"rows"][ip.row];
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
-        c.icon.image = [UIImage systemImageNamed:r[@"i"] withConfiguration:cfg] ?: [UIImage systemImageNamed:@"gearshape" withConfiguration:cfg];
+        c.icon.image = WCGHomeTileGlyph(WCGCategorySymbol(r[@"sec"]));
         c.title.text = r[@"sec"];
         c.subtitle.text = r[@"s"];
         return c;
     }
     UITableViewCell *c = [super tableView:tv cellForRowAtIndexPath:ip];
     c.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];   // 分组卡片底（原来是半透明白，配渐变底用）
+    if ([c isKindOfClass:[WCGSettingCell class]]) {   // 0.1-2i 第 4 项：子页 / 退群页 / 搜索结果每行都用首页同款方块图标
+        NSString *sym = nil;
+        @try { sym = [self wcgRowAt:ip][@"i"]; } @catch (__unused NSException *e) { sym = nil; }
+        WCGSettingCellUseHomeTile((WCGSettingCell *)c, sym);
+    }
     return c;
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
@@ -2292,8 +2356,13 @@ NSString *WCGSwitchStatesString(void) {
 // 0.1-1：消息组「退群监控」一行 → 二级页。悬浮面板里推面板子页，别处推新样式页（拿不到导航就套一个导航弹出来）
 @interface WCGSettingsViewController (WCGLeavePage)
 - (void)wcgOpenLeavePage;
+- (void)wcgShowDiagMenu;
+- (void)wcgShowAbout;
 @end
 @implementation WCGSettingsViewController (WCGLeavePage)
+// 0.1-2i 第 4 项：「诊断与关于」组的两行
+- (void)wcgShowDiagMenu { WCGShowDiagSheet(self, self.view); }
+- (void)wcgShowAbout { WCGDiagAlert(self, @"WCGlow", [NSString stringWithFormat:@"版本 %@\n长按顶部插件名也能打开诊断菜单。", kWCGPluginVersion]); }
 - (void)wcgOpenLeavePage {
     UINavigationController *nav = self.navigationController;
     if ([self isKindOfClass:[WCGPanelPageController class]] && nav) {
