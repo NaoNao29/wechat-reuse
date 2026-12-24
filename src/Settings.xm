@@ -305,7 +305,7 @@ void WCGStyleSlider(UISlider *slider, UIColor *color) {
     slider.tintColor = color;
 }
 
-#define WCG_LEAVE_COLOR_ROWS 0   // 0.1-2c：退群提示颜色行暂不支持（原生系统消息）
+#define WCG_LEAVE_COLOR_ROWS 1   // 退群提示颜色行：布局时给原生系统消息文字上色
 // 0.1-0：退群提示颜色预设（存 #RRGGBB；「默认」= 删键 = 微信原样）
 static NSArray<NSArray<NSString *> *> *WCGLeaveColorPresets(void) {
     return @[@[@"微信绿", @"#07C160"], @[@"蓝色", @"#1485EE"], @[@"红色", @"#FA5151"], @[@"橙色", @"#FA9D3B"], @[@"紫色", @"#6467F0"], @[@"灰色", @"#8E8E93"], @[@"黑色", @"#000000"], @[@"白色", @"#FFFFFF"]];
@@ -480,7 +480,7 @@ static NSArray<NSDictionary *> *WCGLeaveSections(void) {
     if (secs) return secs;
     UIColor *accent = WCGAccentColor();
     secs = @[
-        @{@"h": @"退群监控", @"f": @"有人退出群聊时在聊天里插一条本地提示（不会发到群里）。提示模板可以多行（直接换行，或写 \\n）。提示是微信原生系统消息：名字蓝色、点了打开资料页（颜色设置暂不支持）。", @"rows": @[
+        @{@"h": @"退群监控", @"f": @"有人退出群聊时在聊天里插一条本地提示（不会发到群里）。提示模板可以多行（直接换行，或写 \\n）。提示是微信原生系统消息：名字点了打开资料页，颜色可在下面改。", @"rows": @[
             @{@"k": @"sw", @"t": @"退群监控", @"i": @"person.badge.minus", @"c": accent, @"tag": @59, @"key": kWCGKeyLeaveMonitor, @"on": ^BOOL { return WCGLeaveMonitorEnabled(); }},
             @{@"k": @"nav", @"t": @"监控范围", @"i": @"scope", @"c": accent, @"sel": @"wcgShowLeaveScopePicker",
               @"detail": ^NSString * { return WCGLeaveScope() == 1 ? @"仅白名单" : @"全部群"; }, @"dep": ^BOOL { return WCGLeaveMonitorEnabled(); }},

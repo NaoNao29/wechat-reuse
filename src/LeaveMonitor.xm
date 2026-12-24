@@ -649,6 +649,38 @@ static void WCGLeaveRenderVerdict(NSString *content, BOOL ok, UIView *mv, UITabl
     }
 }
 // UITableViewCell layoutSubviews 调（退群监控开着才进来）；系统消息视图布局钩子也调
+
+// ---------- 退群提示上色：布局后改文字颜色（名字=链接色段，其他=正文段，时间=记录里的时间串）----------
+static UIColor *WCGLeaveHexColor(NSString *hex) {
+    if (![hex hasPrefix:@"#"] || hex.length < 7) return nil;
+    unsigned v = 0; [[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&v];
+    return [UIColor colorWithRed:((v >> 16) & 255) / 255.0 green:((v >> 8) & 255) / 255.0 blue:(v & 255) / 255.0 alpha:1];
+}
+static UIColor *WCGLeavePartColor(NSInteger part, UIView *v) {
+    BOOL dark = v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:WCGLeaveColorKey(part, dark)];
+    if (!hex.length && dark) hex = [[NSUserDefaults standardUserDefaults] stringForKey:WCGLeaveColorKey(part, NO)];
+    return WCGLeaveHexColor(hex);
+}
+static void WCGLeaveRecolor(UIView *x, NSString *ts, int d) {
+    if (d > 6) return;
+    if ([x isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)x;
+        UIColor *nameC = WCGLeavePartColor(0, x), *timeC = WCGLeavePartColor(1, x), *textC = WCGLeavePartColor(2, x);
+        if ((nameC || timeC || textC) && l.attributedText.length) {
+            NSMutableAttributedString *m = [l.attributedText mutableCopy];
+            [m enumerateAttribute:NSForegroundColorAttributeName inRange:NSMakeRange(0, m.length) options:0 usingBlock:^(id val, NSRange r, BOOL *stop) {
+                CGFloat R = 0, G = 0, B = 0, A = 0; [(UIColor *)val getRed:&R green:&G blue:&B alpha:&A];
+                BOOL link = B > 0.6 && B > R + 0.2;   // 微信名字链接蓝
+                UIColor *c = link ? nameC : textC;
+                if (c) [m addAttribute:NSForegroundColorAttributeName value:c range:r];
+            }];
+            if (timeC && ts.length) { NSRange r = [m.string rangeOfString:ts]; if (r.location != NSNotFound) [m addAttribute:NSForegroundColorAttributeName value:timeC range:r]; }
+            if (![m isEqualToAttributedString:l.attributedText]) l.attributedText = m;
+        } else if (textC && l.text.length) l.textColor = textC;
+    }
+    for (UIView *c in x.subviews) WCGLeaveRecolor(c, ts, d + 1);
+}
 void WCGLeaveTipCellApply(UITableViewCell *cell) {
     if (!WCGLeaveMonitorEnabled() || !cell.window) return;
     Class cc = NSClassFromString(@"BaseMsgContentViewController");
@@ -666,7 +698,9 @@ void WCGLeaveTipCellApply(UITableViewCell *cell) {
     } @catch (__unused NSException *e) { content = nil; }
     if (type != 10002 || ![content isKindOfClass:[NSString class]] || ![content hasPrefix:@"<sysmsg type=\"sysmsgtemplate\">"]) return;
     WCGLeaveTipsLoad();
-    if (!gWCGLeaveTips[content] || [gWCGLeaveChecked containsObject:content]) return;
+    if (!gWCGLeaveTips[content]) return;
+    WCGLeaveRecolor(mv, gWCGLeaveTips[content][@"t"], 0);
+    if ([gWCGLeaveChecked containsObject:content]) return;
     WCGLeaveSysHookClass([mv class]);   // 布局后再看
     if (cell.bounds.size.height >= 6 && (mv.bounds.size.width < 1 || mv.bounds.size.height < 1)) return;   // 还没布局：等它自己的 layoutSubviews
     BOOL ok = cell.bounds.size.height >= 6 && WCGLeaveHasVisibleText(mv, 0);
