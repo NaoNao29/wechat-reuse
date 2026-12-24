@@ -691,13 +691,87 @@ static void WCGTabCRestore(UIView *cont) {
     if (bar && sv[@"tr"] && bar.translucent != [sv[@"tr"] boolValue]) bar.translucent = [sv[@"tr"] boolValue];
     for (UIView *it in cont.subviews) for (UIGestureRecognizer *g in [it.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCTap shared]) [it removeGestureRecognizer:g];
     for (UIGestureRecognizer *g in [cont.gestureRecognizers copy]) if (g.delegate == (id)[WCGTabCDrag shared]) [cont removeGestureRecognizer:g];   // 0.1-2e
-    for (UIView *it in WCGTabCItems(cont)) it.layer.sublayerTransform = CATransform3DIdentity;
+    [WCGTabSub(cont, 9491) removeFromSuperview];   // 0.1-2n
+    for (UIView *it in WCGTabCItems(cont)) { it.layer.sublayerTransform = CATransform3DIdentity; it.alpha = 1; }
     objc_setAssociatedObject(cont, &kWCGTabCDragKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (UIView *it in WCGTabCItems(cont)) WCGPressAnimAttach(it, @[]);   // 0.1-2c：关掉后按下不再动画（手势留着，没有目标就什么都不做）
     objc_setAssociatedObject(cont, &kWCGTabCSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (gWCGTabGlassTouchedN) gWCGTabGlassTouchedN--;
     [cont setNeedsLayout];
     WCGDiagLog([NSString stringWithFormat:@"tab glass custom restored cls=%@", NSStringFromClass([cont class])]);
+}
+
+// ================= 0.1-2n：真的系统 UITabBar 盖上去 =================
+// 微信 tab 是自绘 WCTabBarView，系统液态玻璃样式只给真的 UITabBar。做法：盖一个真 UITabBar（图标/角标从微信项里抄，
+// 标题固定四项），微信的项和我们自绘胶囊藏起来；点/拖系统栏 → delegate 里走 WCGTabCSelect 选微信的 tab；
+// 选中同步在每次布局时对齐。关开关时 restore 摘掉系统栏、恢复微信项。
+static char kWCGTabNativeContKey;
+@interface WCGTabNativeDelegate : NSObject <UITabBarDelegate>
++ (instancetype)shared;
+@end
+@implementation WCGTabNativeDelegate
++ (instancetype)shared { static WCGTabNativeDelegate *d; static dispatch_once_t o; dispatch_once(&o, ^{ d = [WCGTabNativeDelegate new]; }); return d; }
+- (void)tabBar:(UITabBar *)bar didSelectItem:(UITabBarItem *)item {
+    UIView *cont = objc_getAssociatedObject(bar, &kWCGTabNativeContKey);
+    if (!cont) return;
+    NSInteger idx = [bar.items indexOfObject:item];
+    NSString *via = nil;
+    @try { via = WCGTabCSelect(cont, WCGTabCItems(cont), idx); } @catch (NSException *e) { via = e.reason; }
+    static int ln = 0;
+    if (ln < 6) { ln++; WCGDiagLog([NSString stringWithFormat:@"tab native select idx=%ld via=%@", (long)idx, via]); }
+}
+@end
+static UIImage *WCGTabIconOf(UIView *v, int depth) {
+    if (depth > 4) return nil;
+    if ([v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image && v.bounds.size.width >= 18 && !v.hidden)
+        return [((UIImageView *)v).image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    for (UIView *x in v.subviews) { UIImage *im = WCGTabIconOf(x, depth + 1); if (im) return im; }
+    return nil;
+}
+static NSString *WCGTabBadgeOf(UIView *v, int depth) {
+    if (depth > 4) return nil;
+    if ([v isKindOfClass:[UILabel class]] && !v.hidden && v.alpha > 0.1) {
+        NSString *t = ((UILabel *)v).text;
+        if (t.length && t.length <= 4 && [t rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound) return t;
+    }
+    for (UIView *x in v.subviews) { NSString *b = WCGTabBadgeOf(x, depth + 1); if (b) return b; }
+    return nil;
+}
+static void WCGTabNativeSync(UIView *cont, NSArray<UIView *> *items, CGRect cap) {
+    UITabBar *bar = (UITabBar *)WCGTabSub(cont, 9491);
+    if (!bar) {
+        bar = [UITabBar new];
+        bar.tag = 9491;
+        bar.delegate = [WCGTabNativeDelegate shared];
+        bar.tintColor = [UIColor labelColor];
+        bar.unselectedItemTintColor = [UIColor secondaryLabelColor];
+        objc_setAssociatedObject(bar, &kWCGTabNativeContKey, cont, OBJC_ASSOCIATION_ASSIGN);
+        [cont addSubview:bar];
+        WCGDiagLog(@"tab native bar created");
+    }
+    static NSArray<NSString *> *titles = nil;
+    if (!titles) titles = @[@"微信", @"通讯录", @"发现", @"我"];
+    if (bar.items.count != items.count) {
+        NSMutableArray *its = [NSMutableArray array];
+        for (NSUInteger i = 0; i < items.count; i++) {
+            UITabBarItem *it = [[UITabBarItem alloc] initWithTitle:(i < titles.count ? titles[i] : @"") image:WCGTabIconOf(items[i], 0) selectedImage:nil];
+            [its addObject:it];
+        }
+        bar.items = its;
+    }
+    for (NSUInteger i = 0; i < items.count && i < bar.items.count; i++) {
+        NSString *bd = WCGTabBadgeOf(items[i], 0);
+        if (![bd isEqualToString:bar.items[i].badgeValue] && (bd || bar.items[i].badgeValue)) bar.items[i].badgeValue = bd;
+        if (!bar.items[i].image) bar.items[i].image = WCGTabIconOf(items[i], 0);
+    }
+    WCGSetFrameIfNeeded(bar, cap);
+    [cont bringSubviewToFront:bar];
+    NSString *via = nil;
+    NSInteger si = WCGTabCSelIndex(cont, items, &via);
+    if (si >= 0 && si < (NSInteger)bar.items.count && bar.selectedItem != bar.items[si]) bar.selectedItem = bar.items[si];
+    for (UIView *it in items) if (it.alpha != 0) it.alpha = 0;
+    UIView *g = WCGTabSub(cont, kWCGTagTabGlass); if (g && !g.hidden) g.hidden = YES;
+    UIView *pill = WCGTabSub(cont, kWCGTagTabPill); if (pill && !pill.hidden) pill.hidden = YES;
 }
 static void WCGTabCApply(UIView *cont) {
     NSArray<UIView *> *items = WCGTabCItems(cont);
@@ -790,6 +864,7 @@ static void WCGTabCApply(UIView *cont) {
         WCGTabCPillMove(cont, changed);
     }
     WCGTabCDragInstall(cont);   // 0.1-2e 第 3 项
+    WCGTabNativeSync(cont, items, cap);   // 0.1-2n：系统 UITabBar 盖上去
     WCGTabCPostDump(cont);   // 0.1-2d
     if (!sv[@"logged"]) {
         sv[@"logged"] = @YES;
