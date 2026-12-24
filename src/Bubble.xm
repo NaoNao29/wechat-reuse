@@ -211,222 +211,363 @@ static NSInteger WCGBubbleSplitPos(UIView *cell, NSInteger *outIdx, NSInteger *o
 static UIColor *WCGBubbleGlassTint(__unused BOOL isSelf, __unused BOOL dark) { return nil; }
 // 0.1-2c：我的玻璃气泡文字颜色：按「染色 × 浓度 + 底（浅色当白、深色当深灰）」的亮度选黑 / 白；只在玻璃模式的我的气泡上改，
 // 别的情况（对方 / 关掉 / 复用成别的）换回原色。文字视图 = cell getRichTextView（核对）→ setTextColor:（核对）否则实例变量 _textColor / m_textColor（类型 @）。
-static char kWCGBubbleTextOrigKey;   // 文字视图上：原来的文字颜色
-static NSString *WCGBubbleTextSet(UIView *rich, UIColor *c) {
-    if ([rich respondsToSelector:@selector(setTextColor:)] && [rich respondsToSelector:@selector(textColor)]) { [(id)rich setTextColor:c]; [rich setNeedsDisplay]; return @"setTextColor"; }
-    for (NSString *n in @[@"_textColor", @"m_textColor"]) {
-        Ivar iv = class_getInstanceVariable([rich class], n.UTF8String);
-        const char *t = iv ? ivar_getTypeEncoding(iv) : NULL;
-        if (t && t[0] == '@') { object_setIvar(rich, iv, c); [rich setNeedsDisplay]; return n; }
-    }
-    return nil;
-}
-static UIColor *WCGBubbleTextGet(UIView *rich) {
-    @try {
-        if ([rich respondsToSelector:@selector(textColor)]) { id c = [(id)rich textColor]; if ([c isKindOfClass:[UIColor class]]) return c; }
-        for (NSString *n in @[@"_textColor", @"m_textColor"]) {
-            Ivar iv = class_getInstanceVariable([rich class], n.UTF8String);
-            const char *t = iv ? ivar_getTypeEncoding(iv) : NULL;
-            if (t && t[0] == '@') { id c = object_getIvar(rich, iv); if ([c isKindOfClass:[UIColor class]]) return c; }
-        }
-    } @catch (__unused NSException *e) {}
-    return nil;
-}
-// ================= 0.1-2e 第 2 项：RichTextView 改字色要改它的富文本 =================
-// 设备诊断：「bubble glass text cls=RichTextView via=setTextColor src=custom color=#FFFFFF」两边都有，可画面上字色没变——RichTextView 是按自己
-// 存的富文本（CoreText 属性）画的，textColor 只在下次重建富文本时才用。现在：
-//   • 找它存富文本的地方：属性 getter/setter（attributedText / attributedString / attrString / contentAttributedString，核对存在）或实例变量
-//     （整条类链到 UIView 为止，类型 @ 且当前值是 NSAttributedString 的，比如 m_attributedString / _attributedString）；
-//   • 正文颜色 = 覆盖字数最多的那种前景色（NSColor 或 CTForegroundColor，没有颜色的段也算正文）；只改「是正文色」的段，
-//     链接 / @ 人 / 网址等别的颜色原样保留；两种键都写（CTForegroundColor 用 CGColor），有 setter 走 setter，否则直接写实例变量；然后 setNeedsDisplay / setNeedsLayout；
-//   • 微信重设文字（setter 运行时钩子，只装一次，核对签名 v@:@）后，如果这个视图记着要的颜色，马上再改一次；
-//   • 诊断：第一次时打印 RichTextView 跟文字 / 颜色 / 富文本 / 绘制有关的方法和实例变量（一次）；`bubble text attr path=… n=…`；0.5 秒后再读一次正文色，
-//     `bubble text attr stuck=1|0`（前 4 次）。
-static char kWCGBubbleAttrWantKey;    // 文字视图上：我们要的正文色（nil = 不改）
-static char kWCGBubbleAttrOrigKey;    // 文字视图上：原正文色（换回用）
-static int gWCGBubbleAttrBusy = 0;
-static UIColor *WCGAttrColorAt(NSDictionary *a) {
-    id c = a[NSForegroundColorAttributeName];
-    if ([c isKindOfClass:[UIColor class]]) return c;
-    id cg = a[@"CTForegroundColor"];
-    if (cg && CFGetTypeID((__bridge CFTypeRef)cg) == CGColorGetTypeID()) return [UIColor colorWithCGColor:(__bridge CGColorRef)cg];
-    return nil;
-}
+// ================= 0.1-2h 第 1 项：RichTextView 颜色改它自己的颜色槽（只用诊断证实存在的方法 / 实例变量）=================
+// 0.1-2g 设备诊断：`rich color hooks ct=none`（CoreText 函数钩子一个都没装上）、每条 `bubble text apply … path=none main=-->-`
+// （RichTextView 不存富文本，0.1-2e～2g 改富文本 / setTextColor 的路全是空的）。0.1-2g 的排版上下文 + CoreText 钩子整套删掉。
+// 诊断 `bubble text rich dump`（RichTextView 方法 / 实例变量）证实有：oTextColor / setOTextColor:、linkColor / setLinkColor:、
+// 实例变量 _oTextColor:UIColor、_linkColor:UIColor、_arrStyles:NSMutableArray、_textAttributeObj:TextStyleAttributeObj、_nsContent:NSString；
+// 画：drawLayer:inContext:、DrawRect:userInteractionEnabled:；内容：setContent:、setArrStyles:withContent:、setContent:TargetParserString:。
+// 做法：要改色的 RichTextView 打标（关联对象 spec：k=b 气泡 / l 退群，c 正文色，l 链接色，t 时间色，ts 时间串）：
+//   • 钩 oTextColor / linkColor getter：打了标就返回我们的颜色；setOTextColor: / setLinkColor:：打了标就把微信给的记下、实际设我们的；
+//   • 打标时直接写实例变量 _oTextColor / _linkColor（原值记下，取消时换回）；
+//   • 画之前（drawLayer:inContext: / DrawRect:userInteractionEnabled: 入口）和 setContent: / setArrStyles:withContent: /
+//     setContent:TargetParserString: 之后：遍历 _arrStyles 每个元素和 _textAttributeObj，类型 UIColor、名字含 olor、不含 link/HL/BG/shadow/highlight
+//     的实例变量（运行时找，样式类的实例变量还没 dump 过 = 猜的）换成我们的颜色（等于微信链接色的不换；退群：等于链接色 = 名字色，
+//     样式文字含时间串 = 时间色）；原值记在样式对象上，取消时换回；
+//   • 改了就 setNeedsDisplay + layer setNeedsDisplay。
+// 诊断：`rich v2 hooks rv=…`（装的时候一次）；`rich v2 dump tag= style=<类> ivars=… attr=<类> ivars=…`（气泡 / 退群各一次）；
+//   调用方打 `bubble text v2 via=getter|ivar|style:<实例变量> main=#前->#后`、`leave tip color v2 …`。
+static char kWCGRV2Key;         // RichTextView 上：spec（NSDictionary，不可变）
+static char kWCGRV2WOKey;       // RichTextView 上：微信自己的 oTextColor（NSNull = nil）
+static char kWCGRV2WLKey;       // RichTextView 上：微信自己的 linkColor
+static char kWCGRV2StyleOrigKey;   // 样式对象上：NSMutableDictionary 实例变量名 → 原颜色（NSNull = nil）
+static NSMutableDictionary<NSString *, NSValue *> *gWCGRV2Orig;   // 「类|方法」→ 原 IMP
+static BOOL gWCGRV2Installed = NO;
 static NSString *WCGColorHex(UIColor *c) {
     if (!c) return @"nil";
     CGFloat r = 0, g = 0, b = 0, a = 0;
     if (![c getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 0; if ([c getWhite:&w alpha:&a]) { r = g = b = w; } else return @"?"; }
     return [NSString stringWithFormat:@"#%02X%02X%02X", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255)];
 }
-// 正文色：覆盖字数最多的颜色（hex 比较）；没颜色的段记 "nil"
-static NSString *WCGAttrMainHex(NSAttributedString *as, UIColor **outC) {
-    NSMutableDictionary<NSString *, NSNumber *> *cnt = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSString *, UIColor *> *col = [NSMutableDictionary dictionary];
-    [as enumerateAttributesInRange:NSMakeRange(0, as.length) options:0 usingBlock:^(NSDictionary *a, NSRange r, __unused BOOL *stop) {
-        UIColor *c = WCGAttrColorAt(a);
-        NSString *h = WCGColorHex(c);
-        cnt[h] = @(cnt[h].unsignedIntegerValue + r.length);
-        if (c) col[h] = c;
-    }];
-    NSString *best = nil;
-    for (NSString *h in cnt) if (!best || cnt[h].unsignedIntegerValue > cnt[best].unsignedIntegerValue) best = h;
-    if (outC) *outC = best ? col[best] : nil;
-    return best;
+static BOOL WCGRV2Same(id a, id b) {
+    if (a == b) return YES;
+    if (![a isKindOfClass:[UIColor class]] || ![b isKindOfClass:[UIColor class]]) return NO;
+    return [WCGColorHex(a) isEqualToString:WCGColorHex(b)];
 }
-static NSAttributedString *WCGAttrRecolor(NSAttributedString *as, NSString *mainHex, UIColor *to) {
-    NSMutableAttributedString *m = [as mutableCopy];
-    [as enumerateAttributesInRange:NSMakeRange(0, as.length) options:0 usingBlock:^(NSDictionary *a, NSRange r, __unused BOOL *stop) {
-        if (a[NSLinkAttributeName]) return;   // 链接不动
-        if (![WCGColorHex(WCGAttrColorAt(a)) isEqualToString:mainHex]) return;   // 别的颜色（@ 人、网址、高亮）不动
-        [m addAttribute:NSForegroundColorAttributeName value:to range:r];
-        [m addAttribute:@"CTForegroundColor" value:(__bridge id)to.CGColor range:r];
-    }];
-    return m;
-}
-static NSArray<NSString *> *WCGRichAttrProps(void) { return @[@"attributedText", @"attributedString", @"attrString", @"contentAttributedString", @"attributeString"]; }
-// 读富文本：返回 (路径, 值)；路径 "p:<名>" = 属性，"i:<名>" = 实例变量
-static NSAttributedString *WCGRichAttrGet(UIView *rich, NSString **path) {
-    for (NSString *n in WCGRichAttrProps()) {
-        SEL g = NSSelectorFromString(n);
-        SEL st = NSSelectorFromString([NSString stringWithFormat:@"set%@%@:", [[n substringToIndex:1] uppercaseString], [n substringFromIndex:1]]);
-        if (![rich respondsToSelector:g] || ![rich respondsToSelector:st]) continue;
-        NSMethodSignature *sig = [rich methodSignatureForSelector:g];
-        if (!sig || sig.numberOfArguments != 2 || strcmp(sig.methodReturnType, "@") != 0) continue;
-        id v = nil;
-        @try { v = ((id (*)(id, SEL))objc_msgSend)(rich, g); } @catch (__unused NSException *e) { v = nil; }
-        if ([v isKindOfClass:[NSAttributedString class]] && [(NSAttributedString *)v length]) { if (path) *path = [@"p:" stringByAppendingString:n]; return v; }
+static IMP WCGRV2OrigFor(id self, SEL _cmd) {
+    for (Class c = object_getClass(self); c; c = class_getSuperclass(c)) {
+        NSValue *v = gWCGRV2Orig[[NSString stringWithFormat:@"%s|%s", class_getName(c), sel_getName(_cmd)]];
+        if (v) return (IMP)v.pointerValue;
     }
-    for (Class c = [rich class]; c && c != [UIView class]; c = class_getSuperclass(c)) {
+    return NULL;
+}
+static Ivar WCGRV2Iv(id obj, const char *name) {
+    if (!obj) return NULL;
+    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    const char *t = iv ? ivar_getTypeEncoding(iv) : NULL;
+    return (t && t[0] == '@') ? iv : NULL;
+}
+static id WCGRV2Get(id obj, const char *name) { Ivar iv = WCGRV2Iv(obj, name); return iv ? object_getIvar(obj, iv) : nil; }
+// 样式类里「是颜色、像正文色」的实例变量（每个类算一次）
+static NSArray<NSValue *> *WCGRV2ColorIvars(Class cls) {
+    static NSMutableDictionary<NSString *, NSArray *> *cache;
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; lock = [NSObject new]; });
+    NSString *k = NSStringFromClass(cls);
+    @synchronized (lock) { NSArray *a = cache[k]; if (a) return a; }
+    NSMutableArray *out = [NSMutableArray array];
+    for (Class c = cls; c && c != [NSObject class]; c = class_getSuperclass(c)) {
+        unsigned n = 0;
+        Ivar *ivs = class_copyIvarList(c, &n);
+        for (unsigned i = 0; i < n; i++) {
+            const char *t = ivar_getTypeEncoding(ivs[i]), *nm = ivar_getName(ivs[i]);
+            if (!t || !nm || strcmp(t, "@\"UIColor\"") != 0) continue;
+            NSString *s = [NSString stringWithUTF8String:nm];
+            if ([s rangeOfString:@"olor"].location == NSNotFound) continue;
+            BOOL skip = NO;
+            for (NSString *x in @[@"link", @"Link", @"HL", @"Hl", @"hl", @"BG", @"Bg", @"bg", @"ackground", @"hadow", @"ighlight"]) if ([s rangeOfString:x].location != NSNotFound) { skip = YES; break; }
+            if (!skip) [out addObject:[NSValue valueWithPointer:ivs[i]]];
+        }
+        free(ivs);
+    }
+    @synchronized (lock) { cache[k] = out; }
+    return out;
+}
+// 样式覆盖的文字：第一个非空 NSString 实例变量，否则第一个 NSRange 实例变量截 content（都没有 = nil）
+static NSString *WCGRV2StyleText(id obj, NSString *content) {
+    NSString *viaRange = nil;
+    for (Class c = object_getClass(obj); c && c != [NSObject class]; c = class_getSuperclass(c)) {
         unsigned n = 0;
         Ivar *ivs = class_copyIvarList(c, &n);
         for (unsigned i = 0; i < n; i++) {
             const char *t = ivar_getTypeEncoding(ivs[i]);
-            if (!t || t[0] != '@') continue;
-            id v = nil;
-            @try { v = object_getIvar(rich, ivs[i]); } @catch (__unused NSException *e) { v = nil; }
-            if ([v isKindOfClass:[NSAttributedString class]] && [(NSAttributedString *)v length]) {
-                if (path) *path = [NSString stringWithFormat:@"i:%s", ivar_getName(ivs[i])];
-                free(ivs);
-                return v;
+            if (!t) continue;
+            if (t[0] == '@') {
+                id v = object_getIvar(obj, ivs[i]);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) { free(ivs); return v; }
+            } else if (!viaRange && content.length && strncmp(t, "{_NSRange=", 10) == 0) {
+                NSRange r = *(NSRange *)((uint8_t *)(__bridge void *)obj + ivar_getOffset(ivs[i]));
+                if (r.length && NSMaxRange(r) <= content.length) viaRange = [content substringWithRange:r];
             }
         }
         free(ivs);
     }
-    return nil;
+    return viaRange;
 }
-static void WCGRichAttrSet(UIView *rich, NSString *path, NSAttributedString *as) {
-    gWCGBubbleAttrBusy++;
-    @try {
-        if ([path hasPrefix:@"p:"]) {
-            NSString *n = [path substringFromIndex:2];
-            SEL st = NSSelectorFromString([NSString stringWithFormat:@"set%@%@:", [[n substringToIndex:1] uppercaseString], [n substringFromIndex:1]]);
-            ((void (*)(id, SEL, id))objc_msgSend)(rich, st, as);
-        } else if ([path hasPrefix:@"i:"]) {
-            Ivar iv = class_getInstanceVariable([rich class], [path substringFromIndex:2].UTF8String);
-            id old = iv ? object_getIvar(rich, iv) : nil;
-            if (iv) object_setIvar(rich, iv, [old isKindOfClass:[NSMutableAttributedString class]] ? [as mutableCopy] : [as copy]);
+// 一次：样式元素 / TextStyleAttributeObj 的类和全部实例变量
+static void WCGRV2Dump(UIView *rich, NSString *tag) {
+    static NSMutableSet *done;
+    if (!done) done = [NSMutableSet set];
+    if ([done containsObject:tag]) return;
+    [done addObject:tag];
+    NSString *(^ivl)(id) = ^NSString *(id o) {
+        if (!o) return @"-";
+        NSMutableArray *a = [NSMutableArray array];
+        for (Class c = object_getClass(o); c && c != [NSObject class]; c = class_getSuperclass(c)) {
+            unsigned n = 0;
+            Ivar *ivs = class_copyIvarList(c, &n);
+            for (unsigned i = 0; i < n && a.count < 60; i++) [a addObject:[NSString stringWithFormat:@"%s:%s", ivar_getName(ivs[i]), ivar_getTypeEncoding(ivs[i])]];
+            free(ivs);
         }
-    } @catch (__unused NSException *e) {}
-    gWCGBubbleAttrBusy--;
-    [rich setNeedsLayout];
-    [rich setNeedsDisplay];
-    [rich.layer setNeedsDisplay];
+        return [a componentsJoinedByString:@" "];
+    };
+    id arr = WCGRV2Get(rich, "_arrStyles");
+    id first = [arr isKindOfClass:[NSArray class]] && [(NSArray *)arr count] ? [(NSArray *)arr firstObject] : nil;
+    id attr = WCGRV2Get(rich, "_textAttributeObj");
+    NSMutableArray *cls = [NSMutableArray array];
+    if ([arr isKindOfClass:[NSArray class]]) for (id s in (NSArray *)arr) { NSString *cn = NSStringFromClass([s class]); if (![cls containsObject:cn]) [cls addObject:cn]; }
+    WCGDiagLog([NSString stringWithFormat:@"rich v2 dump tag=%@ styles=%lu cls=%@ style=%@ ivars=%@ attr=%@ ivars=%@", tag, (unsigned long)([arr isKindOfClass:[NSArray class]] ? [(NSArray *)arr count] : 0),
+        [cls componentsJoinedByString:@","], first ? NSStringFromClass([first class]) : @"-", ivl(first), attr ? NSStringFromClass([attr class]) : @"-", ivl(attr)]);
 }
-static void WCGRichDumpOnce(UIView *rich) {
-    static BOOL done = NO;
-    if (done) return;
-    done = YES;
-    NSMutableArray *ms = [NSMutableArray array], *is = [NSMutableArray array];
-    NSArray *keys = @[@"attr", @"text", @"color", @"string", @"draw", @"frame", @"layout", @"render", @"content"];
-    for (Class c = [rich class]; c && c != [UIView class]; c = class_getSuperclass(c)) {
+// 一个样式对象换色；返回换了的实例变量名（"名" 或 "名=time" / "名=name"）
+static void WCGRV2Style(id obj, NSDictionary *sp, NSString *wlHex, NSString *content, NSMutableArray *vias) {
+    if (!obj) return;
+    NSArray *ivs = WCGRV2ColorIvars(object_getClass(obj));
+    if (!ivs.count) return;
+    BOOL leave = [sp[@"k"] isEqualToString:@"l"];
+    UIColor *c = sp[@"c"], *l = sp[@"l"], *t = sp[@"t"];
+    NSString *ts = sp[@"ts"];
+    BOOL isTime = NO;
+    if (leave && t && ts.length) { NSString *st = WCGRV2StyleText(obj, content); isTime = st.length && ([st rangeOfString:ts].location != NSNotFound || [ts rangeOfString:st].location != NSNotFound); }
+    NSMutableDictionary *orig = objc_getAssociatedObject(obj, &kWCGRV2StyleOrigKey);
+    for (NSValue *v in ivs) {
+        Ivar iv = (Ivar)v.pointerValue;
+        NSString *nm = [NSString stringWithUTF8String:ivar_getName(iv)];
+        id cur = object_getIvar(obj, iv);
+        if (![cur isKindOfClass:[UIColor class]]) continue;   // nil = 跟视图的 oTextColor
+        id o0 = orig[nm];
+        UIColor *wc = [o0 isKindOfClass:[UIColor class]] ? o0 : cur;   // 微信原来的
+        NSString *wh = WCGColorHex(wc);
+        UIColor *to = nil;
+        NSString *why = @"";
+        if (!leave) { if ([wh isEqualToString:wlHex]) continue; to = c; }
+        else if (isTime) { to = t; why = @"=time"; }
+        else if ([wh isEqualToString:wlHex]) { to = l; why = @"=name"; }
+        else { to = c; why = @"=text"; }
+        if (!to || WCGRV2Same(cur, to)) continue;
+        if (!orig) { orig = [NSMutableDictionary dictionary]; objc_setAssociatedObject(obj, &kWCGRV2StyleOrigKey, orig, OBJC_ASSOCIATION_RETAIN); }
+        if (!o0) orig[nm] = cur;
+        object_setIvar(obj, iv, to);
+        [vias addObject:[NSString stringWithFormat:@"style:%@%@", nm, why]];
+    }
+}
+static void WCGRV2StyleRestore(id obj) {
+    NSMutableDictionary *orig = obj ? objc_getAssociatedObject(obj, &kWCGRV2StyleOrigKey) : nil;
+    if (!orig) return;
+    for (NSString *nm in orig) { Ivar iv = class_getInstanceVariable(object_getClass(obj), nm.UTF8String); if (iv) object_setIvar(obj, iv, [orig[nm] isKindOfClass:[UIColor class]] ? orig[nm] : nil); }
+    objc_setAssociatedObject(obj, &kWCGRV2StyleOrigKey, nil, OBJC_ASSOCIATION_RETAIN);
+}
+static NSArray *WCGRV2StyleObjs(UIView *rich) {
+    NSMutableArray *a = [NSMutableArray array];
+    id arr = WCGRV2Get(rich, "_arrStyles");
+    if ([arr isKindOfClass:[NSArray class]]) { @try { [a addObjectsFromArray:[(NSArray *)arr copy]]; } @catch (__unused NSException *e) {} }
+    id attr = WCGRV2Get(rich, "_textAttributeObj");
+    if (attr) [a addObject:attr];
+    return a;
+}
+// 按 spec 把颜色写进 rich 的颜色槽（任何线程）；返回改了什么（空 = 都已经是）
+static NSString *WCGRV2Apply(UIView *rich, NSDictionary *sp, NSString **mainOut) {
+    NSMutableArray *vias = [NSMutableArray array];
+    UIColor *c = sp[@"c"], *l = sp[@"l"];
+    Ivar ivT = WCGRV2Iv(rich, "_oTextColor"), ivL = WCGRV2Iv(rich, "_linkColor");
+    id curT = ivT ? object_getIvar(rich, ivT) : nil;
+    if (mainOut) *mainOut = [NSString stringWithFormat:@"%@->%@", WCGColorHex(curT), WCGColorHex(c ?: curT)];
+    if (c && ivT && !WCGRV2Same(curT, c)) {
+        if (!objc_getAssociatedObject(rich, &kWCGRV2WOKey)) objc_setAssociatedObject(rich, &kWCGRV2WOKey, curT ?: [NSNull null], OBJC_ASSOCIATION_RETAIN);
+        object_setIvar(rich, ivT, c);
+        [vias addObject:@"ivar:_oTextColor"];
+    }
+    id curL = ivL ? object_getIvar(rich, ivL) : nil;
+    id wl = objc_getAssociatedObject(rich, &kWCGRV2WLKey);
+    NSString *wlHex = WCGColorHex([wl isKindOfClass:[UIColor class]] ? wl : (wl ? nil : curL));
+    if (l && ivL && !WCGRV2Same(curL, l)) {
+        if (!wl) objc_setAssociatedObject(rich, &kWCGRV2WLKey, curL ?: [NSNull null], OBJC_ASSOCIATION_RETAIN);
+        object_setIvar(rich, ivL, l);
+        [vias addObject:@"ivar:_linkColor"];
+    }
+    NSString *content = WCGRV2Get(rich, "_nsContent");
+    if (![content isKindOfClass:[NSString class]]) content = nil;
+    for (id s in WCGRV2StyleObjs(rich)) { @try { WCGRV2Style(s, sp, wlHex, content, vias); } @catch (__unused NSException *e) {} }
+    return [vias componentsJoinedByString:@","];
+}
+static void WCGRV2Restore(UIView *rich) {
+    Ivar ivT = WCGRV2Iv(rich, "_oTextColor"), ivL = WCGRV2Iv(rich, "_linkColor");
+    id wo = objc_getAssociatedObject(rich, &kWCGRV2WOKey), wl = objc_getAssociatedObject(rich, &kWCGRV2WLKey);
+    if (wo && ivT) object_setIvar(rich, ivT, [wo isKindOfClass:[UIColor class]] ? wo : nil);
+    if (wl && ivL) object_setIvar(rich, ivL, [wl isKindOfClass:[UIColor class]] ? wl : nil);
+    objc_setAssociatedObject(rich, &kWCGRV2WOKey, nil, OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(rich, &kWCGRV2WLKey, nil, OBJC_ASSOCIATION_RETAIN);
+    for (id s in WCGRV2StyleObjs(rich)) { @try { WCGRV2StyleRestore(s); } @catch (__unused NSException *e) {} }
+}
+static void WCGRV2Redraw(UIView *rich) { [rich setNeedsDisplay]; [rich.layer setNeedsDisplay]; }
+static NSString *WCGRV2Tag(NSDictionary *sp) { return [sp[@"k"] isEqualToString:@"l"] ? @"leave tip color v2" : @"bubble text v2"; }
+static void WCGRV2DrawLog(UIView *rich, NSDictionary *sp, NSString *via, NSString *main, const char *where) {
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!via.length || now - last < 3) return;
+    last = now;
+    WCGDiagLog([NSString stringWithFormat:@"%@ at=%s via=%@ main=%@ cls=%@", WCGRV2Tag(sp), where, via, main, NSStringFromClass([rich class])]);
+}
+// ---- 钩子 ----
+static id WCGRV2HookColorGet(id self, SEL _cmd) {
+    IMP o = WCGRV2OrigFor(self, _cmd);
+    NSDictionary *sp = objc_getAssociatedObject(self, &kWCGRV2Key);
+    UIColor *want = sp ? (strcmp(sel_getName(_cmd), "linkColor") == 0 ? sp[@"l"] : sp[@"c"]) : nil;
+    if (want) {
+        static CFTimeInterval last = 0; static int n = 0;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (n < 2 || now - last > 10) { n++; last = now; WCGDiagLog([NSString stringWithFormat:@"%@ via=getter sel=%s want=%@ thread=%d", WCGRV2Tag(sp), sel_getName(_cmd), WCGColorHex(want), [NSThread isMainThread]]); }
+        return want;
+    }
+    return o ? ((id (*)(id, SEL))o)(self, _cmd) : nil;
+}
+static void WCGRV2HookColorSet(id self, SEL _cmd, id v) {
+    IMP o = WCGRV2OrigFor(self, _cmd);
+    if (!o) return;
+    BOOL link = strcmp(sel_getName(_cmd), "setLinkColor:") == 0;
+    NSDictionary *sp = objc_getAssociatedObject(self, &kWCGRV2Key);
+    UIColor *want = sp ? (link ? sp[@"l"] : sp[@"c"]) : nil;
+    if (want) {
+        objc_setAssociatedObject(self, link ? &kWCGRV2WLKey : &kWCGRV2WOKey, v ?: [NSNull null], OBJC_ASSOCIATION_RETAIN);   // 微信想要的（取消时换回）
+        ((void (*)(id, SEL, id))o)(self, _cmd, want);
+        return;
+    }
+    ((void (*)(id, SEL, id))o)(self, _cmd, v);
+}
+static void WCGRV2Pre(id self, const char *where) {
+    NSDictionary *sp = objc_getAssociatedObject(self, &kWCGRV2Key);
+    if (!sp) return;
+    @try { NSString *m = nil; NSString *via = WCGRV2Apply((UIView *)self, sp, &m); WCGRV2DrawLog((UIView *)self, sp, via, m, where); } @catch (__unused NSException *e) {}
+}
+static void WCGRV2HookDrawLayer(id self, SEL _cmd, id layer, CGContextRef ctx) {
+    IMP o = WCGRV2OrigFor(self, _cmd);
+    WCGRV2Pre(self, "drawLayer");
+    if (o) ((void (*)(id, SEL, id, CGContextRef))o)(self, _cmd, layer, ctx);
+}
+static void WCGRV2HookDrawRect2(id self, SEL _cmd, CGRect r, BOOL ui) {
+    IMP o = WCGRV2OrigFor(self, _cmd);
+    WCGRV2Pre(self, "DrawRect");
+    if (o) ((void (*)(id, SEL, CGRect, BOOL))o)(self, _cmd, r, ui);
+}
+static void WCGRV2HookSet1(id self, SEL _cmd, id a) {
+    IMP o = WCGRV2OrigFor(self, _cmd);
+    if (o) ((void (*)(id, SEL, id))o)(self, _cmd, a);
+    WCGRV2Pre(self, sel_getName(_cmd));
+}
+static void WCGRV2HookSet2(id self, SEL _cmd, id a, id b) {
+    IMP o = WCGRV2OrigFor(self, _cmd);
+    if (o) ((void (*)(id, SEL, id, id))o)(self, _cmd, a, b);
+    WCGRV2Pre(self, sel_getName(_cmd));
+}
+static BOOL WCGRV2HookSet2B(id self, SEL _cmd, id a, id b) {
+    IMP o = WCGRV2OrigFor(self, _cmd);
+    BOOL r = o ? ((BOOL (*)(id, SEL, id, id))o)(self, _cmd, a, b) : NO;
+    WCGRV2Pre(self, sel_getName(_cmd));
+    return r;
+}
+static NSString *WCGRV2EncNoDigits(const char *e) {
+    NSMutableString *m = [NSMutableString string];
+    for (const char *p = e; p && *p; p++) if (*p < '0' || *p > '9') [m appendFormat:@"%c", *p];
+    return m;
+}
+// 方法真正定义在 RichTextView（或它的非系统父类）上才钩；签名去掉数字后核对
+static NSString *WCGRV2HookOne(Class cls, NSString *sn, NSString *enc, IMP repl) {
+    SEL sel = NSSelectorFromString(sn);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return [sn stringByAppendingString:@"(missing)"];
+    NSString *e = WCGRV2EncNoDigits(method_getTypeEncoding(m));
+    if (![e isEqualToString:enc]) return [NSString stringWithFormat:@"%@(enc %@)", sn, e];
+    Class owner = nil;
+    for (Class c = cls; c && !owner; c = class_getSuperclass(c)) {
         unsigned n = 0;
-        Method *m = class_copyMethodList(c, &n);
-        for (unsigned i = 0; i < n && ms.count < 80; i++) {
-            NSString *nm = NSStringFromSelector(method_getName(m[i]));
-            for (NSString *k in keys) if ([nm rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) { [ms addObject:[NSString stringWithFormat:@"%@(%s)", nm, method_getTypeEncoding(m[i])]]; break; }
+        Method *ml = class_copyMethodList(c, &n);
+        for (unsigned i = 0; i < n; i++) if (method_getName(ml[i]) == sel) { owner = c; break; }
+        free(ml);
+    }
+    NSString *on = NSStringFromClass(owner);
+    if (!owner || [on hasPrefix:@"UI"] || [on hasPrefix:@"_UI"] || [on hasPrefix:@"NS"] || [on hasPrefix:@"CA"]) return [NSString stringWithFormat:@"%@(owner %@)", sn, on ?: @"-"];
+    NSString *k = [NSString stringWithFormat:@"%@|%@", on, sn];
+    if (gWCGRV2Orig[k]) return k;
+    IMP orig = NULL;
+    @try { MSHookMessageEx(owner, sel, repl, &orig); } @catch (__unused NSException *ex) { orig = NULL; }
+    if (!orig) return [sn stringByAppendingString:@"(fail)"];
+    gWCGRV2Orig[k] = [NSValue valueWithPointer:(const void *)orig];
+    return k;
+}
+void WCGRichColorInstall(void) {
+    if (gWCGRV2Installed) return;
+    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ WCGRichColorInstall(); }); return; }
+    Class rc = NSClassFromString(@"RichTextView");
+    if (!rc) { static BOOL said = NO; if (!said) { said = YES; WCGDiagLog(@"rich v2 hooks: no RichTextView class"); } return; }
+    gWCGRV2Installed = YES;
+    gWCGRV2Orig = [NSMutableDictionary dictionary];
+    NSArray *specs = @[
+        @[@"oTextColor", @"@@:", [NSValue valueWithPointer:(const void *)WCGRV2HookColorGet]],
+        @[@"linkColor", @"@@:", [NSValue valueWithPointer:(const void *)WCGRV2HookColorGet]],
+        @[@"setOTextColor:", @"v@:@", [NSValue valueWithPointer:(const void *)WCGRV2HookColorSet]],
+        @[@"setLinkColor:", @"v@:@", [NSValue valueWithPointer:(const void *)WCGRV2HookColorSet]],
+        @[@"drawLayer:inContext:", @"v@:@^{CGContext=}", [NSValue valueWithPointer:(const void *)WCGRV2HookDrawLayer]],
+        @[@"DrawRect:userInteractionEnabled:", @"v@:{CGRect={CGPoint=dd}{CGSize=dd}}B", [NSValue valueWithPointer:(const void *)WCGRV2HookDrawRect2]],
+        @[@"setContent:", @"v@:@", [NSValue valueWithPointer:(const void *)WCGRV2HookSet1]],
+        @[@"setArrStyles:withContent:", @"v@:@@", [NSValue valueWithPointer:(const void *)WCGRV2HookSet2]],
+        @[@"setContent:TargetParserString:", @"B@:@@", [NSValue valueWithPointer:(const void *)WCGRV2HookSet2B]],
+    ];
+    NSMutableArray *rv = [NSMutableArray array];
+    for (NSArray *sp in specs) {
+        NSString *r = nil;
+        @try { r = WCGRV2HookOne(rc, sp[0], sp[1], (IMP)[sp[2] pointerValue]); } @catch (__unused NSException *e) { r = [sp[0] stringByAppendingString:@"(exc)"]; }
+        if (r) [rv addObject:r];
+    }
+    WCGDiagLog([NSString stringWithFormat:@"rich v2 hooks rv=%@ ivars oText=%d link=%d styles=%d attr=%d content=%d", [rv componentsJoinedByString:@","],
+        class_getInstanceVariable(rc, "_oTextColor") != NULL, class_getInstanceVariable(rc, "_linkColor") != NULL, class_getInstanceVariable(rc, "_arrStyles") != NULL,
+        class_getInstanceVariable(rc, "_textAttributeObj") != NULL, class_getInstanceVariable(rc, "_nsContent") != NULL]);
+}
+// 打标 / 取消（主线程）。spec nil = 取消（换回）。返回 "via=… main=#前->#后"（nil = 不是 RichTextView）
+NSString *WCGRichV2Mark(UIView *rich, NSDictionary *spec) {
+    static Class rc = nil;
+    if (!rc) rc = NSClassFromString(@"RichTextView");
+    if (!rc || ![rich isKindOfClass:rc]) return nil;
+    NSDictionary *old = objc_getAssociatedObject(rich, &kWCGRV2Key);
+    if (!spec) {
+        if (!old) return @"via=none";
+        objc_setAssociatedObject(rich, &kWCGRV2Key, nil, OBJC_ASSOCIATION_RETAIN);
+        @try { WCGRV2Restore(rich); } @catch (__unused NSException *e) {}
+        WCGRV2Redraw(rich);
+        return @"via=restore";
+    }
+    WCGRichColorInstall();
+    if (old && ![old isEqualToDictionary:spec]) { objc_setAssociatedObject(rich, &kWCGRV2Key, nil, OBJC_ASSOCIATION_RETAIN); @try { WCGRV2Restore(rich); } @catch (__unused NSException *e) {} old = nil; }
+    if (!old) objc_setAssociatedObject(rich, &kWCGRV2Key, [spec copy], OBJC_ASSOCIATION_RETAIN);
+    WCGRV2Dump(rich, spec[@"k"] ?: @"?");
+    NSString *main = nil, *via = nil;
+    @try { via = WCGRV2Apply(rich, spec, &main); } @catch (__unused NSException *e) { via = @"exc"; }
+    if (!old || via.length) WCGRV2Redraw(rich);
+    NSString *tsInfo = @"";
+    NSString *ts = spec[@"ts"];
+    if ([ts isKindOfClass:[NSString class]] && ts.length && (!old || via.length)) {   // 退群：哪些样式对象的文字含时间串（idx:类:文字）
+        NSMutableArray *hits = [NSMutableArray array];
+        NSString *content = WCGRV2Get(rich, "_nsContent");
+        if (![content isKindOfClass:[NSString class]]) content = nil;
+        NSArray *objs = WCGRV2StyleObjs(rich);
+        for (NSUInteger i = 0; i < objs.count && hits.count < 6; i++) {
+            NSString *st = nil;
+            @try { st = WCGRV2StyleText(objs[i], content); } @catch (__unused NSException *e) { st = nil; }
+            if (st.length && ([st rangeOfString:ts].location != NSNotFound || [ts rangeOfString:st].location != NSNotFound)) [hits addObject:[NSString stringWithFormat:@"%lu:%@:%@", (unsigned long)i, NSStringFromClass([objs[i] class]), st.length > 24 ? [st substringToIndex:24] : st]];
         }
-        free(m);
-        Ivar *iv = class_copyIvarList(c, &n);
-        for (unsigned i = 0; i < n && is.count < 60; i++) [is addObject:[NSString stringWithFormat:@"%s:%s", ivar_getName(iv[i]), ivar_getTypeEncoding(iv[i])]];
-        free(iv);
+        tsInfo = [NSString stringWithFormat:@" styles=%lu tsInContent=%d tsStyles=%@", (unsigned long)objs.count, content ? [content rangeOfString:ts].location != NSNotFound : -1, hits.count ? [hits componentsJoinedByString:@"|"] : @"none"];
     }
-    WCGDiagLog([NSString stringWithFormat:@"bubble text rich dump cls=%@ methods=%@ ivars=%@", NSStringFromClass([rich class]), [ms componentsJoinedByString:@" "], [is componentsJoinedByString:@" "]]);
-}
-// 把 rich 的正文色改成 want（want = nil：换回原正文色）；返回路径（没找到富文本 = nil）
-static NSString *WCGRichAttrApply(UIView *rich, UIColor *want) {
-    if (gWCGBubbleAttrBusy) return nil;
-    NSString *path = nil;
-    NSAttributedString *as = WCGRichAttrGet(rich, &path);
-    if (!as) return nil;
-    UIColor *mainC = nil;
-    NSString *mainHex = WCGAttrMainHex(as, &mainC);
-    UIColor *to = want ?: objc_getAssociatedObject(rich, &kWCGBubbleAttrOrigKey);
-    if (!to || !mainHex) return path;
-    if ([mainHex isEqualToString:WCGColorHex(to)]) return path;
-    if (want && !objc_getAssociatedObject(rich, &kWCGBubbleAttrOrigKey) && mainC) objc_setAssociatedObject(rich, &kWCGBubbleAttrOrigKey, mainC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    WCGRichAttrSet(rich, path, WCGAttrRecolor(as, mainHex, to));
-    return path;
-}
-// 微信重设文字：setter 运行时钩子（核对签名 v@:@），之后视图上记着要的颜色就再改一次
-static NSMutableDictionary<NSString *, NSValue *> *gWCGRichSetOrig;
-static void WCGRichSetHook(UIView *self, SEL _cmd, id v) {
-    IMP o = NULL;
-    for (Class c = object_getClass(self); c && !o; c = class_getSuperclass(c)) o = (IMP)[gWCGRichSetOrig[[NSString stringWithFormat:@"%@|%@", NSStringFromClass(c), NSStringFromSelector(_cmd)]] pointerValue];
-    if (o) ((void (*)(id, SEL, id))o)(self, _cmd, v);
-    if (gWCGBubbleAttrBusy) return;
-    UIColor *w = objc_getAssociatedObject(self, &kWCGBubbleAttrWantKey);
-    if (w) { @try { objc_setAssociatedObject(self, &kWCGBubbleAttrOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGRichAttrApply(self, w); } @catch (__unused NSException *e) {} }
-}
-static void WCGRichHookSetters(Class cls) {
-    if (!cls) return;
-    if (!gWCGRichSetOrig) gWCGRichSetOrig = [NSMutableDictionary dictionary];
-    NSMutableArray *sels = [NSMutableArray arrayWithObjects:@"setText:", @"setRichText:", nil];
-    for (NSString *n in WCGRichAttrProps()) [sels addObject:[NSString stringWithFormat:@"set%@%@:", [[n substringToIndex:1] uppercaseString], [n substringFromIndex:1]]];
-    NSMutableArray *ok = [NSMutableArray array];
-    for (NSString *sn in sels) {
-        SEL sel = NSSelectorFromString(sn);
-        Method m = class_getInstanceMethod(cls, sel);
-        if (!m || strcmp(method_getTypeEncoding(m) ?: "", "v24@0:8@16") != 0) continue;
-        // 方法真正定义在哪个类上就钩哪个类（UIKit 的不钩）
-        Class owner = cls;
-        for (Class c = cls; c; c = class_getSuperclass(c)) {
-            unsigned n = 0; BOOL has = NO;
-            Method *ml = class_copyMethodList(c, &n);
-            for (unsigned i = 0; i < n; i++) if (method_getName(ml[i]) == sel) { has = YES; break; }
-            free(ml);
-            if (has) { owner = c; break; }
-        }
-        NSString *on = NSStringFromClass(owner);
-        if ([on hasPrefix:@"UI"] || [on hasPrefix:@"_UI"] || [on hasPrefix:@"NS"]) continue;
-        NSString *k = [NSString stringWithFormat:@"%@|%@", on, sn];
-        if (gWCGRichSetOrig[k]) continue;
-        IMP orig = NULL;
-        @try { MSHookMessageEx(owner, sel, (IMP)WCGRichSetHook, &orig); } @catch (__unused NSException *e) { orig = NULL; }
-        if (orig) { gWCGRichSetOrig[k] = [NSValue valueWithPointer:(const void *)orig]; [ok addObject:k]; }
-    }
-    WCGDiagLog([NSString stringWithFormat:@"bubble text rich setter hooks %@", ok.count ? [ok componentsJoinedByString:@","] : @"none"]);
-}
-// 对外：改 / 换回 rich 的正文色，记着要的颜色（setter 钩子用）；诊断路径 + 0.5 秒后是否还在
-static void WCGRichColorize(UIView *rich, UIColor *want) {
-    static BOOL hooked = NO;
-    if (want && !hooked) { hooked = YES; WCGRichDumpOnce(rich); @try { WCGRichHookSetters([rich class]); } @catch (__unused NSException *e) {} }
-    objc_setAssociatedObject(rich, &kWCGBubbleAttrWantKey, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSString *path = WCGRichAttrApply(rich, want);
-    if (!want) { objc_setAssociatedObject(rich, &kWCGBubbleAttrOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
-    static int logN = 0;
-    if (logN < 4) {
-        logN++;
-        WCGDiagLog([NSString stringWithFormat:@"bubble text attr path=%@ want=%@", path ?: @"none", WCGColorHex(want)]);
-        __weak UIView *wr = rich;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UIView *r = wr;
-            if (!r) return;
-            NSString *p2 = nil;
-            NSAttributedString *as = WCGRichAttrGet(r, &p2);
-            NSString *h = as ? WCGAttrMainHex(as, NULL) : @"-";
-            WCGDiagLog([NSString stringWithFormat:@"bubble text attr stuck=%d main=%@ want=%@ path=%@", [h isEqualToString:WCGColorHex(want)], h, WCGColorHex(want), p2 ?: @"none"]);
-        });
-    }
+    return [NSString stringWithFormat:@"via=%@ main=%@%@", via.length ? via : (old ? @"same" : @"mark"), main ?: @"-", tsInfo];
 }
 // 0.1-2d：设了「气泡文字颜色」（浅色 / 深色，按 cell 的 userInterfaceStyle 选，和气泡玻璃 / 染色同一个 dark）→ 我的和对方的文字都用它；
 // 自动 → 我的气泡照 0.1-2c 按亮度选黑 / 白（浓度固定 0.35 / 0.42），对方的换回微信原色。
@@ -475,34 +616,15 @@ static BOOL WCGBubbleTextLogOK(void) {
     return NO;
 }
 static void WCGBubbleTextColor(UIView *cell, BOOL want, BOOL dark, BOOL isSelf) {
+    // 0.1-2h 第 1 项：只走 RichTextView 颜色槽（WCGRichV2Mark）；0.1-2e～2g 的富文本 / setTextColor / CoreText 路删掉（诊断证实全是空的）
     UIView *rich = WCGBubbleRichOf(cell);
     UIColor *custom = want ? (dark ? WCGBubbleTextCustomDark() : WCGBubbleTextCustomLight()) : nil;
     if (!rich) { if (custom && WCGBubbleTextLogOK()) WCGDiagLog([NSString stringWithFormat:@"bubble text no rich cell=%@", NSStringFromClass([cell class])]); return; }
-    UIColor *orig = objc_getAssociatedObject(rich, &kWCGBubbleTextOrigKey);
-    if (!custom) {
-        if (orig) { @try { WCGBubbleTextSet(rich, orig); } @catch (__unused NSException *e) {} objc_setAssociatedObject(rich, &kWCGBubbleTextOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        if (objc_getAssociatedObject(rich, &kWCGBubbleAttrWantKey) || objc_getAssociatedObject(rich, &kWCGBubbleAttrOrigKey)) { @try { WCGRichColorize(rich, nil); } @catch (__unused NSException *e) {} }   // 0.1-2e：富文本换回
-        return;
-    }
-    NSString *p0 = nil;
-    NSAttributedString *as0 = nil;
-    @try { as0 = WCGRichAttrGet(rich, &p0); } @catch (__unused NSException *e) { as0 = nil; }
-    NSString *before = as0 ? WCGAttrMainHex(as0, NULL) : @"-";
-    BOOL already = [before isEqualToString:WCGColorHex(custom)] && objc_getAssociatedObject(rich, &kWCGBubbleAttrWantKey) != nil;
-    @try { WCGRichColorize(rich, custom); } @catch (__unused NSException *e) {}   // 0.1-2e 第 2 项：富文本正文色（真正画出来的）
-    UIColor *cur = WCGBubbleTextGet(rich);
-    NSString *via = @"same";
-    if (!(cur && [cur isEqual:custom])) {
-        if (!orig && cur) objc_setAssociatedObject(rich, &kWCGBubbleTextOrigKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        via = nil;
-        @try { via = WCGBubbleTextSet(rich, custom); } @catch (__unused NSException *e) { via = nil; }
-    }
-    if (already || !WCGBubbleTextLogOK()) return;   // 已经是这个颜色（每次布局都会进来）：不记
-    NSString *p1 = nil;
-    NSAttributedString *as1 = nil;
-    @try { as1 = WCGRichAttrGet(rich, &p1); } @catch (__unused NSException *e) { as1 = nil; }
-    WCGDiagLog([NSString stringWithFormat:@"bubble text apply cls=%@ self=%d dark=%d want=%@ path=%@ main=%@->%@ tc=%@", NSStringFromClass([rich class]), isSelf, dark, WCGColorHex(custom), p1 ?: (p0 ?: @"none"), before,
-        as1 ? WCGAttrMainHex(as1, NULL) : @"-", via ?: @"none"]);
+    NSString *r = nil;
+    @try { r = WCGRichV2Mark(rich, custom ? @{@"k": @"b", @"c": custom} : nil); } @catch (__unused NSException *e) { r = @"via=exc"; }
+    if (!r) { if (custom && WCGBubbleTextLogOK()) WCGDiagLog([NSString stringWithFormat:@"bubble text v2 not RichTextView cls=%@", NSStringFromClass([rich class])]); return; }
+    if (!custom || [r hasPrefix:@"via=same"] || [r hasPrefix:@"via=none"] || !WCGBubbleTextLogOK()) return;
+    WCGDiagLog([NSString stringWithFormat:@"bubble text v2 %@ self=%d dark=%d want=%@", r, isSelf, dark, WCGColorHex(custom)]);
 }
 // 0.1-2f 第 4 项：文字 cell 每次布局最先调（跟玻璃 / 圆角开关无关）
 static void WCGBubbleTextSync(UIView *cell) {
@@ -513,287 +635,30 @@ static void WCGBubbleTextSync(UIView *cell) {
     @try { id vm = [(CommonMessageCellView *)cell viewModel]; if (vm) isSender = [(BaseMessageViewModel *)vm isSender]; } @catch (__unused id e) {}
     WCGBubbleTextColor(cell, YES, dark, isSender);   // 没设颜色 = 换回（以前改过的话）
 }
-// ================= 0.1-2g 第 1 项：文字颜色在「排版时」改（RichTextView 自己的排版 / 绘制入口）=================
-// 0.1-2f 还是布局后改 RichTextView 存的富文本 / textColor，微信一重画（异步绘制任务按它自己的 content + styles 重新排版）就被盖回去。
-// 现在改在源头：RichTextView（头文件：异步渲染 layerClass + newAsyncDisplayTask）的这些入口在执行期间，本线程挂一个「上色上下文」：
-//   setContent: / setArrStyles:withContent: / setContent:TargetParserString: / setAttributedText: / layoutSubviews / newAsyncDisplayTask
-//   （异步任务的 display 块也包一层，后台线程画的时候同样挂着）/ drawRect: / displayLayer:；方法都运行时核对签名，没有就跳过；
-// 上下文挂着时，CoreText 的 CTFramesetterCreateWithAttributedString / CTTypesetterCreateWithAttributedString / CTLineCreateWithAttributedString
-//   （dlsym + MSHookFunction，不链 CoreText）拿到的富文本先改色再交给原函数：
-//   • 文字消息（祖先是 TextMessageCellView）：正文色（字数最多的那种前景色，无色段也算）→ WCGlowBubbleTextColorLight/Dark（按特征深浅），
-//     有 NSLink 的段 / 别的颜色（@ 人、网址、高亮）不动；我的和对方的同一个颜色（只有这两个键）；
-//   • 退群提示（祖先是系统消息 cell，消息是我们记着的 10002 提示）：交给 WCGLeaveRecolorAS（LeaveMonitor.xm，按记录里的名字 / 时间串分段）。
-// 上下文在主线程算（找祖先 cell、读偏好），异步 display 块里用的是创建任务时算好的那份。没设任何颜色 = 不挂上下文（原样）。
-// 原来布局后的那条路（WCGBubbleTextSync → 富文本 ivar / setTextColor）留着当后备。设置改了 → WCGRichColorChanged()：发通知
-//   kWCGRichColorChangedNote，聊天页可见 RichTextView 标「要重排」（下次 set* 先喂一次空内容破掉它的缓存）+ setNeedsDisplay，表格 reloadData。
-// 诊断：`rich color hooks ct=… rv=…`（装的时候一次）；`bubble text apply via=<入口> self= main=#前->#后`、`leave tip color via=<入口> …`（各 3 秒最多一行）。
-static __thread const void *gWCGRCCtx = NULL;       // 本线程当前的上色上下文（NSDictionary，调用方的栈上强引用保活）
-static __thread const char *gWCGRCVia = NULL;       // 当前入口名（诊断）
-static BOOL gWCGRCInstalled = NO;
-static char kWCGRCDirtyKey;                          // RichTextView 上：设置改了，下次 set* 先破缓存
-static NSMutableDictionary<NSString *, NSValue *> *gWCGRCOrig;   // 「类|方法」→ 原 IMP
-static IMP WCGRCOrigFor(id self, SEL _cmd) {
-    for (Class c = object_getClass(self); c; c = class_getSuperclass(c)) {
-        NSValue *v = gWCGRCOrig[[NSString stringWithFormat:@"%s|%s", class_getName(c), sel_getName(_cmd)]];
-        if (v) return (IMP)v.pointerValue;
-    }
-    return NULL;
-}
-static BOOL WCGRCAnyLeaveColor(void) {
+// 0.1-2h：设置改了（气泡文字颜色 / 退群提示颜色）→ 装钩子（有颜色才装）+ 可见 cell 重新布局（布局时重新打标 / 取消）+ reloadData
+static BOOL WCGRV2AnyLeaveColor(void) {
     if (!WCGLeaveMonitorEnabled()) return NO;
     for (NSInteger p = 0; p < 3; p++) for (int d = 0; d < 2; d++) { id v = WCGPrefCachedObject(WCGLeaveColorKey(p, d)); if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return YES; }
     return NO;
 }
-// 主线程：rich 该用的上色上下文（nil = 不改）
-static NSDictionary *WCGRCCtxFor(UIView *rich) {
-    if (![rich isKindOfClass:[UIView class]]) return nil;
-    BOOL anyB = WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil;
-    if (anyB) {
-        static Class textCls = nil;
-        if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
-        UIView *cell = nil;
-        int d = 0;
-        for (UIView *v = rich.superview; v && d < 8 && textCls; v = v.superview, d++) if ([v isKindOfClass:textCls]) { cell = v; break; }
-        if (cell) {
-            BOOL dark = cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-            UIColor *c = dark ? WCGBubbleTextCustomDark() : WCGBubbleTextCustomLight();
-            if (!c) return nil;
-            BOOL isSelf = NO;
-            @try { id vm = [(CommonMessageCellView *)cell viewModel]; if (vm) isSelf = [(BaseMessageViewModel *)vm isSender]; } @catch (__unused id e) {}
-            return @{@"k": @"b", @"c": c, @"self": @(isSelf), @"dark": @(dark)};
-        }
-    }
-    if (WCGRCAnyLeaveColor()) return WCGLeaveRichCtx(rich);
-    return nil;
-}
-static BOOL WCGRCLogOK(CFTimeInterval *last) {
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now - *last < 3) return NO;
-    *last = now; return YES;
-}
-// 改色（任何线程）；返回 nil = 不用换
-static NSAttributedString *WCGRCRecolor(NSAttributedString *as, NSDictionary *ctx) {
-    if (![as isKindOfClass:[NSAttributedString class]] || !as.length) return nil;
-    const char *via = gWCGRCVia ?: "?";
-    if ([ctx[@"k"] isEqualToString:@"l"]) return WCGLeaveRecolorAS(as, ctx, via);
-    UIColor *want = ctx[@"c"];
-    if (!want) return nil;
-    UIColor *mainC = nil;
-    NSString *mainHex = WCGAttrMainHex(as, &mainC);
-    NSString *wantHex = WCGColorHex(want);
-    if (!mainHex || [mainHex isEqualToString:wantHex]) return nil;
-    NSAttributedString *out = WCGAttrRecolor(as, mainHex, want);
-    static CFTimeInterval last = 0;
-    if (WCGRCLogOK(&last)) WCGDiagLog([NSString stringWithFormat:@"bubble text apply via=%s self=%d dark=%d main=%@->%@ len=%lu", via, [ctx[@"self"] boolValue], [ctx[@"dark"] boolValue], mainHex, WCGAttrMainHex(out, NULL), (unsigned long)as.length]);
-    return out;
-}
-// CoreText 三个入口（同一个签名：一个 CFAttributedStringRef 进、一个 CF 对象出）
-typedef const void *(*WCGRCCTFn)(CFAttributedStringRef);
-static WCGRCCTFn gWCGRCOrigFS = NULL, gWCGRCOrigTS = NULL, gWCGRCOrigLine = NULL;
-static const void *WCGRCCTCall(WCGRCCTFn o, CFAttributedStringRef s) {
-    const void *ctxp = gWCGRCCtx;
-    if (!ctxp || !s || !o) return o ? o(s) : NULL;
-    const void *r = NULL;
-    gWCGRCCtx = NULL;   // 改色期间不再进来
-    @autoreleasepool {
-        NSAttributedString *n = nil;
-        @try { n = WCGRCRecolor((__bridge NSAttributedString *)s, (__bridge NSDictionary *)ctxp); } @catch (__unused NSException *e) { n = nil; }
-        r = o(n ? (__bridge CFAttributedStringRef)n : s);
-    }
-    gWCGRCCtx = ctxp;
-    return r;
-}
-static const void *WCGRCHookFS(CFAttributedStringRef s) { return WCGRCCTCall(gWCGRCOrigFS, s); }
-static const void *WCGRCHookTS(CFAttributedStringRef s) { return WCGRCCTCall(gWCGRCOrigTS, s); }
-static const void *WCGRCHookLine(CFAttributedStringRef s) { return WCGRCCTCall(gWCGRCOrigLine, s); }
-// 挂上下文执行一段（主线程入口用）
-#define WCG_RC_WITH(SELF, VIA, ...) do { \
-    NSDictionary *rcctx_ = nil; @try { rcctx_ = WCGRCCtxFor((UIView *)(SELF)); } @catch (__unused NSException *e) { rcctx_ = nil; } \
-    const void *rcprev_ = gWCGRCCtx; const char *rcpv_ = gWCGRCVia; \
-    if (rcctx_) { gWCGRCCtx = (__bridge const void *)rcctx_; gWCGRCVia = (VIA); } \
-    __VA_ARGS__; \
-    gWCGRCCtx = rcprev_; gWCGRCVia = rcpv_; \
-} while (0)
-// 设置改了：先喂一次空内容破掉 RichTextView 的排版缓存（只在标了「要重排」的视图上、只一次）
-static BOOL WCGRCTakeDirty(id self) {
-    if (!objc_getAssociatedObject(self, &kWCGRCDirtyKey)) return NO;
-    objc_setAssociatedObject(self, &kWCGRCDirtyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return YES;
-}
-static void WCGRCHookSet1(id self, SEL _cmd, id a) {
-    IMP o = WCGRCOrigFor(self, _cmd);
-    if (!o) return;
-    WCG_RC_WITH(self, sel_getName(_cmd), {
-        if (a && WCGRCTakeDirty(self)) ((void (*)(id, SEL, id))o)(self, _cmd, [a isKindOfClass:[NSAttributedString class]] ? [[NSAttributedString alloc] initWithString:@" "] : @" ");
-        ((void (*)(id, SEL, id))o)(self, _cmd, a);
-    });
-}
-static void WCGRCHookSet2(id self, SEL _cmd, id a, id b) {
-    IMP o = WCGRCOrigFor(self, _cmd);
-    if (!o) return;
-    WCG_RC_WITH(self, sel_getName(_cmd), { ((void (*)(id, SEL, id, id))o)(self, _cmd, a, b); });
-}
-static BOOL WCGRCHookSet2B(id self, SEL _cmd, id a, id b) {
-    IMP o = WCGRCOrigFor(self, _cmd);
-    if (!o) return NO;
-    BOOL r = NO;
-    WCG_RC_WITH(self, sel_getName(_cmd), { r = ((BOOL (*)(id, SEL, id, id))o)(self, _cmd, a, b); });
-    return r;
-}
-static void WCGRCHookPass1(id self, SEL _cmd, id a) {
-    IMP o = WCGRCOrigFor(self, _cmd);
-    if (!o) return;
-    WCG_RC_WITH(self, sel_getName(_cmd), { ((void (*)(id, SEL, id))o)(self, _cmd, a); });
-}
-static void WCGRCHookVoid0(id self, SEL _cmd) {
-    IMP o = WCGRCOrigFor(self, _cmd);
-    if (!o) return;
-    WCG_RC_WITH(self, sel_getName(_cmd), { ((void (*)(id, SEL))o)(self, _cmd); });
-}
-static void WCGRCHookDrawRect(id self, SEL _cmd, CGRect r) {
-    IMP o = WCGRCOrigFor(self, _cmd);
-    if (!o) return;
-    WCG_RC_WITH(self, "drawRect:", { ((void (*)(id, SEL, CGRect))o)(self, _cmd, r); });
-}
-// 块的签名（Block ABI：flags 第 30 位 = 有签名，第 25 位 = 有 copy/dispose）
-static const char *WCGRCBlockSig(id blk) {
-    struct WCGBlk { void *isa; int flags; int reserved; void *invoke; struct { unsigned long r, size; const void *rest[]; } *desc; };
-    struct WCGBlk *b = (__bridge struct WCGBlk *)blk;
-    if (!b || !(b->flags & (1 << 30)) || !b->desc) return NULL;
-    int i = (b->flags & (1 << 25)) ? 2 : 0;
-    return (const char *)b->desc->rest[i];
-}
-typedef void (^WCGRCDisplayBlk)(CGContextRef, CGSize, BOOL (^)(void));
-static id WCGRCHookTask(id self, SEL _cmd) {
-    IMP o = WCGRCOrigFor(self, _cmd);
-    if (!o) return nil;
-    __block id task = nil;
-    WCG_RC_WITH(self, "newAsyncDisplayTask", { task = ((id (*)(id, SEL))o)(self, _cmd); });
-    NSDictionary *ctx = nil;
-    @try { ctx = WCGRCCtxFor((UIView *)self); } @catch (__unused NSException *e) { ctx = nil; }
-    if (!ctx || !task) return task;
-    @try {
-        SEL g = NSSelectorFromString(@"display"), s = NSSelectorFromString(@"setDisplay:");
-        if (![task respondsToSelector:g] || ![task respondsToSelector:s]) return task;
-        id blk = ((id (*)(id, SEL))objc_msgSend)(task, g);
-        const char *sig = blk ? WCGRCBlockSig(blk) : NULL;
-        if (!sig || sig[0] != 'v' || !strstr(sig, "CGContext")) {
-            static BOOL said = NO;
-            if (!said) { said = YES; WCGDiagLog([NSString stringWithFormat:@"rich color task display sig=%s (not wrapped) task=%@", sig ?: "none", NSStringFromClass([task class])]); }
-            return task;
-        }
-        WCGRCDisplayBlk orig = blk;
-        WCGRCDisplayBlk wrap = ^(CGContextRef c, CGSize sz, BOOL (^ic)(void)) {
-            const void *prev = gWCGRCCtx; const char *pv = gWCGRCVia;
-            gWCGRCCtx = (__bridge const void *)ctx; gWCGRCVia = "asyncDisplay";
-            orig(c, sz, ic);
-            gWCGRCCtx = prev; gWCGRCVia = pv;
-        };
-        ((void (*)(id, SEL, id))objc_msgSend)(task, s, wrap);
-    } @catch (__unused NSException *e) {}
-    return task;
-}
-// 编码比较时去掉偏移数字
-static NSString *WCGRCEncNoDigits(const char *e) {
-    NSMutableString *m = [NSMutableString string];
-    for (const char *p = e; p && *p; p++) if (*p < '0' || *p > '9') [m appendFormat:@"%c", *p];
-    return m;
-}
-static NSString *WCGRCHookOne(Class cls, NSString *sn, NSArray<NSString *> *encs, IMP repl) {
-    SEL sel = NSSelectorFromString(sn);
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return nil;
-    NSString *enc = WCGRCEncNoDigits(method_getTypeEncoding(m));
-    if (![encs containsObject:enc]) return [NSString stringWithFormat:@"%@(enc %@)", sn, enc];
-    Class owner = nil;
-    for (Class c = cls; c && !owner; c = class_getSuperclass(c)) {
-        unsigned n = 0;
-        Method *ml = class_copyMethodList(c, &n);
-        for (unsigned i = 0; i < n; i++) if (method_getName(ml[i]) == sel) { owner = c; break; }
-        free(ml);
-    }
-    NSString *on = NSStringFromClass(owner);
-    if (!owner || [on hasPrefix:@"UI"] || [on hasPrefix:@"_UI"] || [on hasPrefix:@"NS"] || [on hasPrefix:@"CA"]) return nil;
-    NSString *k = [NSString stringWithFormat:@"%@|%@", on, sn];
-    if (gWCGRCOrig[k]) return nil;
-    IMP orig = NULL;
-    @try { MSHookMessageEx(owner, sel, repl, &orig); } @catch (__unused NSException *e) { orig = NULL; }
-    if (!orig) return nil;
-    gWCGRCOrig[k] = [NSValue valueWithPointer:(const void *)orig];
-    return k;
-}
-static void WCGRCReloadVisible(void) {
-    @try {
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            UIViewController *chat = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
-            UITableView *tv = chat.isViewLoaded ? WCGFindTableView(chat.view) : nil;
-            if (!tv) continue;
-            Class rc = NSClassFromString(@"RichTextView");
-            for (UITableViewCell *cell in tv.visibleCells) {
-                NSMutableArray *st = [NSMutableArray arrayWithObject:cell.contentView];
-                int n = 0;
-                while (st.count && n++ < 200) {
-                    UIView *v = st.lastObject; [st removeLastObject];
-                    if (rc && [v isKindOfClass:rc]) { objc_setAssociatedObject(v, &kWCGRCDirtyKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [v setNeedsLayout]; [v setNeedsDisplay]; [v.layer setNeedsDisplay]; continue; }
-                    [st addObjectsFromArray:v.subviews];
-                }
-            }
-            [tv reloadData];
-        }
-    } @catch (__unused NSException *e) {}
-}
-void WCGRichColorInstall(void) {
-    if (gWCGRCInstalled) return;
-    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ WCGRichColorInstall(); }); return; }
-    Class rc = NSClassFromString(@"RichTextView");
-    if (!rc) return;
-    gWCGRCInstalled = YES;
-    gWCGRCOrig = [NSMutableDictionary dictionary];
-    NSMutableArray *ct = [NSMutableArray array], *rv = [NSMutableArray array];
-    struct { const char *name; WCGRCCTFn *orig; void *repl; } fns[] = {
-        {"CTFramesetterCreateWithAttributedString", &gWCGRCOrigFS, (void *)WCGRCHookFS},
-        {"CTTypesetterCreateWithAttributedString", &gWCGRCOrigTS, (void *)WCGRCHookTS},
-        {"CTLineCreateWithAttributedString", &gWCGRCOrigLine, (void *)WCGRCHookLine},
-    };
-    for (size_t i = 0; i < sizeof(fns) / sizeof(fns[0]); i++) {
-        void *sym = dlsym(RTLD_DEFAULT, fns[i].name);
-        if (!sym) continue;
-        void *o = NULL;
-        MSHookFunction(sym, fns[i].repl, &o);
-        if (o) { *fns[i].orig = (WCGRCCTFn)o; [ct addObject:[NSString stringWithUTF8String:fns[i].name + 2]]; }
-    }
-    NSArray *specs = @[
-        @[@"setContent:", @[@"v@:@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet1]],
-        @[@"setAttributedText:", @[@"v@:@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet1]],
-        @[@"setArrStyles:withContent:", @[@"v@:@@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet2]],
-        @[@"setContent:TargetParserString:", @[@"B@:@@", @"c@:@@"], [NSValue valueWithPointer:(const void *)WCGRCHookSet2B]],
-        @[@"layoutSubviews", @[@"v@:"], [NSValue valueWithPointer:(const void *)WCGRCHookVoid0]],
-        @[@"forceDisplayInSync", @[@"v@:"], [NSValue valueWithPointer:(const void *)WCGRCHookVoid0]],
-        @[@"newAsyncDisplayTask", @[@"@@:"], [NSValue valueWithPointer:(const void *)WCGRCHookTask]],
-        @[@"drawRect:", @[@"v@:{CGRect={CGPoint=dd}{CGSize=dd}}"], [NSValue valueWithPointer:(const void *)WCGRCHookDrawRect]],
-        @[@"displayLayer:", @[@"v@:@"], [NSValue valueWithPointer:(const void *)WCGRCHookPass1]],
-    ];
-    for (NSArray *sp in specs) {
-        NSString *r = nil;
-        @try { r = WCGRCHookOne(rc, sp[0], sp[1], (IMP)[sp[2] pointerValue]); } @catch (__unused NSException *e) { r = nil; }
-        if (r) [rv addObject:r];
-    }
-    WCGDiagLog([NSString stringWithFormat:@"rich color hooks ct=%@ rv=%@", ct.count ? [ct componentsJoinedByString:@","] : @"none", rv.count ? [rv componentsJoinedByString:@","] : @"none"]);
-    [[NSNotificationCenter defaultCenter] addObserverForName:kWCGRichColorChangedNote object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { WCGRCReloadVisible(); }];
-    WCGRCReloadVisible();   // 已经排好的那几条重排一次
-}
-// 设置改了（气泡文字颜色 / 退群提示颜色）：没装就装（有颜色才装），再发通知重排可见消息
 void WCGRichColorChanged(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        BOOL any = WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil || WCGRCAnyLeaveColor();
-        if (any && !gWCGRCInstalled) { WCGRichColorInstall(); return; }   // 装完自己会重排
-        if (gWCGRCInstalled) [[NSNotificationCenter defaultCenter] postNotificationName:kWCGRichColorChangedNote object:nil];
+        if (WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil || WCGRV2AnyLeaveColor()) WCGRichColorInstall();
+        @try {
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                UIViewController *chat = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                UITableView *tv = chat.isViewLoaded ? WCGFindTableView(chat.view) : nil;
+                if (!tv) continue;
+                for (UITableViewCell *cell in tv.visibleCells) [cell setNeedsLayout];
+                [tv reloadData];
+            }
+        } @catch (__unused NSException *e) {}
     });
 }
 // 启动时：设过颜色就装（WCGLazyHooksCheck 调）
 void WCGRichColorInstallIfNeeded(void) {
-    if (gWCGRCInstalled) return;
-    if (WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil || WCGRCAnyLeaveColor()) WCGRichColorInstall();
+    if (gWCGRV2Installed) return;
+    if (WCGBubbleTextCustomLight() != nil || WCGBubbleTextCustomDark() != nil || WCGRV2AnyLeaveColor()) WCGRichColorInstall();
 }
 static UIVisualEffectView *WCGBubbleGlassMake(UIColor *tint, NSString **via) {
     UIVisualEffect *eff = nil;

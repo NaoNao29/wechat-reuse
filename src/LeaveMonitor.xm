@@ -251,8 +251,8 @@ static void WCGLeaveInsertTip(NSString *group, NSArray<NSString *> *leavers) {
 //     重新注入 / 重签后不再重放旧的退群。
 //   - 第一次见到一个群（装上之后 / 刚进监控范围）：只记基线，不提示；建基线后 60 秒内的减少也只更新基线（启动时缓存列表 → 服务器列表）。
 //   - 只有「在持久基线里、新列表里没有、还没报过」的人才算；一次少 >10 且 >50% 视为半份列表，跳过且不动基线。
-//   - 刚出现（不在基线里）不到 60 秒又不见了 = 缓存列表的瞬时状态，不算。已报过的人重新出现：要连续在列表里 60 秒才从已报名单拿掉
-//     （60 秒内又不见了 = 瞬时，不再提示）。
+//   - 刚出现（不在基线里）不到 3 秒又不见了 = 瞬时，不算（0.1-2h；以前 60 秒）。已报过的人重新出现满 3 秒（回调时或又不见了的那次回调时判断）
+//     就从已报名单拿掉，再退照报（0.1-2h；以前要在之后某次回调时满 60 秒）。
 //   - 算出来的人先挂起 3 秒（主线程），到时还不在最新列表里才插提示并记进已报名单；期间回来的取消。
 //   - 基线 = 处理完之后的最新列表。设置页「重新开始记录」清空全部基线和已报名单（WCGLeaveResetRecord）。
 static NSMutableDictionary<NSString *, NSMutableDictionary *> *gWCGLeaveStore = nil;   // 群 → {m: NSMutableSet, r: NSMutableSet, t0: NSNumber(epoch)}
@@ -384,19 +384,29 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
         } else if (left.count > 10 && left.count * 2 > base.count) {
             logLine = [NSString stringWithFormat:@"leave skip partial src=%@ group=%@ base=%lu new=%lu left=%lu", src, group, (unsigned long)base.count, (unsigned long)newSet.count, (unsigned long)left.count];
         } else {
-            // 新加进来的人记时间（60 秒内又不见了 = 瞬时）
+            // 0.1-2h 第 4 项：设备诊断：同一个人退了又进、再退，每次都是 `left=1 reported=0 transient=1 pend=0`（群 43103601046），第二次退群永远不提示。
+            //   原因：新加进来的人 60 秒内又不见了一律算瞬时；已报的人要在「之后某次回调」时已经回来满 60 秒才从已报名单拿掉（微信只在列表变时回调，
+            //   下一次回调往往就是他又退了 → 还在已报名单里）。现在都跟 3 秒确认对齐：
+            //   • 新加进来的人在场 < 3 秒又不见了才算瞬时；
+            //   • 已报的人回来了记下时间；这次又不在了、而且回来已经 ≥ 3 秒 → 从已报名单拿掉，当新的退群候选（再挂起 3 秒确认）；回来 < 3 秒又不在 = 瞬时。
+            //   严格子集才算退群（换了一份列表静默换基线）照旧。诊断 `leave hit … rejoin=` 和 `leave decide group= u=… in=秒 -> cand|transient|reported`。
             NSMutableSet *added = [newSet mutableCopy];
             [added minusSet:base];
             for (NSString *u in added) gWCGLeaveAdded[[NSString stringWithFormat:@"%@|%@", group, u]] = @(mono);
-            for (NSString *k in [gWCGLeaveAdded allKeys]) if (mono - gWCGLeaveAdded[k].doubleValue > 60) [gWCGLeaveAdded removeObjectForKey:k];
-            // 已报的人：重新出现要连续 60 秒才从已报名单拿掉；又不见了就当瞬时
+            for (NSString *k in [gWCGLeaveAdded allKeys]) if (mono - gWCGLeaveAdded[k].doubleValue > 600) [gWCGLeaveAdded removeObjectForKey:k];
+            NSMutableArray *decide = [NSMutableArray array];
+            NSString *(^sh)(NSString *) = ^NSString *(NSString *u) { return u.length > 6 ? [[u substringToIndex:6] stringByAppendingString:@"…"] : u; };   // 诊断里只留用户名前 6 位
+            NSUInteger rejoinN = 0;
             for (NSString *u in [rep allObjects]) {
                 NSString *k = [NSString stringWithFormat:@"%@|%@", group, u];
+                NSNumber *t = gWCGLeaveBack[k];
                 if ([newSet containsObject:u]) {
-                    NSNumber *t = gWCGLeaveBack[k];
                     if (!t) gWCGLeaveBack[k] = @(mono);
-                    else if (mono - t.doubleValue >= 60) { [rep removeObject:u]; [gWCGLeaveBack removeObjectForKey:k]; dirty = YES; }
-                } else [gWCGLeaveBack removeObjectForKey:k];
+                    else if (mono - t.doubleValue >= 3) { [rep removeObject:u]; [gWCGLeaveBack removeObjectForKey:k]; dirty = YES; rejoinN++; }   // 回来满 3 秒：下次退群照报
+                } else {
+                    if (t && mono - t.doubleValue >= 3) { [rep removeObject:u]; dirty = YES; rejoinN++; if (decide.count < 6) [decide addObject:[NSString stringWithFormat:@"%@ back=%.1fs->unreport", sh(u), mono - t.doubleValue]]; }
+                    [gWCGLeaveBack removeObjectForKey:k];
+                }
             }
             NSMutableSet *cands = [left mutableCopy];
             [cands minusSet:rep];
@@ -404,8 +414,11 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
             NSUInteger transient = 0;
             for (NSString *u in [cands allObjects]) {
                 NSNumber *t = gWCGLeaveAdded[[NSString stringWithFormat:@"%@|%@", group, u]];
-                if (t && mono - t.doubleValue < 60) { [cands removeObject:u]; transient++; }
+                double in = t ? mono - t.doubleValue : -1;
+                if (t && in < 3) { [cands removeObject:u]; transient++; }
+                if (decide.count < 6) [decide addObject:[NSString stringWithFormat:@"%@ in=%@->%@", sh(u), t ? [NSString stringWithFormat:@"%.1fs", in] : @"base", (t && in < 3) ? @"transient" : @"cand"]];
             }
+            for (NSString *u in left) if ([rep containsObject:u] && decide.count < 6) [decide addObject:[NSString stringWithFormat:@"%@ ->reported", sh(u)]];
             BOOL settle = epoch - [e[@"t0"] doubleValue] < 60;
             if (![base isEqualToSet:newSet]) { [base setSet:newSet]; dirty = YES; }   // 基线 = 最新列表
             if (settle && cands.count) {
@@ -419,8 +432,10 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
                 candN = cands.count;
             }
             if (left.count || transient)
-                logLine = logLine ?: [NSString stringWithFormat:@"leave hit src=%@ group=%@ old=%lu base=%lu new=%lu left=%lu reported=%lu transient=%lu pend=%lu", src, group, (unsigned long)oldL.count,
-                    (unsigned long)(base.count - added.count + left.count), (unsigned long)newSet.count, (unsigned long)left.count, (unsigned long)repN, (unsigned long)transient, (unsigned long)candN];
+                logLine = logLine ?: [NSString stringWithFormat:@"leave hit src=%@ group=%@ old=%lu base=%lu new=%lu left=%lu reported=%lu transient=%lu rejoin=%lu pend=%lu | leave decide %@", src, group, (unsigned long)oldL.count,
+                    (unsigned long)(base.count - added.count + left.count), (unsigned long)newSet.count, (unsigned long)left.count, (unsigned long)repN, (unsigned long)transient, (unsigned long)rejoinN, (unsigned long)candN,
+                    [decide componentsJoinedByString:@"; "]];
+            else if (rejoinN) logLine = logLine ?: [NSString stringWithFormat:@"leave rejoin group=%@ n=%lu (unreported after >=3s back)", group, (unsigned long)rejoinN];
         }
     }
     os_unfair_lock_unlock(&gWCGLeaveLock);
@@ -650,48 +665,18 @@ static void WCGLeaveRenderVerdict(NSString *content, BOOL ok, UIView *mv, UITabl
 }
 // UITableViewCell layoutSubviews 调（退群监控开着才进来）；系统消息视图布局钩子也调
 
-// ---------- 退群提示上色：布局后改文字颜色（名字=链接色段，其他=正文段，时间=记录里的时间串）----------
+// ================= 0.1-2h 第 2 项：退群提示颜色 = RichTextView 颜色槽（和气泡同一套 WCGRichV2Mark）=================
+// 0.1-2g 设备诊断：一行 `leave tip color` 都没有（靠的是没装上的 CoreText 钩子）。诊断证实提示 cell = SystemMessageCellView，
+// 里面是 RichTextView（`leave tip 10002 render ok … RichTextView{{169, 2}, {102, 40}}`）。现在布局时给它打标：
+//   正文色（颜色第 2 项）→ oTextColor 槽，名字色（第 0 项）→ linkColor 槽（setLinkColor: + getter），时间色（第 1 项）→ 文字含时间串的样式对象的颜色 ivar（猜的，
+//   样式类没 dump 过；诊断里 tsStyles= 列出哪些样式含时间串）。UILabel（带富文本）时：按记录的名字 / 时间串分段改富文本颜色。
+//   颜色全没设 = 取消打标（换回）。按 rich 的特征深浅，深色没设退回浅色。
+// 诊断 `leave tip color v2 cls= text=#… name=#… time=#… ts= via=… main=… tsStyles=…`（变了才记，3 秒最多一行）；`rich v2 dump tag=l …`（一次）。
 static UIColor *WCGLeaveHexColor(NSString *hex) {
     if (![hex hasPrefix:@"#"] || hex.length < 7) return nil;
     unsigned v = 0; [[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&v];
     return [UIColor colorWithRed:((v >> 16) & 255) / 255.0 green:((v >> 8) & 255) / 255.0 blue:(v & 255) / 255.0 alpha:1];
 }
-static UIColor *WCGLeavePartColor(NSInteger part, UIView *v) {
-    BOOL dark = v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:WCGLeaveColorKey(part, dark)];
-    if (!hex.length && dark) hex = [[NSUserDefaults standardUserDefaults] stringForKey:WCGLeaveColorKey(part, NO)];
-    return WCGLeaveHexColor(hex);
-}
-static void WCGLeaveRecolor(UIView *x, NSString *ts, NSArray *names, int d) {
-    if (d > 6) return;
-    if ([NSStringFromClass([x class]) isEqualToString:@"RichTextView"]) {
-        UIColor *nameC = WCGLeavePartColor(0, x), *textC = WCGLeavePartColor(2, x);
-        if (nameC && [x respondsToSelector:@selector(setLinkColor:)]) [x performSelector:@selector(setLinkColor:) withObject:nameC];
-        if (textC && [x respondsToSelector:@selector(setOTextColor:)]) [x performSelector:@selector(setOTextColor:) withObject:textC];
-        [x setNeedsDisplay];
-    }
-    if ([x isKindOfClass:[UILabel class]]) {
-        UILabel *l = (UILabel *)x;
-        UIColor *nameC = WCGLeavePartColor(0, x), *timeC = WCGLeavePartColor(1, x), *textC = WCGLeavePartColor(2, x);
-        if ((nameC || timeC || textC) && l.attributedText.length) {
-            // 0.1-2g：名字按记录里的名字分段（不再靠「蓝色 = 链接」），和排版钩子同一套 WCGLeaveRecolorAS
-            NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithDictionary:@{@"k": @"l", @"names": names ?: @[], @"ts": ts ?: @""}];
-            if (nameC) ctx[@"nc"] = nameC;
-            if (timeC) ctx[@"tc"] = timeC;
-            if (textC) ctx[@"xc"] = textC;
-            NSAttributedString *m = WCGLeaveRecolorAS(l.attributedText, ctx, "label");
-            if (m) l.attributedText = m;
-        } else if (textC && l.text.length) l.textColor = textC;
-    }
-    for (UIView *c in x.subviews) WCGLeaveRecolor(c, ts, names, d + 1);
-}
-// ================= 0.1-2g 第 2 项：退群提示颜色在排版时上 =================
-// 上面 WCGLeaveRecolor 是布局后改（setLinkColor: / setOTextColor: / UILabel 富文本），微信一重画就盖回，「蓝色 = 名字」也靠不住。
-// 现在走 Bubble.xm 的 RichTextView 排版钩子：RichTextView 的 set* / 异步绘制入口执行时，WCGLeaveRichCtx 认出「祖先是系统消息 cell、
-// 消息是我们记着的 10002 提示」→ 上下文里带 名字（记录 n）/ 时间串（记录 t）/ 三种颜色（按 rich 的特征深浅；深色没设退回浅色）；
-// CoreText 拿到富文本时 WCGLeaveRecolorAS 分段：名字 = 记录里每个名字出现的位置 ∪ 带 NSLink 的段 ∪（都没命中时）不是多数色的段；
-// 时间 = 时间串出现的位置；其他 = 剩下的。没设的那种颜色不动。WCGLeaveRecolor 留着当后备（UILabel 分支改用名字分段，不再看蓝色）。
-// 诊断 `leave tip color via=<入口> names= nameHit= tsHit= name= time= text=`（3 秒最多一行）。
 static NSString *WCGLeaveHexOf(UIColor *c) {
     if (!c) return @"nil";
     CGFloat r = 0, g = 0, b = 0, a = 0;
@@ -709,37 +694,6 @@ static UIColor *WCGLeavePartColorDark(NSInteger part, BOOL dark) {
     NSString *hex = WCGPrefCachedObject(WCGLeaveColorKey(part, dark));
     if ((![hex isKindOfClass:[NSString class]] || !hex.length) && dark) hex = WCGPrefCachedObject(WCGLeaveColorKey(part, NO));
     return [hex isKindOfClass:[NSString class]] ? WCGLeaveHexColor(hex) : nil;
-}
-NSDictionary *WCGLeaveRichCtx(UIView *rich) {
-    if (!WCGLeaveMonitorEnabled() || ![rich isKindOfClass:[UIView class]]) return nil;
-    UITableViewCell *cell = nil;
-    BOOL sys = NO;
-    int d = 0;
-    for (UIView *v = rich.superview; v && d < 10 && !cell; v = v.superview, d++) {
-        if (!sys && [NSStringFromClass([v class]) rangeOfString:@"SystemMessage"].location != NSNotFound) sys = YES;
-        if ([v isKindOfClass:[UITableViewCell class]]) cell = (UITableViewCell *)v;
-    }
-    if (!cell || !sys) return nil;
-    id wrap = nil;
-    UIView *mv = WCGLeaveMsgViewOf(cell, &wrap);
-    if (!mv || !wrap) return nil;
-    NSString *content = nil;
-    @try {
-        if ([[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue] != 10002) return nil;
-        content = [wrap valueForKey:@"m_nsContent"];
-    } @catch (__unused NSException *e) { return nil; }
-    if (![content isKindOfClass:[NSString class]]) return nil;
-    WCGLeaveTipsLoad();
-    NSDictionary *e = gWCGLeaveTips[content];
-    if (!e) return nil;
-    BOOL dark = rich.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    UIColor *nameC = WCGLeavePartColorDark(0, dark), *timeC = WCGLeavePartColorDark(1, dark), *textC = WCGLeavePartColorDark(2, dark);
-    if (!nameC && !timeC && !textC) return nil;
-    NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithDictionary:@{@"k": @"l", @"names": [e[@"n"] isKindOfClass:[NSArray class]] ? e[@"n"] : @[], @"ts": [e[@"t"] isKindOfClass:[NSString class]] ? e[@"t"] : @"", @"dark": @(dark)}];
-    if (nameC) ctx[@"nc"] = nameC;
-    if (timeC) ctx[@"tc"] = timeC;
-    if (textC) ctx[@"xc"] = textC;
-    return ctx;
 }
 // 名字 / 时间的位置（各自所有出现）
 static void WCGLeaveRangesOf(NSString *s, NSString *sub, NSMutableIndexSet *out) {
@@ -780,7 +734,7 @@ static void WCGLeaveSplit(NSAttributedString *as, NSArray *names, NSString *ts, 
     }
     [nameIdx removeIndexes:tsIdx];
 }
-NSAttributedString *WCGLeaveRecolorAS(NSAttributedString *as, NSDictionary *ctx, const char *via) {
+static NSAttributedString *WCGLeaveRecolorAS(NSAttributedString *as, NSDictionary *ctx, const char *via) {
     if (![as isKindOfClass:[NSAttributedString class]] || !as.length) return nil;
     UIColor *nameC = ctx[@"nc"], *timeC = ctx[@"tc"], *textC = ctx[@"xc"];
     NSMutableIndexSet *nameIdx = [NSMutableIndexSet indexSet], *tsIdx = [NSMutableIndexSet indexSet];
@@ -797,10 +751,48 @@ NSAttributedString *WCGLeaveRecolorAS(NSAttributedString *as, NSDictionary *ctx,
     CFTimeInterval now = CACurrentMediaTime();
     if (now - last > 3) {
         last = now;
-        WCGDiagLog([NSString stringWithFormat:@"leave tip color via=%s names=%lu nameHit=%lu nameIdx=%lu tsHit=%lu len=%lu dark=%d name=%@ time=%@ text=%@", via ?: "?", (unsigned long)[ctx[@"names"] count], (unsigned long)nameHit,
+        WCGDiagLog([NSString stringWithFormat:@"leave tip color v2 cls=UILabel via=%s names=%lu nameHit=%lu nameIdx=%lu tsHit=%lu len=%lu dark=%d name=%@ time=%@ text=%@", via ?: "?", (unsigned long)[ctx[@"names"] count], (unsigned long)nameHit,
             (unsigned long)nameIdx.count, (unsigned long)tsIdx.count, (unsigned long)as.length, [ctx[@"dark"] boolValue], WCGLeaveHexOf(nameC), WCGLeaveHexOf(timeC), WCGLeaveHexOf(textC)]);
     }
     return m;
+}
+static void WCGLeaveRecolorV2(UIView *x, NSString *ts, NSArray *names, int d) {
+    if (d > 6) return;
+    BOOL dark = x.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    UIColor *nameC = WCGLeavePartColorDark(0, dark), *timeC = WCGLeavePartColorDark(1, dark), *textC = WCGLeavePartColorDark(2, dark);
+    static Class rc = nil;
+    if (!rc) rc = NSClassFromString(@"RichTextView");
+    if (rc && [x isKindOfClass:rc]) {
+        NSMutableDictionary *sp = nil;
+        if (nameC || timeC || textC) {
+            sp = [NSMutableDictionary dictionaryWithDictionary:@{@"k": @"l", @"ts": ts ?: @""}];
+            if (textC) sp[@"c"] = textC;
+            if (nameC) sp[@"l"] = nameC;
+            if (timeC) sp[@"t"] = timeC;
+        }
+        NSString *r = nil;
+        @try { r = WCGRichV2Mark(x, sp); } @catch (__unused NSException *e) { r = @"via=exc"; }
+        static NSString *lastR = nil;
+        static CFTimeInterval last = 0;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (sp && r && ![r hasPrefix:@"via=same"] && (![r isEqualToString:lastR ?: @""] || now - last > 30) && now - last > 3) {
+            lastR = r; last = now;
+            WCGDiagLog([NSString stringWithFormat:@"leave tip color v2 cls=%@ dark=%d text=%@ name=%@ time=%@ ts=%@ %@", NSStringFromClass([x class]), dark, WCGLeaveHexOf(textC), WCGLeaveHexOf(nameC), WCGLeaveHexOf(timeC), ts ?: @"-", r]);
+        }
+        return;   // RichTextView 里面不再往下找
+    }
+    if ([x isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)x;
+        if ((nameC || timeC || textC) && l.attributedText.length) {
+            NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithDictionary:@{@"k": @"l", @"names": names ?: @[], @"ts": ts ?: @"", @"dark": @(dark)}];
+            if (nameC) ctx[@"nc"] = nameC;
+            if (timeC) ctx[@"tc"] = timeC;
+            if (textC) ctx[@"xc"] = textC;
+            NSAttributedString *m = WCGLeaveRecolorAS(l.attributedText, ctx, "label");
+            if (m) l.attributedText = m;
+        } else if (textC && l.text.length) l.textColor = textC;
+    }
+    for (UIView *c in x.subviews) WCGLeaveRecolorV2(c, ts, names, d + 1);
 }
 void WCGLeaveTipCellApply(UITableViewCell *cell) {
     if (!WCGLeaveMonitorEnabled() || !cell.window) return;
@@ -820,8 +812,7 @@ void WCGLeaveTipCellApply(UITableViewCell *cell) {
     if (type != 10002 || ![content isKindOfClass:[NSString class]] || ![content hasPrefix:@"<sysmsg type=\"sysmsgtemplate\">"]) return;
     WCGLeaveTipsLoad();
     if (!gWCGLeaveTips[content]) return;
-    WCGLeaveRecolor(mv, gWCGLeaveTips[content][@"t"], gWCGLeaveTips[content][@"n"], 0);   // 布局后的后备
-    WCGRichColorInstallIfNeeded();   // 0.1-2g：真正上色在 RichTextView 排版时（设过颜色才装）
+    @try { WCGLeaveRecolorV2(mv, gWCGLeaveTips[content][@"t"], gWCGLeaveTips[content][@"n"], 0); } @catch (__unused NSException *e) {}   // 0.1-2h：RichTextView 颜色槽打标
     if ([gWCGLeaveChecked containsObject:content]) return;
     WCGLeaveSysHookClass([mv class]);   // 布局后再看
     if (cell.bounds.size.height >= 6 && (mv.bounds.size.width < 1 || mv.bounds.size.height < 1)) return;   // 还没布局：等它自己的 layoutSubviews
@@ -841,7 +832,7 @@ void WCGLeaveTipCellApply(UITableViewCell *cell) {
 }
 // 设置改了：刷可见的聊天 cell
 void WCGLeaveTipRefreshVisible(void) {
-    WCGRichColorChanged();   // 0.1-2g：颜色在排版时上 → 通知重排可见消息（标脏 + reloadData）
+    WCGRichColorChanged();   // 0.1-2h：可见 cell 重新布局（重新打标）+ reloadData
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
         UIViewController *chat = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
         UITableView *tv = chat.isViewLoaded ? WCGFindTableView(chat.view) : nil;

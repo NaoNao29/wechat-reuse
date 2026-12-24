@@ -239,6 +239,7 @@ static void WCGCGTableApply(UITableView *tv, UIViewController *vc) {
     UIEdgeInsets wantIn = baseIn;
     wantIn.top = baseIn.top + sys0.top + et - sysNow.top;
     wantIn.bottom = baseIn.bottom + sys0.bottom + eb - sysNow.bottom;
+    if (tool) wantIn.bottom += WCGInGrowExtra(tool);   // 0.1-2h：输入框长高（容器往上长）多出来的
     // 0.1-1：我们的浮层在的时候，可见区从浮层底边开始（消息滚上去从玻璃后面透出来）
     NSDictionary *vsv = objc_getAssociatedObject(vc, &kWCGCGVCSavedKey);
     NSNumber *ovB = vsv[@"ovB"];
@@ -1003,7 +1004,8 @@ static void WCGCGHairScrollTick(UIViewController *vc) {
     sv[@"hairTick"] = @(now);
     NSMapTable *saved = sv[@"hair"];
     if (saved.count) WCGCGHairReassert(saved);
-    if (now - [sv[@"hairAt"] doubleValue] >= 1.5) { WCGCGHairApply(vc, sv); @try { WCGCGPinBarApply(vc, sv); } @catch (__unused NSException *e) {} }   // 0.1-2e：横幅后来才出现也接得上
+    if (now - [sv[@"hairAt"] doubleValue] >= 1.5) WCGCGHairApply(vc, sv);
+    @try { WCGCGPinBarApply(vc, sv); } @catch (__unused NSException *e) {}   // 0.1-2h 第 5 项：置顶横幅每 0.25 秒按现在的 frame 重排（不缓存位置；条数变了玻璃跟着增减）
 }
 static void WCGCGHookBarLayout(UIView *self, SEL _cmd) {
     IMP o = WCGCGOrigFor(self, _cmd);
@@ -1063,31 +1065,56 @@ static BOOL WCGCGPinIsTipsCls(UIView *x) {
     for (NSString *k in @[@"TipsView", @"TopMsg", @"PinMsg", @"Notice", @"Pinned", @"TopBar"]) if ([cn rangeOfString:k].location != NSNotFound) return YES;
     return NO;
 }
-static UIView *WCGCGPinBannerIn(UIView *bar) {
+// ================= 0.1-2h 第 5 项：置顶横幅玻璃对齐 + 多条置顶 =================
+// 用户截图（群聊，0.1-2g）：玻璃胶囊顶到导航标题胶囊下沿（约 107–150pt），下面还露出一条灰色窄条（约 145–157pt，多条置顶时微信叠在后面的卡片）。
+// 诊断环里没有置顶的行（被挤掉），所以这里每一步都按视图现在的 frame 算、不缓存位置，并补诊断：
+//   • 卡片：栏（NewMsgContentNavBar）里所有看得见的「横幅类」视图（类名含 TipsView / TopMsg / PinMsg / Notice / Pinned / TopBar，不再往里套）
+//     的直接子视图中 高 30–70、宽 ≥ 200 的每一块（没有就它自己）都是一张卡片——多条置顶叠着时每张都处理；
+//   • 每张卡片：底色 / 铺满的底图（图片钉隐身）/ 阴影 / 边框去掉（原值记着，关掉换回），最底下一块玻璃（tag 9488），frame = 卡片现在的 bounds（每次重设），
+//     左右缩到窗口 16pt：按微信第一次给的位置算相对最宽那张的缩进（叠在后面的窄卡片照样比前面窄）；
+//   • 不再挂在已经不是卡片的视图上的玻璃（置顶条数变了 / 卡片复用）拿掉；
+//   • 往下挪：横幅类视图（最外层）整体 transform 下移，使卡片最上沿 ≥ 浮层（‹ / 标题 / 🔍）底边 + 6（不再压着标题胶囊）；
+//     transform 不是我们设的（微信在做展开 / 收起动画）就不动它。
+// 诊断：`pin banner v2 cls= content=<卡片窗口坐标…> glass= nav= pins= ty= via=`（变了才记，5 秒最多一行）；
+//   `pin banner v2 dump`（一次：栏下 6 层每个视图 类 / 窗口 frame / hidden / alpha / 底色 / contents）。
+static void WCGCGPinDump(UIView *x, NSMutableString *ms, int d) {
+    if (d > 6 || ms.length > 5000) return;
+    UIColor *bg = x.backgroundColor;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    NSString *bgs = @"-";
+    if (bg && [bg getRed:&r green:&g blue:&b alpha:&a] && a > 0.01) bgs = [NSString stringWithFormat:@"#%02X%02X%02X/%.2f", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255), a];
+    [ms appendFormat:@"\n  %*s%@%@ bg=%@%@%@%@%@", d * 2, "", NSStringFromClass([x class]), NSStringFromCGRect([x convertRect:x.bounds toView:nil]), bgs,
+        x.hidden ? @" H" : @"", x.alpha < 0.99 ? [NSString stringWithFormat:@" a=%.2f", x.alpha] : @"", x.layer.contents ? @" contents" : @"", x.tag ? [NSString stringWithFormat:@" tag=%ld", (long)x.tag] : @""];
+    for (UIView *c in x.subviews) WCGCGPinDump(c, ms, d + 1);
+}
+static void WCGCGPinCards(UIView *bar, NSMutableArray *tipsOut, NSMutableArray *cardsOut) {
     NSMutableArray *q = [NSMutableArray arrayWithObject:@[bar, @0]];
     NSUInteger i = 0;
     while (i < q.count && i < 300) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
-        if (x != bar && WCGCGPinIsTipsCls(x) && !x.hidden && x.alpha >= 0.01) {
-            UIView *best = nil;
+        if (x.tag == kWCGTagPinGlass) continue;
+        if (x != bar && WCGCGPinIsTipsCls(x)) {
+            if (x.hidden || x.alpha < 0.01) continue;
+            [tipsOut addObject:x];
+            NSUInteger n0 = cardsOut.count;
             for (UIView *c in x.subviews) {
                 if (c.hidden || c.alpha < 0.01 || c.tag == kWCGTagPinGlass) continue;
                 CGSize z = c.bounds.size;
-                if (z.height >= 30 && z.height <= 70 && z.width >= 200 && (!best || z.width * z.height > best.bounds.size.width * best.bounds.size.height)) best = c;
+                if (z.height >= 30 && z.height <= 70 && z.width >= 200) [cardsOut addObject:c];
             }
-            if (!best && x.bounds.size.height >= 30 && x.bounds.size.height <= 70 && x.bounds.size.width >= 200) best = x;
-            if (best) return best;
+            if (cardsOut.count == n0 && x.bounds.size.height >= 30 && x.bounds.size.height <= 70 && x.bounds.size.width >= 200) [cardsOut addObject:x];
+            continue;   // 横幅类视图里面不再往下找
         }
         if (d < 4) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
     }
-    return nil;
 }
 static NSMutableDictionary *WCGCGPinSaved(NSMutableDictionary *sv) {
     NSMutableDictionary *ps = sv[@"pin"];
     if (!ps) {
         ps = [@{@"bg": [NSMapTable weakToStrongObjectsMapTable], @"inv": [NSHashTable weakObjectsHashTable], @"hid": [NSHashTable weakObjectsHashTable],
-                @"pinF": [NSHashTable weakObjectsHashTable], @"lay": [NSMapTable weakToStrongObjectsMapTable], @"glass": [NSHashTable weakObjectsHashTable]} mutableCopy];
+                @"pinF": [NSHashTable weakObjectsHashTable], @"lay": [NSMapTable weakToStrongObjectsMapTable], @"glass": [NSHashTable weakObjectsHashTable],
+                @"orig": [NSMapTable weakToStrongObjectsMapTable], @"tf": [NSMapTable weakToStrongObjectsMapTable]} mutableCopy];
         sv[@"pin"] = ps;
     }
     return ps;
@@ -1109,80 +1136,137 @@ static void WCGCGPinBarRestore(NSMutableDictionary *sv) {
     for (UIView *x in [[bg keyEnumerator] allObjects]) x.backgroundColor = [bg objectForKey:x];
     NSMapTable *lay = ps[@"lay"];
     for (UIView *x in [[lay keyEnumerator] allObjects]) { NSArray *v = [lay objectForKey:x]; x.layer.shadowOpacity = [v[0] floatValue]; x.layer.borderWidth = [v[1] doubleValue]; }
+    NSMapTable *tf = ps[@"tf"];   // 我们设的下移：还原（只在现在还是我们设的那个时）
+    for (UIView *x in [[tf keyEnumerator] allObjects]) { NSArray *v = [tf objectForKey:x]; if (CGAffineTransformEqualToTransform(x.transform, CGAffineTransformMakeTranslation(0, [v[1] doubleValue]))) x.transform = [v[0] CGAffineTransformValue]; }
     [sv removeObjectForKey:@"pin"];
 }
-static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv) {
-    UIView *bar = WCGCGPinBarFind(vc);
-    if (!bar || !bar.window) return;
-    NSMutableDictionary *ps = WCGCGPinSaved(sv);
-    UIView *banner = WCGCGPinBannerIn(bar);
-    CGFloat W = bar.bounds.size.width, H = bar.bounds.size.height;
-    // 1) 栏的底
-    WCGCGPinClearBg(ps, bar);
-    int invN = 0;
-    for (UIView *x in bar.subviews) {
-        if (x.tag == kWCGTagPinGlass || (banner && [banner isDescendantOfView:x])) continue;
-        if (x.bounds.size.width < W * 0.9 || x.bounds.size.height < MAX(30, H * 0.6)) continue;
-        BOOL ve = [x isKindOfClass:[UIVisualEffectView class]] || WCGColorVisible(x.backgroundColor);
-        for (UIView *c in x.subviews) if ([c isKindOfClass:[UIVisualEffectView class]]) ve = YES;
-        if (!ve) continue;
-        if ([(NSHashTable *)ps[@"inv"] containsObject:x]) { invN++; continue; }
-        if (WCGPinInvisible(x, YES)) { [(NSHashTable *)ps[@"inv"] addObject:x]; invN++; }
-        else if (!x.hidden) { x.hidden = YES; [(NSHashTable *)ps[@"hid"] addObject:x]; invN++; }
-    }
-    if (!banner) return;
-    // 2) 横幅祖先的底色
-    for (UIView *v = banner.superview; v && v != bar; v = v.superview) WCGCGPinClearBg(ps, v);
-    // 3) 横幅本体：底色 / 铺满的底 / 阴影 / 边框
-    WCGCGPinClearBg(ps, banner);
+// 一张卡片：底 / 玻璃 / 左右 16pt / 按下动画；返回玻璃
+static UIVisualEffectView *WCGCGPinCardApply(NSMutableDictionary *ps, UIView *bar, UIView *card, CGRect wideOrig) {
+    for (UIView *v = card.superview; v && v != bar; v = v.superview) WCGCGPinClearBg(ps, v);
+    WCGCGPinClearBg(ps, card);
     NSMapTable *lay = ps[@"lay"];
-    if (banner.layer.shadowOpacity > 0 || banner.layer.borderWidth > 0) {
-        if (![lay objectForKey:banner]) [lay setObject:@[@(banner.layer.shadowOpacity), @(banner.layer.borderWidth)] forKey:banner];
-        banner.layer.shadowOpacity = 0; banner.layer.borderWidth = 0;
+    if (card.layer.shadowOpacity > 0 || card.layer.borderWidth > 0) {
+        if (![lay objectForKey:card]) [lay setObject:@[@(card.layer.shadowOpacity), @(card.layer.borderWidth)] forKey:card];
+        card.layer.shadowOpacity = 0; card.layer.borderWidth = 0;
     }
     UIControl *cover = nil;
-    for (UIView *c in banner.subviews) {
+    for (UIView *c in card.subviews) {
         if (c.tag == kWCGTagPinGlass) continue;
-        BOOL full = c.bounds.size.width >= banner.bounds.size.width * 0.9 && c.bounds.size.height >= banner.bounds.size.height * 0.8;
+        BOOL full = c.bounds.size.width >= card.bounds.size.width * 0.9 && c.bounds.size.height >= card.bounds.size.height * 0.8;
         if (!full) continue;
-        if ([c isKindOfClass:[UIControl class]]) { if (!cover) cover = (UIControl *)c; if ([c isKindOfClass:[UIButton class]]) { UIButton *b = (UIButton *)c; if ([b backgroundImageForState:UIControlStateNormal]) WCGCGPinClearBg(ps, b); } WCGCGPinClearBg(ps, c); continue; }
+        if ([c isKindOfClass:[UIControl class]]) { if (!cover) cover = (UIControl *)c; WCGCGPinClearBg(ps, c); continue; }
         if ([c isKindOfClass:[UIImageView class]] || !c.subviews.count) {
             WCGCGPinClearBg(ps, c);
-            if ([c isKindOfClass:[UIImageView class]] && !c.hidden && ![(NSHashTable *)ps[@"inv"] containsObject:c]) { if (WCGPinInvisible(c, YES)) [(NSHashTable *)ps[@"inv"] addObject:c]; else { c.hidden = YES; [(NSHashTable *)ps[@"hid"] addObject:c]; } }
+            if (([c isKindOfClass:[UIImageView class]] || c.layer.contents) && !c.hidden && ![(NSHashTable *)ps[@"inv"] containsObject:c]) {
+                if (WCGPinInvisible(c, YES)) [(NSHashTable *)ps[@"inv"] addObject:c]; else { c.hidden = YES; [(NSHashTable *)ps[@"hid"] addObject:c]; }
+            }
         }
     }
-    // 4) 左右各 16pt（窗口坐标）
+    // 左右：窗口 16 … 宽 − 16，保持相对最宽那张的缩进（按微信第一次给的窗口坐标）
     UIWindow *win = bar.window;
     CGFloat ww = win.bounds.size.width;
-    CGRect want = [win convertRect:CGRectMake(16, 0, ww - 32, 1) toView:banner.superview];
-    if (WCGPinFrame(banner, kWCGPinX | kWCGPinW, want)) [(NSHashTable *)ps[@"pinF"] addObject:banner];
-    else { CGRect f = banner.frame; f.origin.x = want.origin.x; f.size.width = want.size.width; WCGSetFrameIfNeeded(banner, f); }
-    // 5) 玻璃胶囊
+    NSValue *ov = [(NSMapTable *)ps[@"orig"] objectForKey:card];
+    CGRect o = ov ? ov.CGRectValue : [card convertRect:card.bounds toView:nil];
+    CGFloat inL = MAX(0, o.origin.x - wideOrig.origin.x), inR = MAX(0, CGRectGetMaxX(wideOrig) - CGRectGetMaxX(o));
+    CGFloat x0 = 16 + inL, w0 = MAX(100, ww - 32 - inL - inR);
+    CGPoint p0 = [card.superview convertPoint:CGPointMake(x0, 0) fromView:nil];
+    CGPoint p1 = [card.superview convertPoint:CGPointMake(x0 + w0, 0) fromView:nil];
+    CGRect want = CGRectMake(p0.x, 0, p1.x - p0.x, 1);
+    if (WCGPinFrame(card, kWCGPinX | kWCGPinW, want)) [(NSHashTable *)ps[@"pinF"] addObject:card];
+    else { CGRect f = card.frame; f.origin.x = want.origin.x; f.size.width = want.size.width; WCGSetFrameIfNeeded(card, f); }
+    // 玻璃：frame 每次 = 卡片现在的 bounds
     UIVisualEffectView *g = nil;
-    for (UIView *c in banner.subviews) if (c.tag == kWCGTagPinGlass) g = (UIVisualEffectView *)c;
+    for (UIView *c in card.subviews) if (c.tag == kWCGTagPinGlass) g = (UIVisualEffectView *)c;
     if (!g) {
         g = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
         g.tag = kWCGTagPinGlass; g.userInteractionEnabled = NO; g.clipsToBounds = YES;
         g.layer.cornerCurve = kCACornerCurveContinuous;
         g.layer.borderWidth = 0.5; g.layer.borderColor = WCGSearchTileBorder().CGColor;
-        g.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [banner insertSubview:g atIndex:0];
+        [card insertSubview:g atIndex:0];
         [(NSHashTable *)ps[@"glass"] addObject:g];
-    } else if ([banner.subviews indexOfObject:g] != 0) [banner insertSubview:g atIndex:0];
-    WCGSetFrameIfNeeded(g, banner.bounds);
-    CGFloat r = MIN(banner.bounds.size.height / 2.0, 24);
+    } else if ([card.subviews indexOfObject:g] != 0) [card insertSubview:g atIndex:0];
+    WCGSetFrameIfNeeded(g, card.bounds);
+    CGFloat r = MIN(card.bounds.size.height / 2.0, 24);
     if (fabs(g.layer.cornerRadius - r) > 0.1) g.layer.cornerRadius = r;
-    if (banner.clipsToBounds) banner.clipsToBounds = NO;
-    // 6) 按下动画
-    WCGPressAnimAttach(cover ?: banner, @[banner]);
-    static int logN = 0;
-    if (logN < 3 && ![ps[@"logged"] boolValue]) {
-        logN++; ps[@"logged"] = @YES;
-        NSMutableString *ms = [NSMutableString stringWithFormat:@"chat glass pinbar bar=%@ banner=%@%@ bgInv=%d cleared=%lu pinned=%d cover=%@", NSStringFromClass([bar class]), NSStringFromClass([banner class]), NSStringFromCGRect([banner convertRect:banner.bounds toView:nil]),
-            invN, (unsigned long)[(NSMapTable *)ps[@"bg"] count], [(NSHashTable *)ps[@"pinF"] containsObject:banner], cover ? NSStringFromClass([cover class]) : @"-"];
-        if (logN == 1) { [ms appendString:@" tree:"]; WCGCGHair2Dump(bar, ms, 0); }
-        WCGDiagLog(ms);
+    if (card.clipsToBounds) card.clipsToBounds = NO;
+    WCGPressAnimAttach(cover ?: card, @[card]);
+    return g;
+}
+static void WCGCGPinBarApply(UIViewController *vc, NSMutableDictionary *sv) {
+    UIView *bar = WCGCGPinBarFind(vc);
+    if (!bar || !bar.window) return;
+    NSMutableDictionary *ps = WCGCGPinSaved(sv);
+    NSMutableArray *tips = [NSMutableArray array], *cards = [NSMutableArray array];
+    WCGCGPinCards(bar, tips, cards);
+    CGFloat W = bar.bounds.size.width, H = bar.bounds.size.height;
+    // 1) 栏的底
+    WCGCGPinClearBg(ps, bar);
+    for (UIView *x in bar.subviews) {
+        if (x.tag == kWCGTagPinGlass) continue;
+        BOOL holds = NO;
+        for (UIView *c in cards) if ([c isDescendantOfView:x]) { holds = YES; break; }
+        if (holds) continue;
+        if (x.bounds.size.width < W * 0.9 || x.bounds.size.height < MAX(30, H * 0.6)) continue;
+        BOOL ve = [x isKindOfClass:[UIVisualEffectView class]] || WCGColorVisible(x.backgroundColor);
+        for (UIView *c in x.subviews) if ([c isKindOfClass:[UIVisualEffectView class]]) ve = YES;
+        if (!ve || [(NSHashTable *)ps[@"inv"] containsObject:x]) continue;
+        if (WCGPinInvisible(x, YES)) [(NSHashTable *)ps[@"inv"] addObject:x];
+        else if (!x.hidden) { x.hidden = YES; [(NSHashTable *)ps[@"hid"] addObject:x]; }
     }
+    // 2) 卡片：先记微信第一次给的窗口位置（钉之前），找最宽那张
+    NSMapTable *orig = ps[@"orig"];
+    for (UIView *c in cards) if (![orig objectForKey:c]) [orig setObject:[NSValue valueWithCGRect:[c convertRect:c.bounds toView:nil]] forKey:c];
+    CGRect wide = CGRectNull;
+    for (UIView *c in cards) { CGRect o = [[orig objectForKey:c] CGRectValue]; if (CGRectIsNull(wide) || o.size.width > wide.size.width) wide = o; }
+    NSMutableArray *glasses = [NSMutableArray array];
+    for (UIView *c in cards) { UIVisualEffectView *g = nil; @try { g = WCGCGPinCardApply(ps, bar, c, wide); } @catch (__unused NSException *e) { g = nil; } if (g) [glasses addObject:g]; }
+    // 3) 不是现在卡片上的玻璃拿掉（置顶条数变了 / 卡片复用 / 藏了）
+    NSUInteger stale = 0;
+    for (UIView *g in [(NSHashTable *)ps[@"glass"] allObjects]) if (![glasses containsObject:g]) { [g removeFromSuperview]; [(NSHashTable *)ps[@"glass"] removeObject:g]; stale++; }
+    // 4) 往下挪：最外层横幅类视图 transform 下移，卡片上沿 ≥ 浮层底 + 6
+    NSString *via = @"-";
+    CGFloat ty = 0;
+    NSNumber *ovB = sv[@"ovB"];
+    UIView *outer = nil;
+    for (UIView *t in tips) { BOOL inner = NO; for (UIView *u in tips) if (u != t && [t isDescendantOfView:u]) inner = YES; if (!inner) { outer = t; break; } }
+    if (outer && cards.count && ovB) {
+        NSMapTable *tfm = ps[@"tf"];
+        NSArray *rec = [tfm objectForKey:outer];
+        CGFloat curTy = rec ? [rec[1] doubleValue] : 0;
+        BOOL ours = CGAffineTransformIsIdentity(outer.transform) || (rec && CGAffineTransformEqualToTransform(outer.transform, CGAffineTransformMakeTranslation(0, curTy)));
+        if (!ours) via = @"skip(wechat transform)";
+        else {
+            if (CGAffineTransformIsIdentity(outer.transform)) curTy = 0;
+            CGFloat top = CGFLOAT_MAX;
+            for (UIView *c in cards) if ([c isDescendantOfView:outer] || c == outer) top = MIN(top, CGRectGetMinY([c convertRect:c.bounds toView:nil]));
+            if (top < CGFLOAT_MAX) {
+                CGFloat top0 = top - curTy;   // 没挪时的上沿
+                ty = round(MAX(0, ovB.doubleValue + 6 - top0));
+                if (fabs(ty - curTy) > 0.5) {
+                    if (!rec) [tfm setObject:@[[NSValue valueWithCGAffineTransform:outer.transform], @(ty)] forKey:outer];
+                    else [tfm setObject:@[rec[0], @(ty)] forKey:outer];
+                    outer.transform = ty > 0.5 ? CGAffineTransformMakeTranslation(0, ty) : [(rec ? rec[0] : [NSValue valueWithCGAffineTransform:CGAffineTransformIdentity]) CGAffineTransformValue];
+                }
+                via = ty > 0.5 ? @"translate" : @"none";
+            }
+        }
+    }
+    // 诊断
+    if (![ps[@"dumped"] boolValue] && cards.count) {
+        static int dumpN = 0;
+        ps[@"dumped"] = @YES;
+        if (dumpN++ < 2) { NSMutableString *ms = [NSMutableString stringWithFormat:@"pin banner v2 dump bar=%@ tips=%lu cards=%lu:", NSStringFromClass([bar class]), (unsigned long)tips.count, (unsigned long)cards.count]; WCGCGPinDump(bar, ms, 0); WCGDiagLog(ms); }
+    }
+    NSMutableArray *cs = [NSMutableArray array];
+    for (UIView *c in cards) [cs addObject:[NSString stringWithFormat:@"%@%@", NSStringFromClass([c class]), NSStringFromCGRect([c convertRect:c.bounds toView:nil])]];
+    NSMutableArray *ts = [NSMutableArray array];
+    for (UIView *t in tips) [ts addObject:NSStringFromClass([t class])];
+    NSString *line = [NSString stringWithFormat:@"pin banner v2 cls=%@ content=%@ glass=%lu stale=%lu nav=%.0f pins=%lu ty=%.0f via=%@", ts.count ? [ts componentsJoinedByString:@","] : @"-", cs.count ? [cs componentsJoinedByString:@" "] : @"-",
+        (unsigned long)glasses.count, (unsigned long)stale, ovB ? ovB.doubleValue : -1, (unsigned long)cards.count, ty, via];
+    static NSString *lastLine = nil;
+    static CFTimeInterval lastT = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (cards.count && ![line isEqualToString:lastLine ?: @""] && now - lastT > 5) { lastLine = line; lastT = now; WCGDiagLog(line); }
 }
 // ================= 0.1-2e 第 6 项：顶部 / 底部渐变模糊（tag 65，聊天页液态玻璃开着时）=================
 // 照录屏（iOS 26）：越靠屏幕边缘越模糊。两块，都不接触摸（userInteractionEnabled NO），在消息表格上面、我们的玻璃按钮下面：

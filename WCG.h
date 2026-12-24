@@ -554,13 +554,11 @@ NSString *WCGLeaveColorKey(NSInteger part, BOOL dark);
 void WCGLeaveTipCellApply(UITableViewCell *cell);
 void WCGLeaveTipRefreshVisible(void);
 void WCGLeaveResetRecord(void);   // 0.1-2b：清空退群监控的持久基线 + 已报名单
-// 0.1-2g：RichTextView 排版时改色（src/Bubble.xm 装钩子；退群提示的上下文 / 改色在 src/LeaveMonitor.xm）
-#define kWCGRichColorChangedNote @"WCGRichColorChangedNote"
+// 0.1-2h：RichTextView 颜色槽改色（src/Bubble.xm：oTextColor / linkColor getter+setter、_oTextColor / _linkColor、_arrStyles 样式颜色）
 void WCGRichColorInstall(void);
+NSString *WCGRichV2Mark(UIView *rich, NSDictionary *spec);   // spec @{k: b|l, c: 正文色, l: 链接色, t: 时间色, ts: 时间串}；nil = 取消
 void WCGRichColorInstallIfNeeded(void);
 void WCGRichColorChanged(void);
-NSDictionary *WCGLeaveRichCtx(UIView *rich);
-NSAttributedString *WCGLeaveRecolorAS(NSAttributedString *as, NSDictionary *ctx, const char *via);
 
 // 0.1-0：聊天页液态玻璃（src/ChatGlass.xm；开关 tag 62）
 extern NSUInteger gWCGChatGlassTouchedN;
@@ -571,6 +569,7 @@ BOOL WCGChatGlassWantsTool(UIView *tool);
 void WCGChatGlassBarHook(UIView *tool);
 void WCGChatGlassTableTick(UITableView *tv);
 void WCGChatGlassInstall(void);
+CGFloat WCGInGrowExtra(UIView *tool);   // 0.1-2h：输入框自动长高加的量（src/SearchChatEmbed.xm），表格底部 inset 跟着加
 
 CGFloat WCGTabWidthPctGet(void);   // 0.1-2e：tab 胶囊宽 / 高 / 离底（没存 = 自动值）
 CGFloat WCGTabHeightGet(void);
