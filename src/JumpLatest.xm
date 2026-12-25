@@ -545,10 +545,22 @@ static NSString *gWCGTopText = nil;
 static CFTimeInterval gWCGTopScanAt = 0;
 static __weak UIView *gWCGTopPlus = nil;
 static IMP gWCGTopBC, gWCGTopBB, gWCGTopBF, gWCGTopVC, gWCGTopVB, gWCGTopVF;   // B = UIButton 上，V = UIView 上
+// 0.1-3d：按钮的容器 MMEdgeTipsView（点按手势 target 是它）。只挪按钮 → 按钮出了容器的边界，hitTest 到不了 → 点了没反应。
+//   改成挪容器：容器平移（小的话再撑大到装得下按钮），按钮留在容器里原来的偏移（off）；钩子只认这一个容器指针。
+//   兜底：MMEdgeTipsView -pointInside: / -hitTest: 在我们抓着它时，点在按钮框里 = 算进去 / 交给按钮。
+static void *gWCGTopCRaw = NULL;               // 抓着的容器（只做指针比较）
+static __weak UIView *gWCGTopCont = nil;
+static BOOL gWCGTopCMove = NO;                 // 容器小（高 ≤ 120）才挪它；大的只靠 pointInside / hitTest 兜底
+static CGPoint gWCGTopCOrigC; static CGRect gWCGTopCOrigB;
+static CGPoint gWCGTopOff; static CGSize gWCGTopCSize;
+static void *gWCGTopOffFor = NULL; static CGPoint gWCGTopOffSaved;   // 同一个按钮再抓时用第一次量的偏移（那时它还在原位）
 static void WCGTopRelease(NSString *why, BOOL restore) {
     if (!gWCGTopRaw) return;
-    UIView *p = gWCGTopPill, *os = gWCGTopOrigSup;
+    UIView *p = gWCGTopPill, *os = gWCGTopOrigSup, *ct = gWCGTopCont;
+    BOOL moved = gWCGTopCRaw && gWCGTopCMove;
     gWCGTopRaw = NULL; gWCGTopPill = nil; gWCGTopRoot = nil; gWCGTopText = nil;
+    gWCGTopCRaw = NULL; gWCGTopCont = nil; gWCGTopCMove = NO;
+    if (restore && moved && ct) { @try { CGRect b = ct.bounds; b.size = gWCGTopCOrigB.size; ct.bounds = b; ct.center = gWCGTopCOrigC; } @catch (__unused NSException *e) {} }
     if (restore && p && os && p.superview == os) { @try { CGRect b = p.bounds; b.size = gWCGTopOrigB.size; p.bounds = b; p.center = gWCGTopOrigC; } @catch (__unused NSException *e) {} }
     WCGDiagOnChange([NSString stringWithFormat:@"top pill release why=%@", why], [NSString stringWithFormat:@"top pill release why=%@", why]);
 }
@@ -557,8 +569,22 @@ static BOOL WCGTopWant(UIView *v, CGPoint *c, CGSize *z) {
     UIView *p = gWCGTopPill, *root = gWCGTopRoot, *sup = v.superview;
     if (p != v || !root || !sup || !root.window || v.window != root.window) return NO;
     CGRect t = gWCGTopTarget;
-    if (c) *c = [root convertPoint:CGPointMake(CGRectGetMidX(t), CGRectGetMidY(t)) toView:sup];
+    if (c) {
+        if (gWCGTopCRaw && gWCGTopCMove && sup == gWCGTopCont) *c = CGPointMake(sup.bounds.origin.x + gWCGTopOff.x + t.size.width / 2.0, sup.bounds.origin.y + gWCGTopOff.y + t.size.height / 2.0);   // 0.1-3d：容器里的原偏移
+        else *c = [root convertPoint:CGPointMake(CGRectGetMidX(t), CGRectGetMidY(t)) toView:sup];
+    }
     if (z) *z = t.size;
+    return YES;
+}
+// 0.1-3d：容器要放的中心 / 大小（按钮落在目标上：容器左上 = 目标左上 − off）
+static BOOL WCGTopCWant(UIView *v, CGPoint *c, CGSize *z) {
+    if ((__bridge void *)v != gWCGTopCRaw || !gWCGTopCMove) return NO;
+    UIView *ct = gWCGTopCont, *root = gWCGTopRoot, *sup = v.superview;
+    if (ct != v || !root || !sup || !root.window || v.window != root.window) return NO;
+    CGRect t = gWCGTopTarget;
+    CGSize cz = gWCGTopCSize;
+    if (c) *c = [root convertPoint:CGPointMake(t.origin.x - gWCGTopOff.x + cz.width / 2.0, t.origin.y - gWCGTopOff.y + cz.height / 2.0) toView:sup];
+    if (z) *z = cz;
     return YES;
 }
 static BOOL WCGTopOffscreen(UIView *v, CGPoint c, CGSize z) {
@@ -606,6 +632,65 @@ static BOOL WCGTopHooksInstall(BOOL button) {
     *st = (*oc && *ob && *of) ? 1 : -1;
     if (*st < 0) WCGDiagLog([NSString stringWithFormat:@"top pill hook fail btn=%d center=%@ bounds=%@ frame=%@", button, h1 ?: @"-", h2 ?: @"-", h3 ?: @"-"]);
     return *st > 0;
+}
+// 0.1-3d：MMEdgeTipsView 上的钩子（只认 gWCGTopCRaw 这一个实例）。类自己没有的方法是加上去的 → 每次现查父类实现（不固定住，免得跳过后装的 UIView 钩子）
+static Class gWCGTopCCls = Nil;
+static IMP gWCGTopCI[5]; static BOOL gWCGTopCAdd[5];   // 0 center 1 bounds 2 frame 3 pointInside 4 hitTest
+static IMP WCGTopCOrig(int i, SEL s) { return gWCGTopCAdd[i] ? class_getMethodImplementation(class_getSuperclass(gWCGTopCCls), s) : gWCGTopCI[i]; }
+static void WCGTopCSetCenter(UIView *self, SEL _cmd, CGPoint c) {
+    if (gWCGTopCRaw == (__bridge void *)self) { @try { CGPoint wc;
+        if (WCGTopCWant(self, &wc, NULL) && !WCGTopOffscreen(self, c, self.bounds.size) && (fabs(wc.x - c.x) > 0.5 || fabs(wc.y - c.y) > 0.5)) { WCGDiagOnChange(@"top pill cfix via=center", @"top pill cfix via=center"); c = wc; }
+    } @catch (__unused NSException *e) {} }
+    ((void (*)(id, SEL, CGPoint))WCGTopCOrig(0, _cmd))(self, _cmd, c); }
+static void WCGTopCSetBounds(UIView *self, SEL _cmd, CGRect b) {
+    if (gWCGTopCRaw == (__bridge void *)self) { @try { CGSize wz;
+        if (WCGTopCWant(self, NULL, &wz) && (fabs(wz.width - b.size.width) > 0.5 || fabs(wz.height - b.size.height) > 0.5)) { WCGDiagOnChange(@"top pill cfix via=bounds", @"top pill cfix via=bounds"); b.size = wz; }
+    } @catch (__unused NSException *e) {} }
+    ((void (*)(id, SEL, CGRect))WCGTopCOrig(1, _cmd))(self, _cmd, b); }
+static void WCGTopCSetFrame(UIView *self, SEL _cmd, CGRect f) {
+    ((void (*)(id, SEL, CGRect))WCGTopCOrig(2, _cmd))(self, _cmd, f);
+    if (gWCGTopCRaw != (__bridge void *)self) return;
+    @try { CGPoint wc; CGSize wz;
+        if (!WCGTopCWant(self, &wc, &wz) || WCGTopOffscreen(self, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)), f.size)) return;
+        CGPoint c = self.center; CGSize z = self.bounds.size;
+        if (fabs(wc.x - c.x) > 0.5 || fabs(wc.y - c.y) > 0.5 || fabs(wz.width - z.width) > 0.5 || fabs(wz.height - z.height) > 0.5) {
+            WCGDiagOnChange(@"top pill cfix via=frame", @"top pill cfix via=frame");
+            CGRect b = self.bounds; b.size = wz;
+            ((void (*)(id, SEL, CGRect))WCGTopCOrig(1, @selector(setBounds:)))(self, @selector(setBounds:), b);
+            ((void (*)(id, SEL, CGPoint))WCGTopCOrig(0, @selector(setCenter:)))(self, @selector(setCenter:), wc); }
+    } @catch (__unused NSException *e) {} }
+static UIView *WCGTopCHeldBtn(UIView *self, CGPoint pt) {   // 抓着的按钮，点在它框里（容器坐标）
+    if (gWCGTopCRaw != (__bridge void *)self) return nil;
+    UIView *b = gWCGTopPill;
+    if (!b || b.superview != self || b.hidden || b.alpha < 0.01 || !b.userInteractionEnabled) return nil;
+    return CGRectContainsPoint(b.frame, pt) ? b : nil;
+}
+static BOOL WCGTopCPointInside(UIView *self, SEL _cmd, CGPoint pt, UIEvent *e) {
+    BOOL r = ((BOOL (*)(id, SEL, CGPoint, UIEvent *))WCGTopCOrig(3, _cmd))(self, _cmd, pt, e);
+    if (!r && gWCGTopCRaw == (__bridge void *)self) { @try { if (WCGTopCHeldBtn(self, pt)) { WCGDiagOnChange(@"top pill touch via=pointInside", @"top pill touch via=pointInside"); r = YES; } } @catch (__unused NSException *x) {} }
+    return r; }
+static UIView *WCGTopCHitTest(UIView *self, SEL _cmd, CGPoint pt, UIEvent *e) {
+    UIView *r = ((UIView *(*)(id, SEL, CGPoint, UIEvent *))WCGTopCOrig(4, _cmd))(self, _cmd, pt, e);
+    if (!r && gWCGTopCRaw == (__bridge void *)self) { @try { UIView *b = WCGTopCHeldBtn(self, pt);
+        if (b) { WCGDiagOnChange(@"top pill touch via=hitTest", @"top pill touch via=hitTest"); r = [b hitTest:[self convertPoint:pt toView:b] withEvent:e] ?: b; } } @catch (__unused NSException *x) {} }
+    return r; }
+static BOOL WCGTopCHooksInstall(void) {
+    static int st = 0;
+    if (st) return st > 0;
+    gWCGTopCCls = NSClassFromString(@"MMEdgeTipsView");
+    SEL ss[5] = { @selector(setCenter:), @selector(setBounds:), @selector(setFrame:), @selector(pointInside:withEvent:), @selector(hitTest:withEvent:) };
+    IMP rr[5] = { (IMP)WCGTopCSetCenter, (IMP)WCGTopCSetBounds, (IMP)WCGTopCSetFrame, (IMP)WCGTopCPointInside, (IMP)WCGTopCHitTest };
+    NSMutableString *how = [NSMutableString string];
+    st = gWCGTopCCls ? 1 : -1;
+    for (int i = 0; i < 5 && st > 0; i++) {
+        NSString *h = nil;
+        gWCGTopCI[i] = WCGHookOwnOrAdd(gWCGTopCCls, ss[i], rr[i], &h);
+        gWCGTopCAdd[i] = [h isEqualToString:@"add"];
+        [how appendFormat:@"%@%@", i ? @"," : @"", h ?: @"-"];
+        if (!gWCGTopCI[i]) st = -1;
+    }
+    WCGDiagLog([NSString stringWithFormat:@"top pill chooks %@ cls=%d how=%@", st > 0 ? @"ok" : @"fail", gWCGTopCCls != Nil, how]);
+    return st > 0;
 }
 static NSString *WCGTopTextOf(UIView *x) {
     if ([x isKindOfClass:[UILabel class]]) return ((UILabel *)x).text;
@@ -708,17 +793,63 @@ static void WCGTopPillUpdate(UIViewController *vc, BOOL force) {
     if (hi >= lo) cy = MIN(MAX(cy, lo), hi);
     CGRect ti = CGRectMake(round(W - r - z.width), round(cy - z.height / 2.0), z.width, z.height);
     BOOL hooked = WCGTopHooksInstall([p isKindOfClass:[UIButton class]]);
-    if (gWCGTopRaw != (__bridge void *)p) { gWCGTopOrigC = p.center; gWCGTopOrigB = p.bounds; gWCGTopOrigSup = sup; }
+    // 0.1-3d：容器 MMEdgeTipsView（不是聊天页本身）→ 挪容器，按钮留在它里面
+    Class cc = NSClassFromString(@"MMEdgeTipsView");
+    BOOL useC = hooked && cc && sup != iv && [sup isKindOfClass:cc] && sup.superview && WCGTopCHooksInstall();
+    if (gWCGTopRaw != (__bridge void *)p) {
+        gWCGTopOrigC = p.center; gWCGTopOrigB = p.bounds; gWCGTopOrigSup = sup;
+        gWCGTopCRaw = NULL; gWCGTopCont = nil; gWCGTopCMove = NO;
+        if (useC) {
+            gWCGTopCOrigC = sup.center; gWCGTopCOrigB = sup.bounds;
+            CGPoint off = CGPointMake(gWCGTopOrigC.x - gWCGTopOrigB.size.width / 2.0 - sup.bounds.origin.x, gWCGTopOrigC.y - gWCGTopOrigB.size.height / 2.0 - sup.bounds.origin.y);
+            if (gWCGTopOffFor == (__bridge void *)p) off = gWCGTopOffSaved;
+            off.x = MAX(off.x, 0); off.y = MAX(off.y, 0);
+            gWCGTopOffFor = (__bridge void *)p; gWCGTopOffSaved = off; gWCGTopOff = off;
+            gWCGTopCMove = gWCGTopCOrigB.size.height <= 120;
+            NSString *cl = [NSString stringWithFormat:@"top pill container cls=%@ frame=%@ sup=%@ clips=%d off=%@ move=%d", NSStringFromClass(object_getClass(sup)), NSStringFromCGRect([sup convertRect:sup.bounds toView:iv]),
+                NSStringFromClass(object_getClass(sup.superview)), sup.clipsToBounds, NSStringFromCGPoint(off), gWCGTopCMove];
+            WCGDiagOnChange(cl, cl);
+        }
+    }
     gWCGTopText = txt;
-    if (hooked) { gWCGTopTarget = ti; gWCGTopRoot = iv; gWCGTopPill = p; gWCGTopRaw = (__bridge void *)p; }
-    CGPoint wc = [iv convertPoint:CGPointMake(CGRectGetMidX(ti), CGRectGetMidY(ti)) toView:sup];
+    if (hooked) {
+        gWCGTopTarget = ti; gWCGTopRoot = iv; gWCGTopPill = p; gWCGTopRaw = (__bridge void *)p;
+        if (useC) {
+            gWCGTopCont = sup; gWCGTopCRaw = (__bridge void *)sup;
+            gWCGTopCSize = CGSizeMake(MAX(gWCGTopCOrigB.size.width, gWCGTopOff.x + z.width), MAX(gWCGTopCOrigB.size.height, gWCGTopOff.y + z.height));
+        }
+    }
+    if (useC && gWCGTopCMove && gWCGTopCRaw == (__bridge void *)sup) {
+        CGPoint cwc; CGSize cwz;
+        if (WCGTopCWant(sup, &cwc, &cwz)) {
+            CGRect cb = sup.bounds;
+            if (fabs(cb.size.width - cwz.width) > 0.5 || fabs(cb.size.height - cwz.height) > 0.5) { cb.size = cwz; sup.bounds = cb; }
+            CGPoint cc0 = sup.center;
+            if (fabs(cc0.x - cwc.x) > 0.5 || fabs(cc0.y - cwc.y) > 0.5) sup.center = cwc;
+        }
+    }
+    CGPoint wc;
+    if (!WCGTopWant(p, &wc, NULL)) wc = [iv convertPoint:CGPointMake(CGRectGetMidX(ti), CGRectGetMidY(ti)) toView:sup];
     CGRect b = p.bounds;
     if (fabs(b.size.width - z.width) > 0.5 || fabs(b.size.height - z.height) > 0.5) { b.size = z; p.bounds = b; }
     CGPoint c = p.center;
     if (fabs(c.x - wc.x) > 0.5 || fabs(c.y - wc.y) > 0.5) p.center = wc;
-    static NSString *last = nil;
-    NSString *ln = [NSString stringWithFormat:@"top pill pos frame=%@ pct=%.0f r=%.0f nav=%.0f bar=%.0f hook=%d", NSStringFromCGRect(ti), pct * 100, r, nav, bar, hooked];
-    if (![ln isEqualToString:last]) { last = ln; WCGDiagLog(tw > 0 ? [ln stringByAppendingFormat:@" textW=%.0f font=%.1f", tw, fpt] : ln); }
+    // 0.1-3d：位置日志限流（变了才记；最多 1 行/秒，拖滑杆时停 0.5 秒再补最后一行）
+    static NSString *last = nil, *pend = nil;
+    static CFTimeInterval lastAt = 0;
+    static NSUInteger gen = 0;
+    NSString *ln = [NSString stringWithFormat:@"top pill pos frame=%@ pct=%.0f r=%.0f nav=%.0f bar=%.0f hook=%d cont=%d", NSStringFromCGRect(ti), pct * 100, r, nav, bar, hooked, gWCGTopCRaw ? (gWCGTopCMove ? 2 : 1) : 0];
+    if (tw > 0) ln = [ln stringByAppendingFormat:@" textW=%.0f font=%.1f", tw, fpt];
+    if (![ln isEqualToString:last] && ![ln isEqualToString:pend]) {
+        if (now - lastAt >= 1.0) { last = ln; pend = nil; lastAt = now; gen++; WCGDiagLog(ln); }
+        else {
+            pend = ln; NSUInteger g = ++gen;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (g != gen || !pend) return;
+                last = pend; pend = nil; lastAt = CACurrentMediaTime(); WCGDiagLog(last);
+            });
+        }
+    }
 }
 // 字 / 字体变了（Pill.xm 胶囊样式之后调）
 void WCGTopPillContentChanged(UIView *v) {

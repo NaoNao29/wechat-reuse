@@ -1112,3 +1112,19 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 导航栏下边取 `navigationController.navigationBar` 在聊天页里的下边（看不到 = 安全区顶）；微信若用自绘导航栏，`nav=` 会偏小，看诊断。
 - 0% / 100% 时按钮整个留在段内（中心被夹），不会盖住导航栏 / 输入栏。
 - 新消息提示玻璃开着时 Pill.xm 也会给顶部按钮上玻璃 / 字色（以前就这样）。
+
+## 0.1-3d（同一版本号：`kWCGPluginVersion` 仍 0.1-3，control 仍 0.13.0；基于 0.1-3c `093be95`）
+依据：设备诊断 WCGlow-0.1-3-diag-ee2d9cdd52de（`top pill dump … sup=MMEdgeTipsView … target=MMEdgeTipsView gr=UITapGestureRecognizer`）：按钮挪了但点不动 —— 按钮被挪出容器 MMEdgeTipsView 的边界，hitTest 到不了。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 挪容器不挪出按钮：按钮的 superview 是 MMEdgeTipsView（且不是聊天页本身）→ 抓住时记容器原中心 / bounds 和按钮在容器里的偏移 off（同一按钮再抓沿用第一次量的）；容器高 ≤120 → 容器平移到「左上 = 目标左上 − off」，宽高 = max(原, off + 按钮)，按钮中心 = off + 按钮/2（留在容器里）。容器的 setCenter/setBounds/setFrame 钩在 MMEdgeTipsView 上、只认这一个实例；微信挪出屏幕照放行。关开关放回容器 + 按钮原中心 / 尺寸 | `WCGTopCWant`、`WCGTopCSetCenter/Bounds/Frame`、`WCGTopCHooksInstall`、`WCGTopPillUpdate`、`WCGTopRelease`、`WCGTopWant`（JumpLatest.xm） | 中高 |
+| 2 | 兜底：MMEdgeTipsView `-pointInside:withEvent:` / `-hitTest:withEvent:`，原结果是 NO / nil 且我们抓着这个实例、点在按钮框里 → YES / 交给按钮（`[btn hitTest:]` ?: btn）。点按动作不碰。容器高 >120 只靠这条 | `WCGTopCPointInside`、`WCGTopCHitTest`、`WCGTopCHeldBtn` | 中高 |
+| 3 | `top pill pos` 限流：变了才记，最多 1 行/秒；被压下的在停 0.5 秒后补记最后一行。行尾加 `cont=0|1|2`（0 没抓容器 / 1 只兜底 / 2 挪容器） | `WCGTopPillUpdate` | 高 |
+
+类自己没有的方法是 class_addMethod 加上去的，调原实现时每次现查父类实现（不会跳过后装的 UIView 钩子）。
+
+### 0.1-3d 诊断前缀
+- `top pill container cls= frame= sup= clips= off= move=`（每种值一次）
+- `top pill chooks ok|fail cls= how=hook|add,…`（一次）
+- `top pill cfix via=center|bounds|frame`、`top pill touch via=pointInside|hitTest`（每种一次；有 touch 行 = 兜底接住了点按）
