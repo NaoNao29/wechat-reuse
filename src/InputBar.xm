@@ -771,6 +771,8 @@ static void WCGInputBarAudit(UIView *tool, NSString *from) {
     } @catch (__unused NSException *e) {}
     NSUInteger swN = 0;
     for (UIGestureRecognizer *g in grow.gestureRecognizers) if (objc_getAssociatedObject(g, &kWCGInputSwipeGRKey)) swN++;
+    if (!WCGDiagChanged(@"input.audit", [NSString stringWithFormat:@"%@|%@|%@|%d|%@|%@|%@|%@|%d|%lu|%@", from ?: @"?", plus ? WCGShortCls(plus) : @"none", box.via ?: @"-",
+        objc_getAssociatedObject(plus, &kWCGPlusR21MarkKey) ? 1 : 0, grs.length ? grs : @"-", chain, hit, ours.length ? ours : @"-", WCGChatInputGlassIsOn(tool) ? 1 : 0, (unsigned long)swN, hitT])) return;   // 0.1-2z：变了才记（不看指针）
     WCGDiagLog([NSString stringWithFormat:@"input audit from=%@ tool=%p win=%d plus=%@(%p) via=%@ marked=%d grs=%@ chain=%@ hit=%@ ours=%@ glassOn=%d swipe=%@ swN=%lu hitT=%@",
         from ?: @"?", (__bridge void *)tool, tool.window ? 1 : 0, plus ? WCGShortCls(plus) : @"none", (__bridge void *)plus, box.via ?: @"-",
         objc_getAssociatedObject(plus, &kWCGPlusR21MarkKey) ? 1 : 0, grs.length ? grs : @"-", chain, hit, ours.length ? ours : @"-",

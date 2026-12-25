@@ -900,7 +900,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
                 }
                 static CFTimeInterval lastL = 0; static int nL = 0;
                 CFTimeInterval now = CACurrentMediaTime();
-                if (nL < 6 || now - lastL > 2) { nL++; lastL = now; WCGDiagLog([NSString stringWithFormat:@"chat input mode %d->%d talk=%@ lock=%d growA=%.2f", old, mode, tk ? NSStringFromClass([tk class]) : @"-", tk ? WCGPinIsClearBg(tk) : 0, grow.alpha]); }
+                if ((nL < 6 || now - lastL > 2) && WCGDiagChanged(@"chat.inmode", [NSString stringWithFormat:@"%d>%d|%@", old, mode, tk ? NSStringFromClass([tk class]) : @"-"])) { nL++; lastL = now; WCGDiagLog([NSString stringWithFormat:@"chat input mode %d->%d talk=%@ lock=%d growA=%.2f", old, mode, tk ? NSStringFromClass([tk class]) : @"-", tk ? WCGPinIsClearBg(tk) : 0, grow.alpha]); }
             }
             if (talk) {
                 WCGInTalkStyle(talk);   // 幂等：锁已经在就不再动

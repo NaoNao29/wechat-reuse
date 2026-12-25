@@ -1050,6 +1050,7 @@ static void WCGCGNavApply(UIViewController *vc) {
     @try { WCGCGHairApply(vc, sv); } @catch (__unused NSException *e) {}   // 0.1-2b 第 1 项
     if (!sv[@"ovLogged"]) {
         sv[@"ovLogged"] = @YES;
+        if (!WCGDiagChanged(@"cg.overlay", [NSString stringWithFormat:@"%@|%@|%.0f", bar ? NSStringFromClass([bar class]) : @"none", ov.titleLabel.text ?: @"", [sv[@"ovB"] doubleValue]])) return;   // 0.1-2z：同一个群再进不再记
         UIBarButtonItem *more = nil;
         for (UIBarButtonItem *it in vc.navigationItem.rightBarButtonItems) if (it.tag != kWCGTagChatSearchBtn) { more = it; break; }
         WCGDiagLog([NSString stringWithFormat:@"chat glass overlay on bar=%@ bars=%lu ovB=%.0f back=%@ more=%@ search=%d title=%@", bar ? NSStringFromClass([bar class]) : @"none",
@@ -1312,7 +1313,7 @@ static void WCGCGBandApply(UIViewController *vc) {
         }
         if (d < 3) for (UIView *s in x.subviews) [q addObject:@[s, @(d + 1)]];
     }
-    if (n && gWCGCGLogN < 12) { gWCGCGLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass top band hidden n=%lu", (unsigned long)n]); }
+    if (n && gWCGCGLogN < 12 && WCGDiagChanged(@"cg.band", [NSString stringWithFormat:@"%lu", (unsigned long)n])) { gWCGCGLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass top band hidden n=%lu", (unsigned long)n]); }   // 0.1-2z：变了才记
 }
 // ================= 0.1-2e 第 4 项：置顶消息横幅（tag 62）=================
 // 截图：导航下面的置顶消息横幅是不透明白底，顶部区域整块不透明。设备树：聊天页视图里 MMNewMsgContentNavBar{0,0,440,165}：
@@ -1762,6 +1763,8 @@ static void WCGCGEdgeLog(UIView *host, NSString *which, UIView *parent) {
     if (now - last < 3) return;   // 0.1-2f：不再只记启动后前 2 次（诊断环满了会被挤掉），重建时记、3 秒最多一行
     last = now;
     NSDictionary *meta = objc_getAssociatedObject(host, &kWCGEdgeMetaKey);
+    NSString *esig = [NSString stringWithFormat:@"%@|%@|%@|%@|%d", meta[@"via"] ?: @"?", which, NSStringFromCGRect([host convertRect:host.bounds toView:nil]), NSStringFromClass([parent class]), parent.clipsToBounds];
+    if (!WCGDiagChanged([@"edge." stringByAppendingString:which ?: @"?"], esig)) return;   // 0.1-2z：变了才记（不看 reapply 计数）
     WCGDiagLog([NSString stringWithFormat:@"edge blur via=%@ %@=%@ host=%@ clip=%d reapply=%d", meta[@"via"] ?: @"?", which, NSStringFromCGRect([host convertRect:host.bounds toView:nil]), NSStringFromClass([parent class]), parent.clipsToBounds, gWCGEdgeReapplyN]);
 }
 // 0.1-2h：视频里那种平滑协调 = 系统 UIScrollEdgeEffect soft（渐变模糊+淡出），variableBlur 自己调不出那个质感（马赛克/水波纹）。

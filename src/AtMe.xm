@@ -38,6 +38,9 @@ BOOL WCGAtMeEnabled(void) { WCG_PREF_CACHED(BOOL, WCGAtMeRead()); }
 @property (nonatomic, assign) int isGroup;   // 0 没查 / 1 群 / -1 不是
 @property (nonatomic, copy) NSString *room;
 @property (nonatomic, copy) NSString *lastLog;
+@property (nonatomic, strong) NSMutableIndexSet *listIdx;   // 0.1-2z：带 atuserlist 的节点下标（增量扫描用）
+@property (nonatomic, copy) NSString *pillWText;            // 0.1-2z：上次量宽的字
+@property (nonatomic, assign) CGFloat pillW;
 @end
 NSMutableSet<NSNumber *> *gWCGAtMeHandled = nil;   // 进程内：处理过的 @我 消息 svrId
 @implementation WCGAtMeState
@@ -245,10 +248,21 @@ static void WCGAtMeScan(WCGAtMeState *st) {
     if (nodes.count == st.scannedN && nodes.firstObject == st.scannedFirst && nodes.lastObject == st.scannedLast) return;
     NSString *me = WCGMyUserName();
     if (!me.length) { WCGDiagOnChange(@"atme no self", nil); return; }
+    // 0.1-2z 第 4 项：只是在后面加了新节点（第一个、上次最后一个都还是同一个对象、在同一位置）→ 只扫新节点 + 上次最后 8 个（兜底后填的字段），
+    //   前面的命中 / 带列表下标原样留着；其他变化（前面插入历史、删除、对象换了）照旧全扫。命中 / 已处理集合语义不变。
+    NSUInteger start = 0;
+    NSUInteger oldN = st.scannedN;
+    id oldFirst = st.scannedFirst, oldLast = st.scannedLast;
+    BOOL incr = oldN && st.listIdx && oldFirst && oldLast && nodes.count > oldN && nodes.firstObject == oldFirst && nodes[oldN - 1] == oldLast;
     st.scannedN = nodes.count; st.scannedFirst = nodes.firstObject; st.scannedLast = nodes.lastObject;
     NSMutableArray *hits = [NSMutableArray array];
-    NSUInteger withList = 0;
-    for (id node in nodes) {
+    if (incr) {
+        start = oldN > 8 ? oldN - 8 : 0;
+        for (NSDictionary *h in st.hits) if ([h[@"i"] unsignedIntegerValue] < start) [hits addObject:h];
+        [st.listIdx removeIndexesInRange:NSMakeRange(start, NSUIntegerMax - start)];
+    } else st.listIdx = [NSMutableIndexSet indexSet];
+    for (NSUInteger ni = start; ni < nodes.count; ni++) {
+        id node = nodes[ni];
         CMessageWrap *w = WCGWrapFromObject(node);
         if (!w) continue;
         WCGAtMeDump(w);
@@ -256,7 +270,7 @@ static void WCGAtMeScan(WCGAtMeState *st) {
         NSString *src = WCGAtMeSrcOf(w, &has);
         if (!has) { gWCGAtMeField = -1; WCGDiagLog([NSString stringWithFormat:@"atme field missing cls=%@ (m_nsMsgSource)", NSStringFromClass(object_getClass(w))]); st.hits = @[]; return; }
         if (!src || [src rangeOfString:@"atuserlist"].location == NSNotFound) continue;
-        withList++;
+        [st.listIdx addIndex:ni];
         if (gWCGAtMeField == 0) { gWCGAtMeField = 1; WCGDiagLog(@"atme field ok m_nsMsgSource atuserlist seen"); }
         NSString *from = WCGAtMeStr(w, @"m_nsFromUsr");
         NSString *sender = WCGAtMeSender(w);
@@ -265,14 +279,16 @@ static void WCGAtMeScan(WCGAtMeState *st) {
         long long svr = 0;
         @try { svr = [[w valueForKey:@"m_n64MesSvrID"] longLongValue]; } @catch (__unused NSException *e) { svr = 0; }
         if (!svr) continue;
-        [hits addObject:@{@"s": @(svr), @"u": sender ?: @""}];
+        [hits addObject:@{@"s": @(svr), @"u": sender ?: @"", @"i": @(ni)}];
     }
     st.hits = hits;
     NSUInteger pending = 0;
     for (NSDictionary *h in hits) if (![gWCGAtMeHandled containsObject:h[@"s"]]) pending++;
-    NSString *line = [NSString stringWithFormat:@"atme scan room=%@ nodes=%lu lists=%lu hits=%lu pending=%lu", st.room ?: @"-", (unsigned long)nodes.count, (unsigned long)withList, (unsigned long)hits.count, (unsigned long)pending];
+    NSUInteger withList = st.listIdx.count;
+    // 0.1-2z：只在 lists / hits / pending 变了时记（nodes 每来一条消息都变，不再单独触发一行）
+    NSString *key = [NSString stringWithFormat:@"%@|%lu|%lu|%lu", st.room ?: @"-", (unsigned long)withList, (unsigned long)hits.count, (unsigned long)pending];
     static int ns = 0;
-    if (![line isEqualToString:st.lastLog] && ns < 100) { ns++; st.lastLog = line; WCGDiagLog(line); }
+    if (![key isEqualToString:st.lastLog] && ns < 100) { ns++; st.lastLog = key; WCGDiagLog([NSString stringWithFormat:@"atme scan room=%@ nodes=%lu lists=%lu hits=%lu pending=%lu%@", st.room ?: @"-", (unsigned long)nodes.count, (unsigned long)withList, (unsigned long)hits.count, (unsigned long)pending, incr ? @" incr=1" : @""]); }
 }
 // 屏幕上看得见的 @我 消息 = 已处理
 static void WCGAtMeMarkSeen(WCGAtMeState *st) {
@@ -293,6 +309,13 @@ static void WCGAtMeMarkSeen(WCGAtMeState *st) {
     }
 }
 
+// 0.1-2z 第 2 项：@我胶囊正在显示 → 它的宽（新消息胶囊跟它等宽）；没显示 / 没有 = 0
+CGFloat WCGAtMePillShownWidth(UIViewController *vc) {
+    WCGAtMeState *st = vc ? objc_getAssociatedObject(vc, &kWCGAtMeStateKey) : nil;
+    UIButton *b = st.pill;
+    if (!b || b.hidden || !b.userInteractionEnabled) return 0;
+    return b.bounds.size.width;
+}
 void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right, CGFloat (^between)(CGFloat y)) {
     if (!vc.isViewLoaded) { if (between) between(bottomY); return; }
     if (!WCGAtMeEnabled()) { WCGAtMeRemove(vc); if (between) between(bottomY); return; }
@@ -328,7 +351,8 @@ void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFlo
         if (name.length > 10) name = [[name substringToIndex:10] stringByAppendingString:@"…"];
         NSString *text = [NSString stringWithFormat:@"@%@ 艾特你", name.length ? name : @"有人"];
         if (![st.pillLabel.text isEqualToString:text]) { st.pillLabel.text = text; st.pill.accessibilityLabel = text; }
-        CGFloat w = MIN(240, ceil([text sizeWithAttributes:@{NSFontAttributeName: st.pillLabel.font}].width) + 32);
+        if (![st.pillWText isEqualToString:text]) { st.pillWText = text; st.pillW = MIN(240, ceil([text sizeWithAttributes:@{NSFontAttributeName: st.pillLabel.font}].width) + 32); }   // 0.1-2z：字没变不再量（字体固定 15 Medium）
+        CGFloat w = st.pillW;
         CGRect r = CGRectMake(round(right - w), round(y - 40), w, 40);
         if (!CGRectEqualToRect(st.pill.frame, r)) { if (st.pill.alpha < 0.01) [UIView performWithoutAnimation:^{ st.pill.frame = r; }]; else st.pill.frame = r; }
         y = CGRectGetMinY(r) - 8;

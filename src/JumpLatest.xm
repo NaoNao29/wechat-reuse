@@ -121,7 +121,9 @@ static CGRect WCGJumpPillRect(UIViewController *vc, WCGJumpButton *b) {
 //   = 每次累加（微信按带 transform 的 frame 再布局）→ 跑飞 + 刷屏。现在：transform 是单位时直接设 frame（绝对位置，幂等）：右边 = right、底边 = bottom
 //   （bottom 由调用方给 = @我胶囊上边 − 8；@我胶囊不显示 = @我胶囊本来的位置）。它的 transform 不是单位（微信在做动画）= 这次不动。
 //   诊断 `pill stack frame= h=`（目标变了才记）、`pill stack skip why=anim`（一次）。
-static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, CGFloat bottom) {
+// 0.1-2z 第 2 项：宽 = @我胶囊的宽（它显示时）；不显示 = 微信自己的宽（我们改宽之前记下的；微信自己再排成别的宽就当新的原宽）
+static char kWCGPillNatWKey, kWCGPillOurWKey;
+static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, CGFloat bottom, CGFloat matchW) {
     UIView *iv = vc.view, *sup = p.superview;
     if (!sup) return CGRectNull;
     if (!CGAffineTransformIsIdentity(p.transform)) {
@@ -129,6 +131,12 @@ static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, C
         return [p convertRect:p.bounds toView:iv];
     }
     CGSize z = p.bounds.size;
+    NSNumber *ourW = objc_getAssociatedObject(p, &kWCGPillOurWKey), *natW = objc_getAssociatedObject(p, &kWCGPillNatWKey);
+    CGFloat nat = z.width;
+    if (ourW && natW && fabs(z.width - ourW.doubleValue) <= 0.5) nat = natW.doubleValue;
+    else objc_setAssociatedObject(p, &kWCGPillNatWKey, @(z.width), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    z.width = matchW > 1 ? matchW : nat;
+    if (!ourW || fabs(ourW.doubleValue - z.width) > 0.01) objc_setAssociatedObject(p, &kWCGPillOurWKey, @(z.width), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGRect ti = CGRectMake(round(right - z.width), round(bottom - z.height), z.width, z.height);   // vc.view 坐标
     CGRect ts = [iv convertRect:ti toView:sup];
     CGRect f = p.frame;
@@ -273,7 +281,7 @@ static void WCGJumpUpdate(UIViewController *vc) {
     UIView *pill = b.wcgPill;
     CGFloat (^placePill)(CGFloat) = ^CGFloat(CGFloat y) {
         if (CGRectIsNull(pr) || !pill) return y;
-        pr = WCGJumpPillPlace(vc, pill, right, y);
+        pr = WCGJumpPillPlace(vc, pill, right, y, atOn ? WCGAtMePillShownWidth(vc) : 0);
         return CGRectIsNull(pr) ? y : round(CGRectGetMinY(pr) - 8);
     };
     if (atOn) { @try { WCGAtMeLayout(vc, tv, stackBottom, right, placePill); } @catch (__unused NSException *e) {} }

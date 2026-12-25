@@ -46,8 +46,11 @@ static void WCGPillTintRestore(UIView *pill, NSDictionary *sv) {
             if ([d[@"tc"] isKindOfClass:[UIColor class]]) [b setTitleColor:d[@"tc"] forState:UIControlStateNormal];
             if ([d[@"at"] isKindOfClass:[NSAttributedString class]]) [b setAttributedTitle:d[@"at"] forState:UIControlStateNormal];
             if ([d[@"im"] isKindOfClass:[UIImage class]]) [b setImage:d[@"im"] forState:UIControlStateNormal];
+            if ([d[@"font"] isKindOfClass:[UIFont class]]) b.titleLabel.font = d[@"font"];   // 0.1-2z
+            if ([d[@"cha"] isKindOfClass:[NSNumber class]]) b.contentHorizontalAlignment = (UIControlContentHorizontalAlignment)[d[@"cha"] integerValue];
         } else if ([x isKindOfClass:[UILabel class]]) {
             if ([d[@"tc"] isKindOfClass:[UIColor class]]) ((UILabel *)x).textColor = d[@"tc"];
+            if ([d[@"font"] isKindOfClass:[UIFont class]]) ((UILabel *)x).font = d[@"font"];   // 0.1-2z
         } else if ([x isKindOfClass:[UIImageView class]]) {
             if ([d[@"im"] isKindOfClass:[UIImage class]]) ((UIImageView *)x).image = d[@"im"];
         }
@@ -59,6 +62,7 @@ static void WCGPillTint(UIView *pill, NSMutableDictionary *saved) {
     NSMapTable *m = saved[@"tint"];
     if (![m isKindOfClass:[NSMapTable class]]) { m = [NSMapTable weakToStrongObjectsMapTable]; saved[@"tint"] = m; }
     UIColor *lc = [UIColor labelColor];
+    UIFont *pf = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];   // 0.1-2z：= @我胶囊（AtMe.xm WCGAtMeCapsule）
     NSMutableArray *views = [NSMutableArray arrayWithObject:pill];
     for (UIView *c in pill.subviews) { [views addObject:c]; [views addObjectsFromArray:c.subviews]; }
     for (UIView *x in views) {
@@ -71,13 +75,19 @@ static void WCGPillTint(UIView *pill, NSMutableDictionary *saved) {
                 NSAttributedString *at = [b attributedTitleForState:UIControlStateNormal]; if (at) d[@"at"] = at;
                 UIImage *im = [b imageForState:UIControlStateNormal]; if (im) d[@"im"] = im;
                 if (b.tintColor) d[@"tint"] = b.tintColor;
+                if (b.titleLabel.font) d[@"font"] = b.titleLabel.font;   // 0.1-2z
+                d[@"cha"] = @(b.contentHorizontalAlignment);
                 [m setObject:d forKey:b];
             }
             if (![[b titleColorForState:UIControlStateNormal] isEqual:lc]) [b setTitleColor:lc forState:UIControlStateNormal];
+            // 0.1-2z 第 2 项：字号字重 = @我胶囊（15 Medium），内容居中
+            if (![b.titleLabel.font isEqual:pf]) b.titleLabel.font = pf;
+            if (b.contentHorizontalAlignment != UIControlContentHorizontalAlignmentCenter) b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
             NSAttributedString *at = [b attributedTitleForState:UIControlStateNormal];
             if (at.length) {
                 UIColor *fc = [at attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
-                if (![fc isEqual:lc]) { NSMutableAttributedString *ma = [at mutableCopy]; [ma addAttribute:NSForegroundColorAttributeName value:lc range:NSMakeRange(0, ma.length)]; [b setAttributedTitle:ma forState:UIControlStateNormal]; }
+                UIFont *ff = [at attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+                if (![fc isEqual:lc] || (ff && ![ff isEqual:pf])) { NSMutableAttributedString *ma = [at mutableCopy]; [ma addAttribute:NSForegroundColorAttributeName value:lc range:NSMakeRange(0, ma.length)]; if (ff) [ma addAttribute:NSFontAttributeName value:pf range:NSMakeRange(0, ma.length)]; [b setAttributedTitle:ma forState:UIControlStateNormal]; }
             }
             UIImage *im = [b imageForState:UIControlStateNormal];
             if (im && im.renderingMode != UIImageRenderingModeAlwaysTemplate) [b setImage:[im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
@@ -85,8 +95,9 @@ static void WCGPillTint(UIView *pill, NSMutableDictionary *saved) {
         } else if ([x isKindOfClass:[UILabel class]]) {
             UILabel *l = (UILabel *)x;
             if ([l.superview isKindOfClass:[UIButton class]] && l == ((UIButton *)l.superview).titleLabel) continue;   // 按钮的标题走上面
-            if (![m objectForKey:l]) { NSMutableDictionary *d = [NSMutableDictionary dictionary]; if (l.textColor) d[@"tc"] = l.textColor; [m setObject:d forKey:l]; }
+            if (![m objectForKey:l]) { NSMutableDictionary *d = [NSMutableDictionary dictionary]; if (l.textColor) d[@"tc"] = l.textColor; if (l.font && WCGPillText(l.text)) d[@"font"] = l.font; [m setObject:d forKey:l]; }
             if (![l.textColor isEqual:lc]) l.textColor = lc;
+            if (WCGPillText(l.text) && ![l.font isEqual:pf]) l.font = pf;   // 0.1-2z：胶囊文字（不是按钮标题时）同样 15 Medium
         } else if ([x isKindOfClass:[UIImageView class]]) {
             UIImageView *iv = (UIImageView *)x;
             if (!iv.image || iv.bounds.size.width > 24 || iv.bounds.size.height > 24) continue;   // 只管小箭头，底图（已藏）不管

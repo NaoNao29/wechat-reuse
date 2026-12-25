@@ -122,7 +122,7 @@ static UINavigationController *WCGNavOfView(UIView *v) {
             if (nSkip < 5) { nSkip++; WCGDiagLog(@"edge back skip: touch on input bar"); }
             // r27：输入栏里前 10 次触摸：实际命中的视图（看触摸是落在「+」/ 输入框上，还是被别的视图接走）
             static int nTouch = 0;
-            if (nTouch < 10 && touch.phase == UITouchPhaseBegan) {
+            if (nTouch < 10 && touch.phase == UITouchPhaseBegan && WCGDiagChanged(@"input.touch", [NSString stringWithFormat:@"%@|%@|%d", WCGShortCls(touch.view), NSStringFromCGRect(touch.view.frame), objc_getAssociatedObject(touch.view, &kWCGPlusR21MarkKey) ? 1 : 0])) {   // 0.1-2z：变了才记
                 nTouch++;
                 UIView *tv = touch.view;
                 UIWindow *w = tv.window;

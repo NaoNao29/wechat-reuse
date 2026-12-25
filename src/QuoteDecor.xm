@@ -23,6 +23,8 @@ static BOOL WCGQuoteArrowRead(void) { return [[NSUserDefaults standardUserDefaul
 BOOL WCGQuoteArrowEnabled(void) { WCG_PREF_CACHED(BOOL, WCGQuoteArrowRead()); }
 static NSInteger WCGQuoteArrowLabelPosRead(void) { NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:kWCGKeyQuoteArrowLabelPos]; return (v == 1) ? 1 : 0; }
 NSInteger WCGQuoteArrowLabelPos(void) { WCG_PREF_CACHED(NSInteger, WCGQuoteArrowLabelPosRead()); }   // 0.1-2r
+static NSInteger WCGQuoteArrowStyleRead(void) { return [[NSUserDefaults standardUserDefaults] integerForKey:kWCGKeyQuoteArrowStyle] == 1 ? 1 : 0; }
+NSInteger WCGQuoteArrowStyle(void) { WCG_PREF_CACHED(NSInteger, WCGQuoteArrowStyleRead()); }   // 0.1-2z
 
 // ================= 找引用块 =================
 static char kWCGQRefKey;   // cell 上：WCGWeakBox（view = 引用块）
@@ -599,6 +601,7 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
         return;
     }
     const NSInteger lpos = WCGQuoteArrowLabelPos();
+    const NSInteger astyle = WCGQuoteArrowStyle();   // 0.1-2z 第 3 项：1 = 仅文字（几何 / 「回复」位置照算，只是不画线和箭头）
     const CGFloat tail = [bvia isEqualToString:@"bg"] ? 5.5 : 0;   // 尖角（同 CardGlass / Bubble.xm 5.5pt），可见边在它里面
     const CGFloat dir = isSender ? -1 : 1;   // 从竖线往引用块的方向
     const CGFloat gap = 3, ahArm = 5, tipGap = 4;   // 0.1-2t：开口「›」两笔各 ~5pt；尖停在引用块边前 4pt
@@ -684,7 +687,7 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
         NSInteger lt = cell.subviews.lastObject.tag;
         if (lt != kWCGTagQuoteArrow && lt != kWCGTagMsgTime && lt != kWCGAntiRecallLabelTag) [cell bringSubviewToFront:cont];
     }
-    NSString *sig = [NSString stringWithFormat:@"q6|%@|%@|%ld|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%d|%@|%.1f|%.1f", side, pmode, (long)lpos,
+    NSString *sig = [NSString stringWithFormat:@"q7|%ld|%@|%@|%ld|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%d|%@|%.1f|%.1f", (long)astyle, side, pmode, (long)lpos,
         bubble.origin.x, bubble.origin.y, bubble.size.width, bubble.size.height, quote.origin.x, quote.origin.y, quote.size.width, quote.size.height,
         avatar.origin.x, avatar.origin.y, avatar.size.width, avatar.size.height, dark, WCGColorHexString(rc) ?: @"-", tail, cw];
     if ([cont.accessibilityIdentifier isEqualToString:sig]) return;   // 几何、颜色、位置设置都没变：不重画
@@ -728,12 +731,13 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
     sl.lineJoin = kCALineJoinMiter;
     sl.path = p.CGPath;
     sl.strokeColor = rc.CGColor;
+    sl.hidden = astyle == 1;   // 0.1-2z：仅文字 = 线和箭头不画
     lb.textColor = col;
     if (labelVia) { lb.hidden = NO; WCGSetFrameIfNeeded(lb, lf); } else lb.hidden = YES;
-    CGRect ar = CGRectInset(CGPathGetBoundingBox(p.CGPath), -1, -1);
+    CGRect ar = astyle == 1 ? CGRectNull : CGRectInset(CGPathGetBoundingBox(p.CGPath), -1, -1);
     if (labelVia) ar = CGRectUnion(ar, lf);
     objc_setAssociatedObject(cont, &kWCGQARectKey, [NSValue valueWithCGRect:ar], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSString *k = [NSString stringWithFormat:@"quote arrow side=%@ ok=1 place=%@ label=%@ pos=%ld col=%@ refer=%@", side, pmode, labelVia ?: @"none", (long)lpos, colVia, rcls];
+    NSString *k = [NSString stringWithFormat:@"quote arrow side=%@ ok=1 place=%@ label=%@ pos=%ld style=%ld col=%@ refer=%@", side, pmode, labelVia ?: @"none", (long)lpos, (long)astyle, colVia, rcls];
     WCGDiagOnChange(k, [k stringByAppendingFormat:@" bubble=%@(%@) quote=%@ avatar=%@ x=%.1f edge=%.1f tip=%.1f ys=%.1f y1=%.1f span=%.1f need=%.1f gap=%.1f lf=%@",
         NSStringFromCGRect(bubble), bvia, NSStringFromCGRect(quote), NSStringFromCGRect(avatar), x, edge, tip, ys, y1, span, need, avail, labelVia ? NSStringFromCGRect(lf) : @"-"]);
 }

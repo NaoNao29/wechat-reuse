@@ -603,6 +603,7 @@ BOOL WCGGRFireTargets(UIGestureRecognizer *g);
 // ---------- 0.1-2o ----------
 // src/CardGlass.xm：共用小工具 + 卡片玻璃
 void WCGDiagOnChange(NSString *key, NSString *line);   // 同一个 key 只记一次（最多记住 200 个，按先后淘汰）
+BOOL WCGDiagChanged(NSString *slot, NSString *sig);   // 0.1-2z：slot 上的签名变了 → YES（并记下）；一样 → NO
 void WCGDiagViewDump(NSString *title, UIView *root, UIView *rel);   // 一次性：类 + 子视图树 3 层 + 候选 ivar（≤ 3500 字）
 IMP WCGHookOwnOrAdd(Class c, SEL s, IMP repl, NSString **how);   // 0.1-2q：类自己有 → MSHookMessageEx；继承来的 → 只在这个类 class_addMethod（orig = 父类实现）
 id WCGMsgCellWrap(UIView *cell);   // = WCGMsgCellWrapEx(cell, NULL)
@@ -622,6 +623,7 @@ void WCGGlobalAvatarRefresh(void);   // 0.1-2w：装钩子 + 窗口里的头像�
 BOOL WCGAtMeEnabled(void);
 BOOL WCGTitleMenuEnabled(void);   // 0.1-2x：tag 79（src/TitleMenu.xm）
 void WCGTitleMenuAttach(UIView *pill, UIViewController *vc);   // ChatGlass 建标题胶囊时调
+CGFloat WCGAtMePillShownWidth(UIViewController *vc);   // 0.1-2z：@我胶囊显示时的宽，否则 0（AtMe.xm）
 void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right, CGFloat (^between)(CGFloat y));   // 0.1-2y：between(@我胶囊上边−8 或 bottomY) 放微信新消息胶囊、返回它上边−8   // JumpLatest.xm 每次定位时调：@我胶囊底边放在 bottomY、右边对齐 right
 void WCGAtMeRemove(UIViewController *vc);
 NSIndexPath *WCGChatRowForSvrId(UIViewController *chatVC, UITableView *tv, long long svrId);   // src/QuoteLocate.xm（快速定位同一套）
@@ -633,6 +635,7 @@ void WCGCardGlassApply(UIView *cell);
 BOOL WCGQuoteGlassEnabled(void);   // tag 70
 BOOL WCGQuoteArrowEnabled(void);   // tag 71
 NSInteger WCGQuoteArrowLabelPos(void);   // 0.1-2r：「回复」位置 0 线中间 / 1 箭头内侧
+NSInteger WCGQuoteArrowStyle(void);   // 0.1-2z：0 箭头 / 1 仅文字
 BOOL WCGQuoteUniformEnabled(void);   // 0.1-2u：tag 75 统一引用样式
 CGFloat WCGQuoteFontSize(void);      // 0.1-2u：引用字号 10–14（默认 12）
 NSInteger WCGQuoteMaxLines(void);    // 0.1-2u：引用最多行数 1 / 2（默认 2）

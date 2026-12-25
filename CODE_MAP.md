@@ -1039,3 +1039,25 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 藏 MMScreenShotWindow = 截图后右下角整个浮层（含 AI / 其他入口）都不出现。
 - report-solo：标题读成 (1) 就把其他已存成员报为退群；标题误读会误报（只认 ≥15pt、以「(数字)」结尾且唯一）。
 - c=base 种子：base 是旧成员集合大小，可能比真实人数旧；只在 c=0 时用。
+
+## 0.1-2z（修补；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2y `9915875`）
+依据：诊断 `WCGlow-0.1-2-diag-6ef904df4391`、截图 IMG_2984（新消息胶囊 vs @ 胶囊）、IMG_2983（引用箭头）。
+
+| # | 改动 | 函数 / 文件 | 依据 | 可信度 |
+|---|---|---|---|---|
+| 1 | 退群监控：记下人数 c ≤ 100 的群，**后台成员列表** ⊊ m 且 缺的人数 == c − 列表人数（含自己，≥1）→ 马上报（`why=report-bg`，同一条 `WCGLeaveInsertTip`），c = 列表人数、m 去掉这些人、p 清空、这次进程的标题人数也记成新数（防止旧标题数 > c 被当「人数涨了」）。c > 100 照旧 pending + 标题确认；重新加入照旧（人数涨 + 在列表里） | `WCGLeaveCheck`（LeaveMonitor.xm，`bgDone` 分支在 tc 分支之前） | 诊断：报出都在进群（title）之后 | 中高 |
+| 2 | 微信「N条新消息」胶囊：@我胶囊显示时**宽 = @我胶囊宽**（不显示 = 微信原宽，改之前记下；微信自己排成别的宽就当新原宽）；新消息提示玻璃开着时标题 15pt Medium（= @我胶囊）、`contentHorizontalAlignment` 居中；关掉玻璃换回原字体 / 对齐。高 40 / 圆角 20 / 右边对齐本来就一样 | `WCGJumpPillPlace(…, matchW)`（JumpLatest.xm）、`WCGAtMePillShownWidth`（AtMe.xm / WCG.h）、`WCGPillTint` / `WCGPillTintRestore`（Pill.xm） | IMG_2984、`pill stack frame={{307,768},{115,40}}` | 中高 |
+| 3 | 引用「回复」箭头新设置「箭头样式」：箭头（默认）/ 仅文字（`WCGlowQuoteArrowStyle` 1）= 折线和箭头头不画（CAShapeLayer hidden），「回复」位置、引用块位置、所有几何判断照旧；时间让开的框只剩字 | `WCGQuoteArrowStyle`、`WCGQuoteArrowApply`（QuoteDecor.xm，签名 q7 带样式）；设置行 `wcgShowQuoteArrowStylePicker`（Settings.xm） | IMG_2983 | 高 |
+| 4 | 性能（行为不变）：@我扫描在节点只是往后加（第一个 / 上次最后一个对象和位置都没变）时只扫新节点 + 上次最后 8 个，前面命中按下标保留；@我胶囊宽按字缓存；诊断 `chat glass top band` / `chat glass overlay` / `edge blur via` / `chat input mode` / `input touch` / `input audit` / `atme scan` 改成签名变了才记（`WCGDiagChanged`，CardGlass.xm） | AtMe.xm、ChatGlass.xm、EdgeBack.xm、InputBar.xm、SearchChatEmbed.xm | 诊断刷屏 | 高（日志）/ 中高（增量扫描） |
+
+### 0.1-2z 诊断前缀
+- `leave check … why=report-bg`
+- `pill stack frame=`（宽变了也会记）
+- `quote arrow … style=0|1`
+- `atme scan … incr=1`（增量扫的那次）
+
+### 0.1-2z 风险 / 要真机看的
+- report-bg 信任后台列表：c ≤ 100 且缺的人数正好 = c − 列表人数才报；一份恰好缺 N 人的不完整列表会误报（概率低）。
+- 新消息胶囊若用 UIButtonConfiguration，`titleLabel.font` 可能被覆盖（字号不变，宽 / 位置仍对）。
+- 增量扫描：前面旧节点的字段事后才变（不是最后 8 个）不再被看到；以前只有节点数变了才全扫，差别很小。
+- 没做：消息 cell layoutSubviews 级签名缓存——微信自己的 layoutSubviews 会把我们改的样式改回去，跳过不能证明行为一样。

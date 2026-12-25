@@ -98,6 +98,7 @@
 #define kWCGKeyQuoteGlass                   @"WCGlowQuoteGlass"             // 0.1-2o：tag 70，引用块灰底换液态玻璃，默认关
 #define kWCGKeyQuoteArrow                   @"WCGlowQuoteArrow"             // 0.1-2o：tag 71，引用块「回复」L 形箭头，默认关
 #define kWCGKeyQuoteArrowLabelPos           @"WCGlowQuoteArrowLabelPos"     // 0.1-2r：「回复」位置 0 线中间（默认）/ 1 箭头内侧
+#define kWCGKeyQuoteArrowStyle              @"WCGlowQuoteArrowStyle"        // 0.1-2z：「回复」箭头样式 0 箭头（默认）/ 1 仅文字（不画线和箭头，「回复」位置不变）
 #define kWCGKeyQuoteUniform                 @"WCGlowQuoteUniform"           // 0.1-2u：tag 75，统一引用样式（每个引用块都换成我们自己的字、高度统一成一行引用块高），默认关
 #define kWCGKeyQuoteFontSize                @"WCGlowQuoteFontSize"          // 0.1-2u：我们自己的引用字（9497）字号 10–14，默认 12
 #define kWCGKeyQuoteMaxLines                @"WCGlowQuoteMaxLines"          // 0.1-2u：我们自己的引用字最多行数 1 / 2，默认 2（放不下两行退一行）

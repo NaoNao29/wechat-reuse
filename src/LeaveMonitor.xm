@@ -363,7 +363,30 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
         NSUInteger ref = tc ?: oldC;
         complete = last && ref && listN == ref;
         if (!m.count && last) { [m setSet:last]; dirty = YES; }   // 先读到标题、后来才有列表：补基线
-        if (!tc) {
+        // 0.1-2z 第 1 项（用户认可的规则）：c ≤ 100 的群，后台成员列表 ⊊ m 且 缺的人数 == c − 列表人数（≥1）→ 信它，马上报（why=report-bg），
+        //   c = 列表人数、m 去掉这些人；这次进程的标题人数也记成新数（不然旧标题数 > c 会被当成「人数涨了」把刚报的人当回来）。c > 100 照旧 pending + 标题确认。
+        BOOL bgDone = NO;
+        if (fresh && last && oldC && oldC <= 100 && listN < oldC) {
+            NSMutableSet *miss = [m mutableCopy];
+            [miss minusSet:last];
+            if (me) [miss removeObject:me];
+            [miss minusSet:r];
+            BOOL subset = [last isSubsetOfSet:[m setByAddingObject:me ?: @""]];
+            if (subset && miss.count >= 1 && miss.count == oldC - listN) {
+                missN = repN = miss.count;
+                [r unionSet:miss];
+                leavers = [miss.allObjects sortedArrayUsingSelector:@selector(compare:)];
+                [m minusSet:miss];
+                [p removeAllObjects];
+                e[@"c"] = @(listN);
+                gWCGLeaveTitleN[group] = @(listN);
+                tc = listN;
+                dirty = YES; bgDone = YES;
+                why = @"report-bg";
+            }
+        }
+        if (bgDone) {}
+        else if (!tc) {
             if (!oldC) why = @"nocount";
             else if (!fresh || !last) why = @"nocount-c";
             else if (complete) { if (![m isEqualToSet:last]) { [m setSet:last]; dirty = YES; } why = @"same-c"; }

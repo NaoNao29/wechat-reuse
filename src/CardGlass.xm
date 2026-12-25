@@ -38,6 +38,17 @@ void WCGDiagOnChange(NSString *key, NSString *line) {
     if (order.count > 200) { [seen removeObject:order[0]]; [order removeObjectAtIndex:0]; }
     WCGDiagLog(line.length ? line : key);
 }
+// 0.1-2z 第 4 项：同一个 slot 上一行一样就不记（返回 NO）；变了才记、返回 YES。主线程用。
+BOOL WCGDiagChanged(NSString *slot, NSString *sig) {
+    static NSMutableDictionary<NSString *, NSString *> *last = nil;
+    if (!slot.length) return YES;
+    if (!last) last = [NSMutableDictionary dictionary];
+    NSString *v = sig ?: @"";
+    if ([last[slot] isEqualToString:v]) return NO;
+    if (last.count > 200 && !last[slot]) [last removeAllObjects];
+    last[slot] = v;
+    return YES;
+}
 void WCGDiagViewDump(NSString *title, UIView *root, UIView *rel) {
     if (!root) return;
     if (!rel) rel = root;

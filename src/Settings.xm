@@ -361,6 +361,7 @@ static NSString *WCGBubbleTextColorDetail(BOOL dark) {
 static NSArray<NSString *> *WCGMsgTimePosNames(void) { return @[@"消息旁边", @"头像上方", @"头像下方"]; }
 static NSArray<NSString *> *WCGSysTimeModeNames(void) { return @[@"不改", @"隐藏", @"移除"]; }   // 0.1-2p
 static NSArray<NSString *> *WCGQuoteArrowLabelPosNames(void) { return @[@"线中间", @"箭头内侧"]; }   // 0.1-2r
+static NSArray<NSString *> *WCGQuoteArrowStyleNames(void) { return @[@"箭头", @"仅文字"]; }   // 0.1-2z
 static NSArray<NSString *> *WCGQuoteMaxLinesNames(void) { return @[@"1 行", @"2 行"]; }   // 0.1-2u
 static NSArray<NSString *> *WCGMsgTimeFormatPresets(void) { return @[@"HH:mm", @"HH:mm:ss", @"M月d日 HH:mm", @"yyyy-MM-dd HH:mm"]; }
 static NSString *WCGMsgTimeColorDetail(void) {
@@ -445,6 +446,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             // 0.1-2r：「回复」放横线中间（─ 回复 →）或箭头「[」里面（竖线内侧、横线上方）
             @{@"k": @"nav", @"t": @"回复位置", @"i": @"text.alignleft", @"c": teal, @"sel": @"wcgShowQuoteArrowLabelPosPicker",
               @"detail": ^NSString * { return WCGQuoteArrowLabelPosNames()[(NSUInteger)WCGQuoteArrowLabelPos()]; }, @"dep": ^BOOL { return WCGQuoteArrowEnabled(); }},
+            @{@"k": @"nav", @"t": @"箭头样式", @"i": @"arrow.turn.down.right", @"c": teal, @"sel": @"wcgShowQuoteArrowStylePicker",
+              @"detail": ^NSString * { return WCGQuoteArrowStyleNames()[(NSUInteger)WCGQuoteArrowStyle()]; }, @"dep": ^BOOL { return WCGQuoteArrowEnabled(); }},   // 0.1-2z
             // 0.1-2u：统一引用样式（每个引用块都换成我们自己的字、高度统一成微信一行引用块高），默认关；字号 / 行数也管箭头收窄时的字
             @{@"k": @"sw", @"t": @"统一引用样式", @"i": @"equal.square", @"c": teal, @"tag": @75, @"key": kWCGKeyQuoteUniform, @"on": ^BOOL { return WCGQuoteUniformEnabled(); }},
             @{@"k": @"sl", @"t": @"引用字号", @"i": @"textformat.size", @"c": teal, @"key": kWCGKeyQuoteFontSize, @"min": @10, @"max": @14, @"int": @YES,
@@ -1227,6 +1230,21 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     for (NSUInteger i = 0; i < names.count; i++) {
         [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WCGSetPref(kWCGKeyQuoteArrowLabelPos, i ? @(i) : nil);
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// 0.1-2z：引用「回复」箭头样式（箭头 / 仅文字）
+- (void)wcgShowQuoteArrowStylePicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"箭头样式" message:@"仅文字：不画线和箭头，「回复」留在原处" preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray *names = WCGQuoteArrowStyleNames();
+    for (NSUInteger i = 0; i < names.count; i++) {
+        [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(kWCGKeyQuoteArrowStyle, i ? @(i) : nil);
             [weakSelf.tableView reloadData];
             WCGMsgCellsRelayoutVisible();
         }]];
