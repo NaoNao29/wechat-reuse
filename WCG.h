@@ -623,6 +623,11 @@ void WCGGlobalAvatarRefresh(void);   // 0.1-2w：装钩子 + 窗口里的头像�
 // 0.1-2w 第 9 项：@我提示（src/AtMe.xm，tag 78）+ 借用的已证实路径
 BOOL WCGAtMeEnabled(void);
 BOOL WCGTitleMenuEnabled(void);   // 0.1-2x：tag 79（src/TitleMenu.xm）
+BOOL WCGTopPillEnabled(void);      // 0.1-3c：tag 80（src/JumpLatest.xm）
+CGFloat WCGTopPillPos(void);       // 0.1-3c：0–1
+CGFloat WCGTopPillRight(void);     // 0.1-3c：pt（没设 = @我胶囊右边距）
+void WCGTopPillRefresh(void);      // 0.1-3c：拨开关 / 拖滑杆
+void WCGTopPillContentChanged(UIView *v);   // 0.1-3c：Pill.xm 字 / 字体变了
 void WCGTitleMenuAttach(UIView *pill, UIViewController *vc);   // ChatGlass 建标题胶囊时调
 void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right, CGFloat (^between)(CGFloat y));   // 0.1-2y：between(@我胶囊上边−8 或 bottomY) 放微信新消息胶囊、返回它上边−8   // JumpLatest.xm 每次定位时调：@我胶囊底边放在 bottomY、右边对齐 right
 void WCGAtMeRemove(UIViewController *vc);

@@ -159,6 +159,7 @@ static void WCGPillStyle(UIView *textView) {
     } else if (pill.subviews.firstObject != gv) [pill sendSubviewToBack:gv];
     WCGSetFrameIfNeeded(gv, pill.bounds);
     @try { WCGPillTint(pill, saved); } @catch (__unused NSException *e) {}   // 0.1-2x
+    WCGTopPillContentChanged(pill);   // 0.1-3c：顶部「N条新消息」按钮（不是它 = 什么都不做）
     WCGStackPillContentChanged(pill);   // 0.1-3b：字体 / 字换了 → 右侧一列里的新消息胶囊重量宽（不是它 = 什么都不做）
     CGFloat r = z.height / 2.0;
     if (fabs(gv.layer.cornerRadius - r) > 0.1) gv.layer.cornerRadius = r;

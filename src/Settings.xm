@@ -538,6 +538,12 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"@我提示", @"i": @"at.circle", @"c": red, @"tag": @78, @"key": kWCGKeyAtMe, @"on": ^BOOL { return WCGAtMeEnabled(); }},
             // 0.1-2x：长按聊天页标题胶囊弹玻璃菜单（修改备注 / 修改我的群昵称 / 置顶聊天；这版点了只提示「下个版本接入」），默认关
             @{@"k": @"sw", @"t": @"长按标题菜单", @"i": @"list.bullet.rectangle", @"c": red, @"tag": @79, @"key": kWCGKeyTitleMenu, @"on": ^BOOL { return WCGTitleMenuEnabled(); }},
+            // 0.1-3c：微信顶部「⌃ N条新消息」按钮（跳到第一条未读）挪到聊天区里：上下位置 = 导航栏下边 → 输入栏上边的百分比（按钮中心），右边距 pt；宽按全部文字，默认关
+            @{@"k": @"sw", @"t": @"顶部新消息按钮位置", @"i": @"arrow.up.and.down", @"c": red, @"tag": @80, @"key": kWCGKeyTopPill, @"on": ^BOOL { return WCGTopPillEnabled(); }},
+            @{@"k": @"sl", @"t": @"上下位置", @"i": @"arrow.up.and.down.circle", @"c": red, @"key": kWCGKeyTopPillPos, @"min": @0, @"max": @1,
+              @"get": ^CGFloat { return WCGTopPillPos(); }, @"fmt": pct, @"dep": ^BOOL { return WCGTopPillEnabled(); }, @"after": ^{ WCGTopPillRefresh(); }},
+            @{@"k": @"sl", @"t": @"右边距", @"i": @"arrow.right.to.line", @"c": red, @"key": kWCGKeyTopPillRight, @"min": @0, @"max": @40,
+              @"get": ^CGFloat { return WCGTopPillRight(); }, @"fmt": num, @"dep": ^BOOL { return WCGTopPillEnabled(); }, @"after": ^{ WCGTopPillRefresh(); }},
             @{@"k": @"sw", @"t": @"防撤回", @"i": @"arrow.uturn.backward", @"c": red, @"tag": @19, @"key": kWCGKeyAntiRecallEnabled, @"on": ^BOOL { return WCGAntiRecallEnabled(); }},
             @{@"k": @"sl", @"t": @"撤回标签字号", @"i": @"textformat.size", @"c": red, @"key": kWCGKeyAntiRecallLabelFontSize, @"min": @10, @"max": @24,
               @"get": ^CGFloat { return WCGAntiRecallLabelFontSize(); }, @"fmt": num, @"dep": antiOn, @"after": antiRefresh},
@@ -1485,6 +1491,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
     if ((sw.tag >= 68 && sw.tag <= 72) || sw.tag == 75 || sw.tag == 76) WCGMsgCellsRelayoutVisible();   // 0.1-2w：76 文章卡片玻璃   // 0.1-2o：卡片 / 引用 / 消息时间，可见消息重排；0.1-2u：75 统一引用样式
+    if (sw.tag == 80) WCGTopPillRefresh();   // 0.1-3c：顶部新消息按钮位置（抓住 / 放回）
     if (sw.tag == 74 || sw.tag == 78) WCGJumpLatestRefresh();   // 0.1-2u：回到最新消息按钮（装 / 拿掉）；0.1-2w：78 @我提示同一套
     if (sw.tag == 77) WCGGlobalAvatarRefresh();   // 0.1-2w：全局头像圆角（装钩子 / 换回）
     if (sw.tag == 67) WCGTwoFingerRefresh();   // 0.1-2k 第 6 项：双指长按（装 / 拆窗口上的手势）

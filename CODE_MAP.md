@@ -1093,3 +1093,22 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 ### 0.1-3b 诊断前缀
 - `pill sub dump cls= frame= titleEI= imageEI= contentEI= cfg= | <子视图类>{frame} text= pt= lines= lb= fit= [hidden] …`（每个进程一次）
 - `pill stack frame= w= textW= font= hook=`（变了才记；替换 0.1-3a 的 `pill stack frame= h= w=fit|orig`）
+
+## 0.1-3c（同一版本号：`kWCGPluginVersion` 仍 0.1-3，control 仍 0.13.0；基于 0.1-3 `ab5fa88`）
+依据：截图 IMG_2988（顶部「⌃ 233条新消息」在导航栏下右上、右边伸出屏幕）。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 新开关「顶部新消息按钮位置」（tag 80，`WCGlowTopPill`，默认关，消息功能组「长按标题菜单」下面）+ 滑杆「上下位置」（`WCGlowTopPillPos` 0–1，默认 50%：导航栏下边 → 输入栏上边这段里按钮中心的位置，夹在段内）、「右边距」（`WCGlowTopPillRight` 0–40pt；没设 = @我胶囊右边距 = 屏宽 − 加号右边）。滑杆实时（聊天页在屏幕上时马上放，不在则回聊天页 viewDidAppear 时放） | Settings.xm 行表、开关 tag 80 → `WCGTopPillRefresh`；WCGKeys.h；WCG.h | 高 |
+| 2 | 找按钮：聊天页里不在滚动视图下、看得见、文字含「条新消息」、中心在上半屏（下半屏的是底部胶囊，Pill / JumpLatest 照旧）；按钮本身或往上 ≤3 层高 22–56 的视图；0.5 秒最多扫一次（表格 layoutSubviews / 输入栏布局 / 聊天页出现时触发）。宽 = 全部文字（`WCGStackFitWidthEx(…, dump=NO)`，0.1-3b 量法，不设上下限），高不动，点按不碰 | `WCGTopFind`、`WCGTopPillUpdate`、`WCGTopPillAppear`（JumpLatest.xm）；`WCGJumpTableTick` / `WCGJumpToolTick` 不再要求回到最新消息按钮存在；`WCGJumpBarTop` 改传 tool / plus | 中（按钮真身没证实，看 `top pill dump`） |
+| 3 | 守位置：同 0.1-3a，只认这一个指针。UIButton → 先装底部胶囊钩子再在 UIButton 上套（链：顶部 → 底部 → UIView）；不是按钮 → 钩 UIView。微信挪出屏幕（藏的动画）= 这次不换但不放手；关开关（放回抓住前的中心 / 尺寸）/ hidden / alpha 0 / 不在了 = 放手 | `WCG_TOP_HOOKS` 生成的 `WCGTopSetCenter/Bounds/Frame{B,V}`、`WCGTopHooksInstall`、`WCGTopRelease`；Pill.xm 字 / 字体变了 → `WCGTopPillContentChanged` | 中高 |
+
+### 0.1-3c 诊断前缀
+- `top pill dump cls= sup= frame= text= target= actions= gr= | 子视图…`（每个进程一次）
+- `top pill pos frame= pct= r= nav= bar= hook= [textW= font=]`（变了才记）
+- `top pill fix via=center|bounds|frame`、`top pill release why=off|hidden|gone|replaced`（每种一次）、`top pill hook fail …`
+
+### 0.1-3c 风险
+- 导航栏下边取 `navigationController.navigationBar` 在聊天页里的下边（看不到 = 安全区顶）；微信若用自绘导航栏，`nav=` 会偏小，看诊断。
+- 0% / 100% 时按钮整个留在段内（中心被夹），不会盖住导航栏 / 输入栏。
+- 新消息提示玻璃开着时 Pill.xm 也会给顶部按钮上玻璃 / 字色（以前就这样）。

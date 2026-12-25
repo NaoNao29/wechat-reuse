@@ -826,7 +826,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     @try { WCGEmojiSearchEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.0-9：表情按钮长按（开关关着时只拿掉我们的手势）
     @try { WCGPlusSwipeNLEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.1-2t：加号下滑换行（开关关着时只拿掉我们的手势）
     @try { WCGPlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）；r27：手势缺了不受 1 秒节流
-    if (WCGJumpLatestEnabled() || WCGAtMeEnabled()) { @try { WCGJumpToolTick(self); } @catch (__unused NSException *e) {} }   // 0.1-2w：@我提示同一套   // 0.1-2u：回到最新消息按钮跟着输入栏（变高）
+    if (WCGJumpLatestEnabled() || WCGAtMeEnabled() || WCGTopPillEnabled()) { @try { WCGJumpToolTick(self); } @catch (__unused NSException *e) {} }   // 0.1-2w：@我提示同一套   // 0.1-2u：回到最新消息按钮跟着输入栏（变高）
     @try {
         // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
         // 不知道它在哪个状态下可见，藏它可能破坏那个状态；只同步圆角。

@@ -251,9 +251,9 @@ static void WCGStackSubDump(UIView *p) {
     WCGDiagLog(m);
 }
 // 胶囊按自己内容要的宽（量之前先把显示字的标签理好）；量不出 = 当前宽。textW / font 给诊断
-static CGFloat WCGStackFitWidth(UIView *p, CGFloat *textW, CGFloat *fontPt) {
+static CGFloat WCGStackFitWidthEx(UIView *p, CGFloat *textW, CGFloat *fontPt, BOOL dump) {   // 0.1-3c：顶部按钮也用（不记 pill sub dump）
     CGFloat cur = p.bounds.size.width;
-    WCGStackSubDump(p);
+    if (dump) WCGStackSubDump(p);
     UILabel *l = WCGStackTextLabel(p);
     if (!l) return cur;
     UIButton *b = [p isKindOfClass:[UIButton class]] ? (UIButton *)p : nil;
@@ -305,6 +305,7 @@ static CGFloat WCGStackFitWidth(UIView *p, CGFloat *textW, CGFloat *fontPt) {
     }
     return w;
 }
+static CGFloat WCGStackFitWidth(UIView *p, CGFloat *textW, CGFloat *fontPt) { return WCGStackFitWidthEx(p, textW, fontPt, YES); }
 static void WCGStackLog(CGRect ti, CGFloat tw, CGFloat fpt, BOOL hooked) {
     static CGRect last; static CGFloat ltw = -1;
     if (CGRectEqualToRect(last, ti) && ltw == tw) return;
@@ -358,10 +359,9 @@ static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, C
 //   所以一直看不到、点不到。现在输入栏上边 = 从加号往上找（到 MMInputToolView 为止，不含）最高一层宽 ≥ 0.8 屏宽、高 ≤ 0.6 屏高的祖先的上边
 //   （设备上就是 InputToolContainerView；表情 / 加号面板打开时它连面板一起变高 = 面板上边）；找不到 = 加号上边 − 12；
 //   没有加号 = MMInputToolView 不是整屏高时用它，否则屏幕底 − 安全区 − 56。诊断 `jump btn anchor via=row:<类>|plus|tool|fallback top= H=`（每种来源记一次）。
-static CGFloat WCGJumpBarTop(UIViewController *vc, WCGJumpButton *b, NSString **via) {
+static CGFloat WCGJumpBarTop(UIViewController *vc, UIView *tool, UIView *plus, NSString **via) {   // 0.1-3c：传 tool / plus（顶部按钮也用）
     UIView *iv = vc.view;
     CGFloat H = iv.bounds.size.height, W = iv.bounds.size.width;
-    UIView *tool = b.wcgTool, *plus = b.wcgPlus;
     CGFloat top = H - iv.safeAreaInsets.bottom - 56;
     NSString *v = @"fallback";
     if (plus && plus.window && !plus.hidden && [plus isDescendantOfView:iv]) {
@@ -478,7 +478,7 @@ static void WCGJumpUpdate(UIViewController *vc) {
     UIView *plus = b.wcgPlus;
     CGFloat right = W - 12;
     NSString *anchorVia = nil;
-    CGFloat barTop = WCGJumpBarTop(vc, b, &anchorVia);
+    CGFloat barTop = WCGJumpBarTop(vc, b.wcgTool, b.wcgPlus, &anchorVia);
     if (plus && plus.window && !plus.hidden) right = CGRectGetMaxX([plus convertRect:plus.bounds toView:iv]);
     // 0.1-2x 第 1 项：按钮水平居中、输入栏上边往上 10；右侧一列（从下往上）= 微信「N条新消息」胶囊 → @我胶囊 → 回到原位
     CGRect r = CGRectMake(round(W / 2.0 - S / 2.0), round(barTop - 10 - S), S, S);
@@ -520,6 +520,239 @@ static void WCGJumpUpdate(UIViewController *vc) {
         }
     }
 }
+// ================= 0.1-3c：微信顶部「⌃ N条新消息」按钮（跳到第一条未读，导航栏下右上角，设备上右边伸出屏幕）挪位置（开关 tag 80，默认关）=================
+// 找：聊天页（vc.view）里不在滚动视图下、看得见、文字含「条新消息」、中心在上半屏的 UILabel / UIButton（下半屏那个是底部胶囊，JumpLatest / Pill 管，不碰）；
+//   是按钮就是它，否则往上 ≤3 层高 22–56、宽 ≥40 的视图。0.5 秒最多扫一次。诊断 `top pill dump`（每个进程一次：类、superview 类、frame、字、targets/actions、手势）。
+// 放：中心 y = 导航栏下边 + 上下位置 ×（输入栏上边 − 导航栏下边），夹在这段里（按钮整个在里面）；右边 = 屏宽 − 右边距（没设 = @我胶囊右边距 = 屏宽 − 加号右边）；
+//   宽 = 全部文字（WCGStackFitWidthEx，不设上下限）。高不动。点按不碰。
+// 守：和 0.1-3a 底部胶囊同一套，只认这一个按钮指针：它是 UIButton → 先装底部胶囊的 UIButton 钩子再在 UIButton 上套我们的（链：我们 → 底部 → UIView）；
+//   不是按钮 → 钩 UIView。微信把它挪出屏幕（藏起来的动画）= 这次不换（不放手，回来时马上又在我们的位置）；关开关 / 藏（hidden / alpha 0）/ 不在了 = 放手（关开关时放回抓住前的 frame）。
+//   诊断 `top pill pos frame= pct= r= nav= bar=`（变了才记）、`top pill fix via=center|bounds|frame`（每种一次）、`top pill release why=`（每种一次）。
+static BOOL WCGTopPillRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyTopPill]; }
+BOOL WCGTopPillEnabled(void) { WCG_PREF_CACHED(BOOL, WCGTopPillRead()); }
+static CGFloat WCGTopPillPosRead(void) { id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyTopPillPos]; CGFloat p = v ? [v floatValue] : 0.5; return MIN(MAX(p, 0), 1); }
+CGFloat WCGTopPillPos(void) { WCG_PREF_CACHED(CGFloat, WCGTopPillPosRead()); }
+static CGFloat WCGTopPillRightRead(void) { id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyTopPillRight]; return v ? MIN(MAX([v floatValue], 0), 40) : -1; }
+static CGFloat WCGTopPillRightPref(void) { WCG_PREF_CACHED(CGFloat, WCGTopPillRightRead()); }
+static CGFloat gWCGTopAutoR = 12;   // @我胶囊右边距（屏宽 − 加号右边），每次放的时候更新
+CGFloat WCGTopPillRight(void) { CGFloat r = WCGTopPillRightPref(); return r >= 0 ? r : MIN(MAX(gWCGTopAutoR, 0), 40); }
+
+static void *gWCGTopRaw = NULL;                // 只做指针比较
+static __weak UIView *gWCGTopPill = nil, *gWCGTopRoot = nil;
+static CGRect gWCGTopTarget;                   // vc.view 坐标
+static CGPoint gWCGTopOrigC; static CGRect gWCGTopOrigB; static __weak UIView *gWCGTopOrigSup = nil;
+static NSString *gWCGTopText = nil;
+static CFTimeInterval gWCGTopScanAt = 0;
+static __weak UIView *gWCGTopPlus = nil;
+static IMP gWCGTopBC, gWCGTopBB, gWCGTopBF, gWCGTopVC, gWCGTopVB, gWCGTopVF;   // B = UIButton 上，V = UIView 上
+static void WCGTopRelease(NSString *why, BOOL restore) {
+    if (!gWCGTopRaw) return;
+    UIView *p = gWCGTopPill, *os = gWCGTopOrigSup;
+    gWCGTopRaw = NULL; gWCGTopPill = nil; gWCGTopRoot = nil; gWCGTopText = nil;
+    if (restore && p && os && p.superview == os) { @try { CGRect b = p.bounds; b.size = gWCGTopOrigB.size; p.bounds = b; p.center = gWCGTopOrigC; } @catch (__unused NSException *e) {} }
+    WCGDiagOnChange([NSString stringWithFormat:@"top pill release why=%@", why], [NSString stringWithFormat:@"top pill release why=%@", why]);
+}
+static BOOL WCGTopWant(UIView *v, CGPoint *c, CGSize *z) {
+    if ((__bridge void *)v != gWCGTopRaw) return NO;
+    UIView *p = gWCGTopPill, *root = gWCGTopRoot, *sup = v.superview;
+    if (p != v || !root || !sup || !root.window || v.window != root.window) return NO;
+    CGRect t = gWCGTopTarget;
+    if (c) *c = [root convertPoint:CGPointMake(CGRectGetMidX(t), CGRectGetMidY(t)) toView:sup];
+    if (z) *z = t.size;
+    return YES;
+}
+static BOOL WCGTopOffscreen(UIView *v, CGPoint c, CGSize z) {
+    CGRect r = [v.superview convertRect:CGRectMake(c.x - z.width / 2.0, c.y - z.height / 2.0, z.width, z.height) toView:nil];
+    CGRect sb = v.window ? v.window.bounds : [UIScreen mainScreen].bounds;
+    return CGRectGetMinX(r) >= CGRectGetMaxX(sb) - 1 || CGRectGetMaxX(r) <= CGRectGetMinX(sb) + 1 || CGRectGetMinY(r) >= CGRectGetMaxY(sb) - 1 || CGRectGetMaxY(r) <= CGRectGetMinY(sb) + 1;
+}
+#define WCG_TOP_HOOKS(S, OC, OB, OF) \
+static void WCGTopSetCenter##S(UIView *self, SEL _cmd, CGPoint c) { \
+    if (gWCGTopRaw == (__bridge void *)self) { @try { CGPoint wc; \
+        if (WCGTopWant(self, &wc, NULL) && !WCGTopOffscreen(self, c, self.bounds.size) && (fabs(wc.x - c.x) > 0.5 || fabs(wc.y - c.y) > 0.5)) { WCGDiagOnChange(@"top pill fix via=center", @"top pill fix via=center"); c = wc; } \
+    } @catch (__unused NSException *e) {} } \
+    ((void (*)(id, SEL, CGPoint))OC)(self, _cmd, c); } \
+static void WCGTopSetBounds##S(UIView *self, SEL _cmd, CGRect b) { \
+    if (gWCGTopRaw == (__bridge void *)self) { @try { CGSize wz; \
+        if (WCGTopWant(self, NULL, &wz) && (fabs(wz.width - b.size.width) > 0.5 || fabs(wz.height - b.size.height) > 0.5)) { WCGDiagOnChange(@"top pill fix via=bounds", @"top pill fix via=bounds"); b.size = wz; } \
+    } @catch (__unused NSException *e) {} } \
+    ((void (*)(id, SEL, CGRect))OB)(self, _cmd, b); } \
+static void WCGTopSetFrame##S(UIView *self, SEL _cmd, CGRect f) { \
+    ((void (*)(id, SEL, CGRect))OF)(self, _cmd, f); \
+    if (gWCGTopRaw != (__bridge void *)self) return; \
+    @try { CGPoint wc; CGSize wz; \
+        if (!WCGTopWant(self, &wc, &wz) || WCGTopOffscreen(self, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)), f.size)) return; \
+        CGPoint c = self.center; CGSize z = self.bounds.size; \
+        if (fabs(wc.x - c.x) > 0.5 || fabs(wc.y - c.y) > 0.5 || fabs(wz.width - z.width) > 0.5 || fabs(wz.height - z.height) > 0.5) { \
+            WCGDiagOnChange(@"top pill fix via=frame", @"top pill fix via=frame"); \
+            CGRect b = self.bounds; b.size = wz; \
+            ((void (*)(id, SEL, CGRect))OB)(self, @selector(setBounds:), b); \
+            ((void (*)(id, SEL, CGPoint))OC)(self, @selector(setCenter:), wc); } \
+    } @catch (__unused NSException *e) {} }
+WCG_TOP_HOOKS(B, gWCGTopBC, gWCGTopBB, gWCGTopBF)
+WCG_TOP_HOOKS(V, gWCGTopVC, gWCGTopVB, gWCGTopVF)
+#undef WCG_TOP_HOOKS
+static BOOL WCGTopHooksInstall(BOOL button) {
+    static int sb = 0, sv = 0;
+    int *st = button ? &sb : &sv;
+    if (*st) return *st > 0;
+    if (button && !WCGStackHooksInstall()) { *st = -1; return NO; }   // 底部胶囊的 UIButton 钩子先装，我们套在它外面
+    Class c = button ? [UIButton class] : [UIView class];
+    NSString *h1 = nil, *h2 = nil, *h3 = nil;
+    IMP *oc = button ? &gWCGTopBC : &gWCGTopVC, *ob = button ? &gWCGTopBB : &gWCGTopVB, *of = button ? &gWCGTopBF : &gWCGTopVF;
+    *oc = WCGHookOwnOrAdd(c, @selector(setCenter:), button ? (IMP)WCGTopSetCenterB : (IMP)WCGTopSetCenterV, &h1);
+    *ob = *oc ? WCGHookOwnOrAdd(c, @selector(setBounds:), button ? (IMP)WCGTopSetBoundsB : (IMP)WCGTopSetBoundsV, &h2) : NULL;
+    *of = *ob ? WCGHookOwnOrAdd(c, @selector(setFrame:), button ? (IMP)WCGTopSetFrameB : (IMP)WCGTopSetFrameV, &h3) : NULL;
+    *st = (*oc && *ob && *of) ? 1 : -1;
+    if (*st < 0) WCGDiagLog([NSString stringWithFormat:@"top pill hook fail btn=%d center=%@ bounds=%@ frame=%@", button, h1 ?: @"-", h2 ?: @"-", h3 ?: @"-"]);
+    return *st > 0;
+}
+static NSString *WCGTopTextOf(UIView *x) {
+    if ([x isKindOfClass:[UILabel class]]) return ((UILabel *)x).text;
+    if ([x isKindOfClass:[UIButton class]]) return [(UIButton *)x titleForState:UIControlStateNormal] ?: ((UIButton *)x).titleLabel.text;
+    return nil;
+}
+static NSString *WCGTopPillTextIn(UIView *p) {
+    NSString *t = WCGTopTextOf(p);
+    if (t.length) return t;
+    UILabel *l = WCGStackTextLabel(p);
+    return l.text;
+}
+static void WCGTopDump(UIView *p, UIView *iv) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSMutableString *m = [NSMutableString stringWithFormat:@"top pill dump cls=%@ sup=%@ frame=%@ text=%@", NSStringFromClass(object_getClass(p)), NSStringFromClass(object_getClass(p.superview)),
+        NSStringFromCGRect([p convertRect:p.bounds toView:iv]), WCGTopPillTextIn(p) ?: @"-"];
+    if ([p isKindOfClass:[UIControl class]]) {
+        UIControl *c = (UIControl *)p;
+        for (id t in c.allTargets) [m appendFormat:@" target=%@ actions=%@", NSStringFromClass(object_getClass(t)), [[c actionsForTarget:t forControlEvent:c.allControlEvents] componentsJoinedByString:@","] ?: @"-"];
+    }
+    for (UIGestureRecognizer *g in p.gestureRecognizers) [m appendFormat:@" gr=%@", NSStringFromClass(object_getClass(g))];
+    for (UIView *x in p.subviews) [m appendFormat:@" | %@%@", NSStringFromClass(object_getClass(x)), NSStringFromCGRect(x.frame)];
+    WCGDiagLog(m);
+}
+static UIView *WCGTopFind(UIView *iv) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[iv, @0]];
+    NSUInteger i = 0;
+    CGFloat H = iv.bounds.size.height;
+    while (i < q.count && i < 600) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x.hidden || x.alpha < 0.01) continue;
+        NSString *t = WCGTopTextOf(x);
+        if (t.length && t.length <= 24 && [t containsString:@"条新消息"]) {
+            CGRect fr = [x convertRect:x.bounds toView:iv];
+            if (CGRectGetMidY(fr) < H * 0.5) {
+                if ([x isKindOfClass:[UIButton class]]) return x;
+                UIView *y = x.superview;
+                for (int k = 0; y && y != iv && k < 3; k++, y = y.superview) {
+                    CGSize z = y.bounds.size;
+                    if (z.height >= 22 && z.height <= 56 && z.width >= 40) return y;
+                }
+                return nil;
+            }
+        }
+        if (d >= 9 || [x isKindOfClass:[UIScrollView class]]) continue;
+        for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+    }
+    return nil;
+}
+static CGFloat WCGTopNavBottom(UIViewController *vc) {
+    UIView *iv = vc.view;
+    UINavigationBar *nb = vc.navigationController.navigationBar;
+    CGFloat y = iv.safeAreaInsets.top;
+    if (nb && nb.window == iv.window && !nb.hidden && nb.alpha > 0.01) y = MAX(y, CGRectGetMaxY([nb convertRect:nb.bounds toView:iv]));
+    return y;
+}
+static void WCGTopPillUpdate(UIViewController *vc, BOOL force) {
+    if (!vc.isViewLoaded) return;
+    UIView *iv = vc.view;
+    if (!WCGTopPillEnabled()) { WCGTopRelease(@"off", YES); return; }
+    if (!iv.window) return;   // 不在屏幕上（设置页盖着等）：钩子本来就不换，回来再放
+    if (WCGSearchEmbedChatHostFor(iv) || [vc.parentViewController isKindOfClass:[WCGSearchCardHost class]]) return;   // 搜索卡片里嵌的聊天页不管
+    UIView *p = gWCGTopPill;
+    if (gWCGTopRoot != iv) p = nil;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (force || !p || !p.window || ![p isDescendantOfView:iv] || now - gWCGTopScanAt >= 0.5) {
+        if (force || now - gWCGTopScanAt >= 0.5 || !p) {
+            gWCGTopScanAt = now;
+            UIView *f = WCGTopFind(iv);
+            if (!f && p && (!p.window || ![p isDescendantOfView:iv] || !WCGJumpVisibleIn(p, iv))) { WCGTopRelease(p.window ? @"hidden" : @"gone", NO); return; }
+            if (f && f != p) { if (gWCGTopRaw) WCGTopRelease(@"replaced", NO); p = f; }
+        }
+    }
+    if (!p) return;
+    if (!WCGJumpVisibleIn(p, iv)) { WCGTopRelease(@"hidden", NO); return; }
+    UIView *sup = p.superview;
+    if (!sup) return;
+    CGRect cur = [p convertRect:p.bounds toView:iv];
+    if (CGRectGetMinX(cur) >= iv.bounds.size.width - 1 || CGRectGetMaxY(cur) <= 1) return;   // 微信正把它藏在屏幕外：这次不放
+    WCGTopDump(p, iv);
+    // 区域：导航栏下边 → 输入栏上边
+    UIView *tool = WCGChatToolOf(vc), *plus = gWCGTopPlus;
+    if (tool && (!plus || ![plus isDescendantOfView:tool])) { @try { plus = WCGPlusFind(tool, NULL); gWCGTopPlus = plus; } @catch (__unused NSException *e) {} }
+    CGFloat W = iv.bounds.size.width;
+    if (plus && plus.window && !plus.hidden && [plus isDescendantOfView:iv]) gWCGTopAutoR = round(W - CGRectGetMaxX([plus convertRect:plus.bounds toView:iv]));
+    CGFloat nav = WCGTopNavBottom(vc), bar = WCGJumpBarTop(vc, tool, plus, NULL);
+    // 宽：字变了 / 第一次 / 强制才重量
+    NSString *txt = WCGTopPillTextIn(p);
+    CGSize z = p.bounds.size;
+    CGFloat tw = 0, fpt = 0;
+    BOOL same = gWCGTopRaw == (__bridge void *)p && (txt == gWCGTopText || [txt isEqualToString:gWCGTopText]);
+    if (!same || force) z.width = WCGStackFitWidthEx(p, &tw, &fpt, NO);
+    else z = gWCGTopTarget.size;
+    CGFloat pct = WCGTopPillPos(), r = WCGTopPillRight();
+    CGFloat lo = nav + z.height / 2.0, hi = bar - z.height / 2.0;
+    CGFloat cy = nav + pct * (bar - nav);
+    if (hi >= lo) cy = MIN(MAX(cy, lo), hi);
+    CGRect ti = CGRectMake(round(W - r - z.width), round(cy - z.height / 2.0), z.width, z.height);
+    BOOL hooked = WCGTopHooksInstall([p isKindOfClass:[UIButton class]]);
+    if (gWCGTopRaw != (__bridge void *)p) { gWCGTopOrigC = p.center; gWCGTopOrigB = p.bounds; gWCGTopOrigSup = sup; }
+    gWCGTopText = txt;
+    if (hooked) { gWCGTopTarget = ti; gWCGTopRoot = iv; gWCGTopPill = p; gWCGTopRaw = (__bridge void *)p; }
+    CGPoint wc = [iv convertPoint:CGPointMake(CGRectGetMidX(ti), CGRectGetMidY(ti)) toView:sup];
+    CGRect b = p.bounds;
+    if (fabs(b.size.width - z.width) > 0.5 || fabs(b.size.height - z.height) > 0.5) { b.size = z; p.bounds = b; }
+    CGPoint c = p.center;
+    if (fabs(c.x - wc.x) > 0.5 || fabs(c.y - wc.y) > 0.5) p.center = wc;
+    static NSString *last = nil;
+    NSString *ln = [NSString stringWithFormat:@"top pill pos frame=%@ pct=%.0f r=%.0f nav=%.0f bar=%.0f hook=%d", NSStringFromCGRect(ti), pct * 100, r, nav, bar, hooked];
+    if (![ln isEqualToString:last]) { last = ln; WCGDiagLog(tw > 0 ? [ln stringByAppendingFormat:@" textW=%.0f font=%.1f", tw, fpt] : ln); }
+}
+// 字 / 字体变了（Pill.xm 胶囊样式之后调）
+void WCGTopPillContentChanged(UIView *v) {
+    if (!v || gWCGTopRaw != (__bridge void *)v) return;
+    UIView *root = gWCGTopRoot;
+    UIResponder *rr = root.nextResponder;
+    if ([rr isKindOfClass:[UIViewController class]]) { @try { gWCGTopText = nil; WCGTopPillUpdate((UIViewController *)rr, NO); } @catch (__unused NSException *e) {} }
+}
+// 聊天页 viewDidAppear：记表格 / 输入栏（滚动、输入栏布局时跟着放），放一次 + 0.4 秒后再一次
+static void WCGTopPillAppear(UIViewController *vc) {
+    if (!WCGTopPillEnabled()) { WCGTopRelease(@"off", YES); return; }
+    if (!vc.isViewLoaded) return;
+    WCGJumpMark(WCGJumpTableOf(vc), vc);
+    WCGJumpMark(WCGChatToolOf(vc), vc);
+    WCGTopPillUpdate(vc, YES);
+    __weak UIViewController *wv = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *v = wv;
+        if (v && v.view.window) { @try { WCGTopPillUpdate(v, YES); } @catch (__unused NSException *e) {} }
+    });
+}
+// 设置页拨开关（tag 80）/ 拖滑杆：马上放 / 放回
+void WCGTopPillRefresh(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            if (!WCGTopPillEnabled()) { WCGTopRelease(@"off", YES); return; }
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                UIViewController *vc = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                if (vc.isViewLoaded) WCGTopPillAppear(vc);
+            }
+        } @catch (__unused NSException *e) {}
+    });
+}
+
 static UIViewController *WCGJumpVCOfMarked(UIView *v) {
     WCGWeakBox *box = objc_getAssociatedObject(v, &kWCGJumpOwnerKey);
     UIView *iv = box.view;
@@ -529,12 +762,16 @@ static UIViewController *WCGJumpVCOfMarked(UIView *v) {
 }
 void WCGJumpTableTick(UITableView *tv) {
     UIViewController *vc = WCGJumpVCOfMarked(tv);
-    if (!vc || !objc_getAssociatedObject(vc, &kWCGJumpBtnKey)) return;
+    if (!vc) return;
+    if (WCGTopPillEnabled()) { @try { WCGTopPillUpdate(vc, NO); } @catch (__unused NSException *e) {} }   // 0.1-3c
+    if (!objc_getAssociatedObject(vc, &kWCGJumpBtnKey)) return;
     @try { WCGJumpUpdate(vc); } @catch (__unused NSException *e) {}
 }
 void WCGJumpToolTick(UIView *tool) {
     UIViewController *vc = WCGJumpVCOfMarked(tool);
-    if (!vc || !objc_getAssociatedObject(vc, &kWCGJumpBtnKey)) return;
+    if (!vc) return;
+    if (WCGTopPillEnabled()) { @try { WCGTopPillUpdate(vc, NO); } @catch (__unused NSException *e) {} }   // 0.1-3c
+    if (!objc_getAssociatedObject(vc, &kWCGJumpBtnKey)) return;
     @try { WCGJumpUpdate(vc); } @catch (__unused NSException *e) {}
 }
 // 键盘：跟着键盘那段动画一起挪
@@ -561,6 +798,7 @@ static void WCGJumpKeyboardObserve(void) {
 }
 // 聊天页 viewDidAppear 调：装 / 拿掉（开关关着）
 void WCGJumpLatestAppear(UIViewController *vc) {
+    @try { WCGTopPillAppear(vc); } @catch (__unused NSException *e) {}   // 0.1-3c
     if (!WCGJumpAnyOn()) { WCGJumpRemove(vc); return; }
     WCGJumpKeyboardObserve();
     WCGJumpUpdate(vc);
