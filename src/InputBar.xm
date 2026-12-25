@@ -885,10 +885,6 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
         __strong typeof(weakChat) sc = weakChat;
         if (sc && sc.view.window) { @try { WCGChatAppearHealAudit(sc); } @catch (__unused NSException *e) {} }
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{   // r26：新消息胶囊候选（开关开着才记）
-        __strong typeof(weakChat) sc = weakChat;
-        if (sc) { @try { WCGPillCandLog(sc); } @catch (__unused NSException *e) {} }
-    });
     for (NSNumber *d in @[@0.1, @0.4, @1.0]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             __strong typeof(weakChat) strongChat = weakChat;

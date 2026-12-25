@@ -415,6 +415,24 @@ static UIControl *WCGCGBarControl(UIView *bar, BOOL left) {
     }
     return best;
 }
+// 0.1-3a：聊天页右上「…」（微信自己的：rightBarButtonItems 里不是我们搜索按钮的第一个 → 它的 target/action / 自定义视图；
+//   没有 = 导航栏里最右的按钮 sendActions / 点按手势）。返回走的哪条路，没找到 = nil。玻璃浮层的 more: 和长按标题菜单共用。
+NSString *WCGChatFireMore(UIViewController *vc) {
+    if (!vc) return nil;
+    NSString *via = nil;
+    @try {
+        for (UIBarButtonItem *it in vc.navigationItem.rightBarButtonItems) {
+            if (it.tag == kWCGTagChatSearchBtn || !WCGSearchItemHasAction(it, nil)) continue;
+            WCGSearchItemFire(it); via = [NSString stringWithFormat:@"rightItem:%@", it.action ? NSStringFromSelector(it.action) : @"cv"]; break;
+        }
+        if (!via) {
+            UIControl *c = WCGCGBarControl(WCGCGFindBar(vc), NO);
+            if ([c isKindOfClass:[UIButton class]] && c.allTargets.count) { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; via = [NSString stringWithFormat:@"barBtn:%@", NSStringFromClass([c class])]; }
+            else if (c && WCGCGFireTapGR(c)) via = [NSString stringWithFormat:@"barGR:%@", NSStringFromClass([c class])];
+        }
+    } @catch (NSException *e) { via = nil; WCGDiagLog([NSString stringWithFormat:@"chat more fire EXC %@", e.reason]); }
+    return via;
+}
 @interface WCGCGActions : NSObject
 + (instancetype)shared;
 - (void)back:(UIButton *)b;
@@ -473,18 +491,7 @@ static UIViewController *WCGCGChatOfOverlayCtl(UIView *b) {
 - (void)more:(UIButton *)b {
     UIViewController *vc = WCGCGChatOfOverlayCtl(b);
     if (!vc) return;
-    NSString *via = nil;
-    @try {
-        for (UIBarButtonItem *it in vc.navigationItem.rightBarButtonItems) {
-            if (it.tag == kWCGTagChatSearchBtn || !WCGSearchItemHasAction(it, nil)) continue;
-            WCGSearchItemFire(it); via = [NSString stringWithFormat:@"rightItem:%@", it.action ? NSStringFromSelector(it.action) : @"cv"]; break;
-        }
-        if (!via) {
-            UIControl *c = WCGCGBarControl(WCGCGFindBar(vc), NO);
-            if ([c isKindOfClass:[UIButton class]] && c.allTargets.count) { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; via = [NSString stringWithFormat:@"barBtn:%@", NSStringFromClass([c class])]; }
-            else if (c && WCGCGFireTapGR(c)) via = [NSString stringWithFormat:@"barGR:%@", NSStringFromClass([c class])];
-        }
-    } @catch (NSException *e) { via = [NSString stringWithFormat:@"EXC %@", e.reason]; }
+    NSString *via = WCGChatFireMore(vc);
     WCGDiagLog([NSString stringWithFormat:@"chat glass tap more via=%@", via ?: @"none"]);
     if (!via) WCGShowToast(@"没找到原来的「…」，回传「功能诊断」给我");
 }

@@ -493,7 +493,6 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
 //   群 ID = WCGSortChatNameForVC（和 `leave room appear` 同一个来源）。只取 ≥15pt、以「(数字)」/「（数字）」结尾的字，不止一个不同的数 = 不用。
 //   诊断：`leave title room= n=`（每群每个进程第一次 + 数变了）；读不出数 `leave title room= n=0 why=nonum|multi|nogroup`（变了才记）；
 //   栈顶不是这个聊天页时只记一次 `leave title top=<类> vc=<类>`（不再挡）。
-static void WCGLeaveCountFieldCheckSoon(NSString *group, NSUInteger n);
 void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels) {
     if (!WCGLeaveMonitorEnabled() || !vc.isViewLoaded || !vc.view.window) return;
     NSString *g = nil;
@@ -527,7 +526,6 @@ void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels) {
     if (!changed) return;
     WCGDiagLog([NSString stringWithFormat:@"leave title room=%@ n=%lu", g, (unsigned long)n]);
     WCGLeaveCheck(@"title", g, nil);
-    WCGLeaveCountFieldCheckSoon(g, n);   // 0.1-2x
 }
 
 // ================= 0.1-2i 第 3 项：进群聊时请微信刷新成员列表——还没有证实的 API =================
@@ -643,95 +641,10 @@ static NSString *WCGLeaveBefore(id self, id arg, NSArray **oldOut, id *contactOu
     } @catch (__unused NSException *e) {}
     return nil;
 }
-// 0.1-2x 第 5 项：找群人数字段（只记，不用）。第一次成员回调时一次性 `leave contact dump cls= ivars=`：CContact 这条链上所有 ivar 名:类型，
-//   数值型（c C s S i I l L q Q f d B）带值；属性名里含 Count / Num / Member 的列出来。之后每次读到标题人数，把这个群最近一次回调的联系人里
-//   数值 ivar 值 == 标题人数的名字记一次 `leave count field cand room= n= ivars=`（不同的才记，≤20）。
-static NSMapTable<NSString *, id> *gWCGLeaveContactOf = nil;   // 群 → 最近回调的 CContact（weak，锁里用）
-static NSDictionary<NSString *, NSNumber *> *WCGLeaveNumIvars(id obj, NSMutableString *dump) {
-    NSMutableDictionary *out = [NSMutableDictionary dictionary];
-    for (Class c = object_getClass(obj); c && c != [NSObject class]; c = class_getSuperclass(c)) {
-        unsigned int n = 0;
-        Ivar *ivs = class_copyIvarList(c, &n);
-        for (unsigned int i = 0; i < n; i++) {
-            const char *nm = ivar_getName(ivs[i]), *ty = ivar_getTypeEncoding(ivs[i]);
-            if (!nm || !ty) continue;
-            NSNumber *v = nil;
-            const char *base = (const char *)(__bridge void *)obj + ivar_getOffset(ivs[i]);
-            switch (ty[0]) {
-                case 'c': v = @(*(const signed char *)base); break;
-                case 'C': v = @(*(const unsigned char *)base); break;
-                case 'B': v = @(*(const bool *)base); break;
-                case 's': v = @(*(const short *)base); break;
-                case 'S': v = @(*(const unsigned short *)base); break;
-                case 'i': v = @(*(const int *)base); break;
-                case 'I': v = @(*(const unsigned int *)base); break;
-                case 'l': v = @(*(const long *)base); break;
-                case 'L': v = @(*(const unsigned long *)base); break;
-                case 'q': v = @(*(const long long *)base); break;
-                case 'Q': v = @(*(const unsigned long long *)base); break;
-                case 'f': v = @(*(const float *)base); break;
-                case 'd': v = @(*(const double *)base); break;
-                default: break;
-            }
-            NSString *name = @(nm);
-            if (v) out[name] = v;
-            if (dump && dump.length < 3200) {
-                if (v) [dump appendFormat:@" %@=%@", name, v];
-                else [dump appendFormat:@" %@:%c", name, ty[0] == '@' ? 'o' : ty[0]];
-            }
-        }
-        free(ivs);
-        if (dump && dump.length < 3200) {
-            unsigned int pn = 0;
-            objc_property_t *ps = class_copyPropertyList(c, &pn);
-            for (unsigned int i = 0; i < pn && dump.length < 3200; i++) {
-                NSString *pnm = @(property_getName(ps[i]));
-                if ([pnm rangeOfString:@"count" options:NSCaseInsensitiveSearch].location != NSNotFound || [pnm rangeOfString:@"num" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                    [pnm rangeOfString:@"member" options:NSCaseInsensitiveSearch].location != NSNotFound) [dump appendFormat:@" prop:%@", pnm];
-            }
-            free(ps);
-        }
-    }
-    return out;
-}
-static void WCGLeaveContactSeen(NSString *group, id contact) {
-    if (!group || !contact) return;
-    os_unfair_lock_lock(&gWCGLeaveLock);
-    if (!gWCGLeaveContactOf) gWCGLeaveContactOf = [NSMapTable strongToWeakObjectsMapTable];
-    [gWCGLeaveContactOf setObject:contact forKey:group];
-    os_unfair_lock_unlock(&gWCGLeaveLock);
-    static BOOL dumped = NO;
-    if (dumped) return;
-    dumped = YES;
-    NSMutableString *ms = [NSMutableString stringWithFormat:@"leave contact dump cls=%@ room=%@ ivars=", NSStringFromClass(object_getClass(contact)), group];
-    @try { WCGLeaveNumIvars(contact, ms); } @catch (__unused NSException *e) { [ms appendString:@" EXC"]; }
-    WCGDiagLog(ms);
-}
-static void WCGLeaveCountFieldCheck(NSString *group, NSUInteger n) {
-    id contact = nil;
-    os_unfair_lock_lock(&gWCGLeaveLock);
-    contact = [gWCGLeaveContactOf objectForKey:group];
-    os_unfair_lock_unlock(&gWCGLeaveLock);
-    if (!contact) return;
-    NSDictionary *nums = nil;
-    @try { nums = WCGLeaveNumIvars(contact, nil); } @catch (__unused NSException *e) { return; }
-    NSMutableArray *hit = [NSMutableArray array];
-    for (NSString *k in nums) if ([nums[k] longLongValue] == (long long)n) [hit addObject:k];
-    [hit sortUsingSelector:@selector(compare:)];
-    static int cn = 0;
-    if (cn < 20) {
-        NSString *line = [NSString stringWithFormat:@"leave count field cand room=%@ n=%lu ivars=%@", group, (unsigned long)n, hit.count ? [hit componentsJoinedByString:@","] : @"none"];
-        NSString *key = [NSString stringWithFormat:@"leave count field cand %@|%@", group, [hit componentsJoinedByString:@","]];
-        cn++;
-        WCGDiagOnChange(key, line);
-    }
-}
-static void WCGLeaveCountFieldCheckSoon(NSString *group, NSUInteger n) { @try { WCGLeaveCountFieldCheck(group, n); } @catch (__unused NSException *e) {} }
 static void WCGLeaveAfter(id self, SEL _cmd, NSString *group, NSArray *oldL, id contact) {
     if (!group) return;
     @try {
         NSArray *newL = WCGLeaveMembersOfContact(contact);
-        if (newL.count) WCGLeaveContactSeen(group, contact);   // 0.1-2x
         WCGLeaveCompare([NSString stringWithFormat:@"%s.%s", class_getName(object_getClass(self)), sel_getName(_cmd)], group, oldL, newL);
     } @catch (__unused NSException *e) {}
 }

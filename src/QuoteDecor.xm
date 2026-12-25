@@ -746,8 +746,7 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
 //   统一引用样式（75）或引用液态玻璃（70）开着时：缩略图 cornerRadius = 和引用块圆角同心（引用块圆角 = min(气泡圆角, 块高 / 2)，
 //   减去缩略图到块边的距离，至少 4、最多缩略图边长一半），masksToBounds；它的直接子视图（里面的图）同样圆角；
 //   缩略图本身和它到引用块之间的紧包祖先（每边最多比缩略图大 6pt）上的 borderWidth → 0、看得见的底色 → 透明（这就是「多余的框」的可能来源，
-//   都是公开 CALayer / UIView 属性，原值记着，开关关掉 / 换消息换回）。框到底是哪个视图还没证实：第一次碰到带缩略图的引用块记一次视图树
-//   `quote thumb dump`，下一轮按它收窄。诊断 `quote thumb r= border= bg= sub= cls=`（变了才记）。
+//   都是公开 CALayer / UIView 属性，原值记着，开关关掉 / 换消息换回）。（0.1-3a：一次性视图树 `quote thumb dump` 已删。）诊断 `quote thumb r= border= bg= sub= cls=`（变了才记）。
 static char kWCGQTStateKey;   // 引用块上：@{th: WCGWeakBox, views: @[@[WCGWeakBox, cr, mtb, bw, bg]]}
 static void WCGQuoteThumbRestore(UIView *refer) {
     NSDictionary *st = refer ? objc_getAssociatedObject(refer, &kWCGQTStateKey) : nil;
@@ -773,8 +772,6 @@ static void WCGQuoteThumbStyle(UIView *cell, UIView *refer, BOOL on) {
     if (!th) return;
     if (!last) { last = [WCGWeakBox new]; objc_setAssociatedObject(cell, &kLastKey, last, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     last.view = refer;
-    static BOOL dumped = NO;
-    if (!dumped) { dumped = YES; WCGDiagViewDump(@"quote thumb dump", refer, refer); }
     CGRect tf = [th convertRect:th.bounds toView:refer];
     CGSize rz = refer.bounds.size;
     CGFloat qr = MIN(WCGBubbleCornerRadius(), rz.height / 2.0);

@@ -13,8 +13,8 @@
 //   3. 两样都没有 → 什么都不动（fail-safe），记一次视图树。
 //   圆角 = 「气泡圆角」（同气泡玻璃），不染色，文字 / 封面 / 按钮不动。原值都记着，关掉 / cell 复用成别的消息就换回。
 //   音乐卡片（tag 69）同一套，另外第 3 步把卡片区里整块的封面色底（大图 / 底色）也藏掉；来源行「QQ音乐」在卡片区外，不动。
-// 诊断（同样的内容只记一次）：`fwd glass cls= via= apptype= ok=`、`music glass cls= bg= apptype= ok=`；第一次记 `card glass dump kind=`。
-// 0.1-2p：音乐再认（apptype 92、音乐专有 XML 标签、按样子：来源行含「音乐」+ 封面色整片底）、兜底放法 fill:、`cell seen` / `music looks` / `card glass dump kind=music-cand` 诊断，见下面「音乐卡片再认一次」一节。
+// 诊断（同样的内容只记一次）：`fwd glass cls= via= apptype= ok=`、`music glass cls= bg= apptype= ok=`；（0.1-3a：一次性 `card glass dump` 已删）。
+// 0.1-2p：音乐再认（apptype 92、音乐专有 XML 标签、按样子：来源行含「音乐」+ 封面色整片底）、兜底放法 fill:、`cell seen` / `music looks` 诊断，见下面「音乐卡片再认一次」一节。
 
 #import "WCG.h"
 #import <substrate.h>
@@ -425,7 +425,7 @@ static NSInteger WCGCardKindOf(UIView *cell, id wrap, NSInteger *appType) {
 //   b. 卡片区里有一块非灰的整片底（≥ 卡片 85%，不是文字类）：看得见的底色饱和度 ≥ 0.12，或者没子视图的图（UIImageView 的图 / 模板图的 tintColor /
 //      layer.contents 的 CGImage）平均色饱和度 ≥ 0.12（画进 1×1 位图取平均色，按图缓存）。
 //   a + b 都有 → 音乐（记在 wrap 上，不再判断）；没认出来每条消息最多试 6 次（图可能还没加载）。
-//   只有 a 或者消息内容里有 music / 音乐 字样但没有 b → 一次性 `card glass dump kind=music-cand`，什么都不改。
+//   只有 a 没有 b → 什么都不改（0.1-3a：一次性 `card glass dump kind=music-cand` 已删）。
 // 诊断 `cell seen cls= type= apptype= wrap=`：开关 68 / 69 开着时每种 cell 类 + 类型记一次（最多 60 种），下一份诊断就能看到音乐 cell 的真名。
 static void WCGCardSeenDiag(UIView *cell, id wrap, NSString *src) {
     static NSMutableSet *seen = nil;
@@ -550,17 +550,6 @@ static BOOL WCGCardLooksMusic(UIView *cell, id wrap, NSInteger at) {
         if (wrap) objc_setAssociatedObject(wrap, &kWCGCardKindKey, @[@(WCGCardMusic), @(at)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         WCGDiagOnChange([NSString stringWithFormat:@"music looks cls=%@ fill=%@:%@", NSStringFromClass(cls), how, NSStringFromClass([fill class])], nil);
         return YES;
-    }
-    BOOL word = src;
-    if (!word && wrap) {
-        NSString *c = nil;
-        @try { c = [wrap valueForKey:@"m_nsContent"]; } @catch (__unused NSException *e) { c = nil; }
-        word = [c isKindOfClass:[NSString class]] && ([c rangeOfString:@"music" options:NSCaseInsensitiveSearch].location != NSNotFound || [c containsString:@"音乐"]);
-    }
-    static BOOL dumped = NO;
-    if (word && !dumped && tries >= 2) {   // 给图加载留两次
-        dumped = YES;
-        WCGDiagViewDump([NSString stringWithFormat:@"card glass dump kind=music-cand apptype=%ld src=%d fill=0 card=%@", (long)at, src, NSStringFromCGRect(card)], cell, cell);
     }
     return NO;
 }
@@ -1137,27 +1126,13 @@ void WCGCardGlassApply(UIView *cell) {
         if ((mt == 49 || !wrap) && WCGCardLooksMusic(cell, wrap, at)) kind = WCGCardMusic;
     }
     // 0.1-2w 第 6 项：文章卡片只在已知的消息 cell 基类上做（CommonMessageCellView 子类、有 getBgImageView），文字 / 图片 / 表情 / 文件 / 聊天记录 / 音乐 cell 不算；
-    //   类名还没在设备上见过（以前的诊断里没有 apptype=5 的 cell seen）→ 第一次记一次视图树 `card glass dump kind=article`，玻璃走和聊天记录卡片
+    //   类名还没在设备上见过（以前的诊断里没有 apptype=5 的 cell seen）→ 玻璃走和聊天记录卡片
     //   同一条已证实的路（内容视图 + 兄弟底图 / getBgImageView，两样都没有 = 什么都不动）。
     // 0.1-2x 第 2 项：0.1-2w 的类名过滤去掉（设备诊断一条 article glass 都没有）。apptype 5 的 cell 不管什么类，第一次先记
-    //   `article dump cls= chain= bg=` + 视图树（一次）；能放玻璃的条件 = 和聊天记录卡片（tag 68）同一条已证实的放法找得到底（内容视图 + 兄弟底图 / getBgImageView），找不到 = 不动。
-    if (kind == WCGCardArticle && artOn && cell.window) {
-        static BOOL artDumped = NO;
-        if (!artDumped) {
-            artDumped = YES;
-            NSMutableString *chain = [NSMutableString string];
-            int ci = 0;
-            for (Class c = [cell class]; c && ci < 6; c = class_getSuperclass(c), ci++) [chain appendFormat:@"%@%@", ci ? @">" : @"", NSStringFromClass(c)];
-            UIView *bg = nil;
-            @try { if ([cell respondsToSelector:@selector(getBgImageView)]) bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused NSException *e) { bg = nil; }
-            WCGDiagViewDump([NSString stringWithFormat:@"article dump chain=%@ bg=%@%@", chain, bg ? NSStringFromClass([bg class]) : @"-", bg ? NSStringFromCGRect([bg convertRect:bg.bounds toView:cell]) : @""], cell, cell);
-        }
-    }
+    //   `article dump`（0.1-3a 已删）；能放玻璃的条件 = 和聊天记录卡片（tag 68）同一条已证实的放法找得到底（内容视图 + 兄弟底图 / getBgImageView），找不到 = 不动。
     BOOL on = (kind == WCGCardFwd && fwdOn) || (kind == WCGCardMusic && musOn) || (kind == WCGCardArticle && artOn);
     if (!on) { if (had) WCGCardRestore(cell); return; }
     if (!cell.window || cell.bounds.size.height < 20) return;
-    static BOOL dumped[4];
-    if (!dumped[kind] && kind != WCGCardArticle) { dumped[kind] = YES; WCGDiagViewDump([NSString stringWithFormat:@"card glass dump kind=%@ apptype=%ld", kind == WCGCardFwd ? @"fwd" : kind == WCGCardArticle ? @"article" : @"music", (long)at], cell, cell); }
     BOOL isSender = WCGMsgCellIsSender(cell);
     CGRect r = CGRectNull;
     NSUInteger fills = 0;

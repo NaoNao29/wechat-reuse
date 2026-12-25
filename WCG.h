@@ -425,6 +425,7 @@ NSString *WCGSearchLabelIn(UIView *v, int depth);
 NSString *WCGSearchItemTitle(UIBarButtonItem *it);
 void WCGSearchItemFire(UIBarButtonItem *it);
 BOOL WCGSearchItemHasAction(UIBarButtonItem *it, UIButton *fr);
+NSString *WCGChatFireMore(UIViewController *vc);   // 0.1-3a ChatGlass.xm：点聊天页微信自己的「…」，返回 via，没找到 = nil
 BOOL WCGBarImageEmpty(UIImage *im);
 void WCGSearchChips(UIView *root);
 void WCGSearchLabelChipsGlass(UIView *root);
@@ -513,7 +514,6 @@ UITableView *WCGCellTable(UIView *cl);
 BOOL WCGSearchResultTable(UITableView *tv);
 void WCGSearchResultTableKeep(UITableView *tv, NSString *via);
 void WCGSearchResultCellHook(UITableViewCell *cl, NSString *via);
-void WCGPillCandLog(UIViewController *vc);
 // 0.0-8 B6：按需装的钩子组（Pill.xm / Separator.xm 各自 %init 自己的组，只装一次）
 void WCGLazyHooksCheck(void);
 void WCGPillHooksInstall(void);
@@ -623,7 +623,6 @@ void WCGGlobalAvatarRefresh(void);   // 0.1-2w：装钩子 + 窗口里的头像�
 BOOL WCGAtMeEnabled(void);
 BOOL WCGTitleMenuEnabled(void);   // 0.1-2x：tag 79（src/TitleMenu.xm）
 void WCGTitleMenuAttach(UIView *pill, UIViewController *vc);   // ChatGlass 建标题胶囊时调
-CGFloat WCGAtMePillShownWidth(UIViewController *vc);   // 0.1-2z：@我胶囊显示时的宽，否则 0（AtMe.xm）
 void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right, CGFloat (^between)(CGFloat y));   // 0.1-2y：between(@我胶囊上边−8 或 bottomY) 放微信新消息胶囊、返回它上边−8   // JumpLatest.xm 每次定位时调：@我胶囊底边放在 bottomY、右边对齐 right
 void WCGAtMeRemove(UIViewController *vc);
 NSIndexPath *WCGChatRowForSvrId(UIViewController *chatVC, UITableView *tv, long long svrId);   // src/QuoteLocate.xm（快速定位同一套）
@@ -645,7 +644,7 @@ void WCGJumpLatestRefresh(void);     // 拨开关
 void WCGJumpTableTick(UITableView *tv);
 extern BOOL gWCGSegOneUsed;   // 0.1-2x Bubble.xm：用过长消息一整块玻璃才调下面的 Tick
 void WCGSegOneTableTick(UITableView *tv);
-void WCGMeTabDumpTick(UITableView *tv);   // 0.1-2x MiscUI.xm：「我」页头像一次性 dump（全局头像圆角开着）   // UITableView layoutSubviews（限频 0.1 秒）   // UITableView layoutSubviews（只管记过号的聊天页消息表格）
+void WCGMeTabAvatarTick(UITableView *tv);   // 0.1-3a MiscUI.xm：「我」页每个 MMHeadImageView 圆角（全局头像圆角开着）   // UITableView layoutSubviews（限频 0.1 秒）   // UITableView layoutSubviews（只管记过号的聊天页消息表格）
 void WCGJumpToolTick(UIView *tool);       // MMInputToolView layoutSubviews
 UIView *WCGChatToolOf(UIViewController *vc);   // src/InputBar.xm（0.1-2u 起不再 static）
 void WCGQuoteDecorApply(UIView *cell);

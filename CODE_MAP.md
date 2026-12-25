@@ -1061,3 +1061,25 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 新消息胶囊若用 UIButtonConfiguration，`titleLabel.font` 可能被覆盖（字号不变，宽 / 位置仍对）。
 - 增量扫描：前面旧节点的字段事后才变（不是最后 8 个）不再被看到；以前只有节点数变了才全扫，差别很小。
 - 没做：消息 cell layoutSubviews 级签名缓存——微信自己的 layoutSubviews 会把我们改的样式改回去，跳过不能证明行为一样。
+
+## 0.1-3a（修补；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2z `f04c937`）
+依据：诊断 `WCGlow-0.1-2-diag-0f4558f96203`、截图 IMG_2986 / IMG_2985（新消息胶囊）、IMG_2974（「我」页头像）。
+
+| # | 改动 | 函数 / 文件 | 依据 | 可信度 |
+|---|---|---|---|---|
+| 1 | 微信「N条新消息」胶囊（保留微信自己的按钮）：宽 = 按自己内容量（标题按当时真正的字体 / 属性标题 + 图标 + 6 + 左右各 max(16, contentEdgeInsets)，不小于 sizeThatFits；UIButtonConfiguration = sizeThatFits），不再等于 @我胶囊宽（0.1-2z 那套和 `WCGAtMePillShownWidth` 删掉）；右边 = @我胶囊右边，在它上面 8pt（@我胶囊不显示 = 占它的位置）。位置不对的原因：我们设的 frame 被微信之后的布局改回原位（x≈325、贴屏幕右边），我们只在表格 / 输入栏布局时才再放。现在目标记成聊天页坐标 + 胶囊弱引用，UIButton `setCenter:` / `setBounds:` / `setFrame:` 钩子（WCGHookOwnOrAdd，第一次放胶囊时装；别的按钮只多一次指针比较）把这个胶囊的中心 / 尺寸换成目标（每次 convertPoint 到它当时的 superview 坐标；transform 不碰）；微信把它挪出屏幕 / 藏起来 / 开关关掉 = 放手 | `WCGJumpPillPlace`、`WCGStackFitWidth`、`WCGStackSetCenter/Bounds/Frame`、`WCGStackHooksInstall`、`WCGStackRelease`（JumpLatest.xm） | IMG_2986、`pill stack frame={{296,768},{126,40}}` vs 截图位置 | 中高 |
+| 2 | 全局头像圆角（tag 77）：「我」页 MoreViewController 里每个 MMHeadImageView（含顶上 72pt）标成「我」页头像：圆角 = 头像圆角 × 边长 / 40（>40pt 才放大，≤ 边长 / 2），它自己 + 里面 ≤2 层 ≥60% 边长的 UIImageView（MMUILongPressImageView / UIImageView，MMBadgeView 不碰）cornerRadius + masksToBounds；UITableView layoutSubviews（表格属于 MoreViewController）每次重设、1 秒重扫一次；MoreViewController `viewDidAppear:` 后 0 / 0.3 / 1 秒各一次（钩子随全局头像钩子装） | `WCGGlobalAvatarApply`（me 分支）、`WCGMeTabAvatarApplyVC`、`WCGMeTabAvatarTick`（替换 `WCGMeTabDumpTick`）、`WCGMoreHookAppear`（MiscUI.xm）；UIKitHooks.xm | `me avatar dump` MMHeadImageView{{24,114},{72,72}}、IMG_2974 | 中高 |
+| 3 | 长按标题菜单（tag 79）真的做事：记待办（5 秒）→ `WCGChatFireMore`（聊天页微信自己的「…」，玻璃浮层 more: 也改用它）→ 每 0.12 秒看导航新推进来的页（页数 > 开始时，转场结束），ChatRoomInfoViewController `viewDidAppear:` 钩子也马上看一次。修改备注：opEditRemarkName（ContactSettingViewController）/ 群聊 showRemarkEdit / 找「备注」行 didSelect（单聊：详情页没有这一行 → 点联系人头像进资料页 →「设置备注和标签」→ opEditRemarkName）；修改我的群昵称：「我在本群的昵称」/「我在群里的昵称」行 didSelect；置顶：「置顶聊天」行 UISwitch setOn:!isOn + ValueChanged（没开关 = onTopSession:），0.3 秒后 pop 回聊天页。找行：visibleCells → 一屏一屏翻（每页 ≤2 次），不调 dataSource cellForRow。置顶状态按会话记内存（我们拨的 / 打开群详情看到的），菜单显示「取消置顶」。toast「下个版本接入」删掉 | `WCGTMStart`、`WCGTMPoll`、`WCGTMRunOn`、`WCGTMFindCell`、`WCGTMTapAvatar`、`WCGTMInfoAppear`（TitleMenu.xm）；`WCGChatFireMore`（ChatGlass.xm） | `title menu api`（showRemarkEdit / onTopSession: / opEditRemarkName）、`chat glass overlay … more={… cv=MMBarItemCustomView}` | 群：中高；单聊备注：中（头像那一跳没证实） |
+| 4 | 视频圆角：用户确认没问题，不动 | — | — | — |
+| 5 | 删已用完的一次性诊断：`title menu api`、`media video tree`、`media corner image tree`、`quote thumb dump`、`article dump`、`card glass dump`（含 music-cand）、`me avatar dump`、`shot window hidden`、`leave contact dump`、`leave count field cand`、`atme dump`、`avatar global vc`、`chat new msg pill cands`（连带 WCGMediaXLayerDesc / ColorStr / Dump*、WCGLeaveNumIvars、WCGAtMeDump、WCGPillCandLog 等）。失败时才记的（`music tint dump`、`quote decor dump why=`、`msg time dump why=`）和变了才记的状态行保留 | MiscUI / QuoteDecor / CardGlass / LeaveMonitor / AtMe / Pill / InputBar / TitleMenu | — | 高 |
+
+### 0.1-3a 诊断前缀
+- `pill stack frame= h= w=fit|orig hook=0|1`（变了才记）、`pill stack fix via=center|bounds|frame`（每种一次 = 微信改回去被我们换掉了）、`pill stack release why=offscreen|offscreen-place|gone|off`（每种一次）、`pill stack hook fail …`
+- `me avatar n= sizes= r=`（变了才记）、`me avatar hook fail …`
+- `title menu act=remark|nickname|top ok=0|1 via=<类>.<方法 / cell(…,visible|scroll) / switch(…)->0|1 / avatar:… / timeout top=<类> / nomore / superseded>`、`title menu hook fail …`
+
+### 0.1-3a 风险 / 要真机看的
+- 胶囊钩子装在 UIButton 的 setCenter / setBounds / setFrame（继承来的就 addMethod 到 UIButton）；只认一个胶囊指针。微信若靠「挪到屏幕外」以外的方式藏（比如 alpha / hidden）我们只管位置不管显隐，没影响。
+- 单聊「修改备注」：详情页点头像进资料页这一跳没有设备证实（collection / table delegate / 控件 / 手势依次试），不行会记 `title menu act=remark ok=0 via=timeout top=…`。
+- 置顶开关如果不是 UISwitch（自定义控件）→ 走 onTopSession:（参数含义按名字推断 = 新状态）。
+- 「我」页 72pt 头像圆角 = 头像圆角 × 1.8（例：10 → 18）；若想和别处一样的绝对值，下轮改一行。

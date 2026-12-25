@@ -117,32 +117,143 @@ static CGRect WCGJumpPillRect(UIViewController *vc, WCGJumpButton *b) {
     return [p convertRect:p.bounds toView:iv];
 }
 
-// 0.1-2y 第 1 项：微信下方「N条新消息」胶囊（UIButton {{325,770},{115,40}}）。0.1-2x 用 transform 平移，设备诊断 `pill stack dx=-18 dy=46 … dx=-540 dy=1380`
-//   = 每次累加（微信按带 transform 的 frame 再布局）→ 跑飞 + 刷屏。现在：transform 是单位时直接设 frame（绝对位置，幂等）：右边 = right、底边 = bottom
-//   （bottom 由调用方给 = @我胶囊上边 − 8；@我胶囊不显示 = @我胶囊本来的位置）。它的 transform 不是单位（微信在做动画）= 这次不动。
-//   诊断 `pill stack frame= h=`（目标变了才记）、`pill stack skip why=anim`（一次）。
-// 0.1-2z 第 2 项：宽 = @我胶囊的宽（它显示时）；不显示 = 微信自己的宽（我们改宽之前记下的；微信自己再排成别的宽就当新的原宽）
-static char kWCGPillNatWKey, kWCGPillOurWKey;
-static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, CGFloat bottom, CGFloat matchW) {
+// 0.1-2y 第 1 项：微信下方「N条新消息」胶囊（UIButton {{325,770},{115,40}}）放进右侧一列：右边 = right（= @我胶囊右边）、底边 = bottom
+//   （调用方给 = @我胶囊上边 − 8；@我胶囊不显示 = @我胶囊本来的位置）。
+// 0.1-3a 第 1 项：设备诊断 `pill stack frame={{296,768},{126,40}}`，截图（IMG_2986）上胶囊却在微信自己的位置（x≈325、y≈771，右边贴屏幕边）、字被截成「1条新...」：
+//   我们设的 frame 被微信之后的布局（自己的 setFrame / 约束走 setCenter+setBounds / 出现动画）改回去了，而我们只在表格滚动 / 输入栏布局时才再放 → 停着不动时就是微信的位置。
+//   现在：① 目标记成聊天页（vc.view）坐标的矩形 + 胶囊本身（弱引用），每次用 convertPoint 换到胶囊当时 superview 的坐标（superview 自己挪了也对）；
+//   ② UIButton 的 setCenter: / setBounds: / setFrame:（WCGHookOwnOrAdd，只在 UIButton 上，第一次放胶囊时装；别的按钮只多一次指针比较）：
+//      是这个胶囊、目标有效时把中心 / 尺寸换成目标（transform 不碰，出现动画照样在目标位置上做）；微信把它挪到屏幕外（左边 ≥ 屏宽 / 上边 ≥ 屏高 = 它在藏）→ 放手不管；
+//      诊断 `pill stack fix via=center|bounds|frame`（每种一次）、`pill stack release why=`（每种一次）；
+//   ③ 宽 = 按它自己的内容量（不再等于 @我胶囊宽，0.1-2z 那套删掉）：标题（带属性标题按属性量，否则 titleLabel 当时真正的字体）+ 图标宽 + 6 + 左右各 max(16, contentEdgeInsets)，
+//      不小于 sizeThatFits，≤ 屏宽 − 24；UIButtonConfiguration 的按钮直接用 sizeThatFits；不是按钮 = 原宽。字 / 字体 / 图没变不重量。
+//   诊断 `pill stack frame= h= w=`（变了才记）。
+static void *gWCGStackPillRaw = NULL;          // 只做指针比较（不解引用）
+static __weak UIView *gWCGStackPill = nil, *gWCGStackRoot = nil;
+static CGRect gWCGStackTarget;                 // vc.view 坐标
+static IMP gWCGStackOrigCenter, gWCGStackOrigBounds, gWCGStackOrigFrame;
+static void WCGStackRelease(NSString *why) {
+    if (!gWCGStackPillRaw) return;
+    gWCGStackPillRaw = NULL; gWCGStackPill = nil; gWCGStackRoot = nil;
+    WCGDiagOnChange([NSString stringWithFormat:@"pill stack release why=%@", why], [NSString stringWithFormat:@"pill stack release why=%@", why]);
+}
+// 这个胶囊此刻该在的中心（superview 坐标）/ 尺寸；不是它 / 目标无效 = NO
+static BOOL WCGStackWant(UIView *v, CGPoint *c, CGSize *z) {
+    if ((__bridge void *)v != gWCGStackPillRaw) return NO;
+    UIView *p = gWCGStackPill, *root = gWCGStackRoot, *sup = v.superview;
+    if (p != v || !root || !sup || !root.window || v.window != root.window) return NO;
+    CGRect t = gWCGStackTarget;
+    if (c) *c = [root convertPoint:CGPointMake(CGRectGetMidX(t), CGRectGetMidY(t)) toView:sup];
+    if (z) *z = t.size;
+    return YES;
+}
+static BOOL WCGStackOffscreen(UIView *v, CGPoint c, CGSize z) {   // 微信把它挪出屏幕 = 它在藏
+    UIView *sup = v.superview;
+    CGRect r = [sup convertRect:CGRectMake(c.x - z.width / 2.0, c.y - z.height / 2.0, z.width, z.height) toView:nil];
+    CGRect sb = v.window ? v.window.bounds : [UIScreen mainScreen].bounds;
+    return CGRectGetMinX(r) >= CGRectGetMaxX(sb) - 1 || CGRectGetMaxX(r) <= CGRectGetMinX(sb) + 1 || CGRectGetMinY(r) >= CGRectGetMaxY(sb) - 1;
+}
+static void WCGStackSetCenter(UIView *self, SEL _cmd, CGPoint c) {
+    CGPoint wc; CGSize wz;
+    if (gWCGStackPillRaw == (__bridge void *)self) {
+        @try {
+            if (WCGStackWant(self, &wc, &wz)) {
+                if (WCGStackOffscreen(self, c, self.bounds.size)) WCGStackRelease(@"offscreen");
+                else if (fabs(wc.x - c.x) > 0.5 || fabs(wc.y - c.y) > 0.5) { WCGDiagOnChange(@"pill stack fix via=center", @"pill stack fix via=center"); c = wc; }
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    ((void (*)(id, SEL, CGPoint))gWCGStackOrigCenter)(self, _cmd, c);
+}
+static void WCGStackSetBounds(UIView *self, SEL _cmd, CGRect b) {
+    CGSize wz;
+    if (gWCGStackPillRaw == (__bridge void *)self) {
+        @try {
+            if (WCGStackWant(self, NULL, &wz) && (fabs(wz.width - b.size.width) > 0.5 || fabs(wz.height - b.size.height) > 0.5)) {
+                WCGDiagOnChange(@"pill stack fix via=bounds", @"pill stack fix via=bounds");
+                b.size = wz;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    ((void (*)(id, SEL, CGRect))gWCGStackOrigBounds)(self, _cmd, b);
+}
+static void WCGStackSetFrame(UIView *self, SEL _cmd, CGRect f) {
+    ((void (*)(id, SEL, CGRect))gWCGStackOrigFrame)(self, _cmd, f);
+    if (gWCGStackPillRaw != (__bridge void *)self) return;
+    @try {
+        CGPoint wc; CGSize wz;
+        if (!WCGStackWant(self, &wc, &wz)) return;
+        if (WCGStackOffscreen(self, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)), f.size)) { WCGStackRelease(@"offscreen"); return; }
+        CGPoint c = self.center; CGSize z = self.bounds.size;
+        if (fabs(wc.x - c.x) > 0.5 || fabs(wc.y - c.y) > 0.5 || fabs(wz.width - z.width) > 0.5 || fabs(wz.height - z.height) > 0.5) {
+            WCGDiagOnChange(@"pill stack fix via=frame", @"pill stack fix via=frame");
+            CGRect b = self.bounds; b.size = wz;
+            ((void (*)(id, SEL, CGRect))gWCGStackOrigBounds)(self, @selector(setBounds:), b);
+            ((void (*)(id, SEL, CGPoint))gWCGStackOrigCenter)(self, @selector(setCenter:), wc);
+        }
+    } @catch (__unused NSException *e) {}
+}
+static BOOL WCGStackHooksInstall(void) {
+    static int state = 0;   // 0 没装 1 装好 -1 装不上
+    if (state) return state > 0;
+    NSString *h1 = nil, *h2 = nil, *h3 = nil;
+    Class c = [UIButton class];
+    gWCGStackOrigCenter = WCGHookOwnOrAdd(c, @selector(setCenter:), (IMP)WCGStackSetCenter, &h1);
+    gWCGStackOrigBounds = gWCGStackOrigCenter ? WCGHookOwnOrAdd(c, @selector(setBounds:), (IMP)WCGStackSetBounds, &h2) : NULL;
+    gWCGStackOrigFrame = gWCGStackOrigBounds ? WCGHookOwnOrAdd(c, @selector(setFrame:), (IMP)WCGStackSetFrame, &h3) : NULL;
+    state = (gWCGStackOrigCenter && gWCGStackOrigBounds && gWCGStackOrigFrame) ? 1 : -1;
+    if (state < 0) WCGDiagLog([NSString stringWithFormat:@"pill stack hook fail center=%@ bounds=%@ frame=%@", h1 ?: @"-", h2 ?: @"-", h3 ?: @"-"]);
+    return state > 0;
+}
+// 胶囊按自己内容要的宽
+static CGFloat WCGStackFitWidth(UIView *p, CGFloat maxW) {
+    CGFloat cur = p.bounds.size.width;
+    if (![p isKindOfClass:[UIButton class]]) return cur;
+    UIButton *b = (UIButton *)p;
+    CGFloat h = p.bounds.size.height;
+    if (@available(iOS 15.0, *)) {
+        if (b.configuration) return MIN(maxW, ceil([b sizeThatFits:CGSizeMake(CGFLOAT_MAX, h)].width));
+    }
+    NSAttributedString *at = b.currentAttributedTitle;
+    NSString *t = at.length ? at.string : b.currentTitle;
+    UIFont *f = b.titleLabel.font;
+    UIImage *im = b.currentImage;
+    UIEdgeInsets ci = b.contentEdgeInsets;
+    static NSString *lt; static __weak UIFont *lf; static CGFloat liw = -1, lci = -1, lw = 0;
+    CGFloat ciw = MAX(ci.left, ci.right);
+    if (lw > 0 && [lt isEqualToString:t] && lf == f && liw == im.size.width && lci == ciw) return MIN(maxW, lw);
+    CGFloat tw = 0;
+    if (at.length) {
+        NSMutableAttributedString *ma = [at mutableCopy];
+        if (f && ![ma attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL]) [ma addAttribute:NSFontAttributeName value:f range:NSMakeRange(0, ma.length)];
+        tw = ceil([ma boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, 200) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.width);
+    } else if (t.length && f) tw = ceil([t sizeWithAttributes:@{NSFontAttributeName: f}].width);
+    if (tw <= 0) return cur;
+    CGFloat iw = im ? im.size.width : 0;
+    CGFloat w = ceil(tw + iw + (iw > 0 ? 6 : 0) + 2 * MAX(16, ciw));
+    w = MAX(w, ceil([b sizeThatFits:CGSizeMake(CGFLOAT_MAX, h)].width));
+    lt = [t copy]; lf = f; liw = iw; lci = ciw; lw = w;
+    return MIN(maxW, w);
+}
+static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, CGFloat bottom) {
     UIView *iv = vc.view, *sup = p.superview;
     if (!sup) return CGRectNull;
-    if (!CGAffineTransformIsIdentity(p.transform)) {
-        WCGDiagOnChange(@"pill stack skip", @"pill stack skip why=anim");
-        return [p convertRect:p.bounds toView:iv];
-    }
+    CGRect cur = [p convertRect:p.bounds toView:iv];
+    if (CGRectGetMinX(cur) >= iv.bounds.size.width - 1) { WCGStackRelease(@"offscreen-place"); return CGRectNull; }   // 微信把它挪出去藏着
     CGSize z = p.bounds.size;
-    NSNumber *ourW = objc_getAssociatedObject(p, &kWCGPillOurWKey), *natW = objc_getAssociatedObject(p, &kWCGPillNatWKey);
-    CGFloat nat = z.width;
-    if (ourW && natW && fabs(z.width - ourW.doubleValue) <= 0.5) nat = natW.doubleValue;
-    else objc_setAssociatedObject(p, &kWCGPillNatWKey, @(z.width), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    z.width = matchW > 1 ? matchW : nat;
-    if (!ourW || fabs(ourW.doubleValue - z.width) > 0.01) objc_setAssociatedObject(p, &kWCGPillOurWKey, @(z.width), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    z.width = WCGStackFitWidth(p, iv.bounds.size.width - 24);
     CGRect ti = CGRectMake(round(right - z.width), round(bottom - z.height), z.width, z.height);   // vc.view 坐标
-    CGRect ts = [iv convertRect:ti toView:sup];
-    CGRect f = p.frame;
-    if (fabs(f.origin.x - ts.origin.x) > 0.5 || fabs(f.origin.y - ts.origin.y) > 0.5 || fabs(f.size.width - ts.size.width) > 0.5 || fabs(f.size.height - ts.size.height) > 0.5) p.frame = ts;
+    BOOL hooked = [p isKindOfClass:[UIButton class]] && WCGStackHooksInstall();
+    if (hooked) {
+        gWCGStackTarget = ti; gWCGStackRoot = iv; gWCGStackPill = p; gWCGStackPillRaw = (__bridge void *)p;
+    }
+    CGPoint wc = [iv convertPoint:CGPointMake(CGRectGetMidX(ti), CGRectGetMidY(ti)) toView:sup];
+    CGRect b = p.bounds;
+    if (fabs(b.size.width - z.width) > 0.5 || fabs(b.size.height - z.height) > 0.5) { b.size = z; p.bounds = b; }
+    CGPoint c = p.center;
+    if (fabs(c.x - wc.x) > 0.5 || fabs(c.y - wc.y) > 0.5) p.center = wc;
     static CGRect last;
-    if (!CGRectEqualToRect(last, ti)) { last = ti; WCGDiagLog([NSString stringWithFormat:@"pill stack frame=%@ h=%.0f", NSStringFromCGRect(ti), z.height]); }
+    if (!CGRectEqualToRect(last, ti)) { last = ti; WCGDiagLog([NSString stringWithFormat:@"pill stack frame=%@ h=%.0f w=%@ hook=%d", NSStringFromCGRect(ti), z.height, [p isKindOfClass:[UIButton class]] ? @"fit" : @"orig", hooked]); }
     return ti;
 }
 
@@ -197,6 +308,7 @@ static CGFloat WCGJumpBarTop(UIViewController *vc, WCGJumpButton *b, NSString **
 static BOOL WCGJumpAnyOn(void) { return WCGJumpLatestEnabled() || WCGAtMeEnabled(); }   // 0.1-2w：@我提示也用这套定位 / 滚动跟随
 static void WCGJumpRemove(UIViewController *vc) {
     WCGAtMeRemove(vc);   // 0.1-2w
+    WCGStackRelease(@"off");   // 0.1-3a
     WCGJumpButton *b = objc_getAssociatedObject(vc, &kWCGJumpBtnKey);
     if (!b) return;
     [b removeFromSuperview];
@@ -279,9 +391,10 @@ static void WCGJumpUpdate(UIViewController *vc) {
     // 0.1-2y 第 1 项：右侧一列（从下往上）= @我胶囊 → 微信「N条新消息」胶囊（右边对齐、间距 8）→ 回到原位
     __block CGRect pr = WCGJumpPillRect(vc, b);
     UIView *pill = b.wcgPill;
+    if (CGRectIsNull(pr) || !pill) WCGStackRelease(@"gone");   // 0.1-3a：胶囊不见了 / 藏了 → 不再管它的位置
     CGFloat (^placePill)(CGFloat) = ^CGFloat(CGFloat y) {
         if (CGRectIsNull(pr) || !pill) return y;
-        pr = WCGJumpPillPlace(vc, pill, right, y, atOn ? WCGAtMePillShownWidth(vc) : 0);
+        pr = WCGJumpPillPlace(vc, pill, right, y);
         return CGRectIsNull(pr) ? y : round(CGRectGetMinY(pr) - 8);
     };
     if (atOn) { @try { WCGAtMeLayout(vc, tv, stackBottom, right, placePill); } @catch (__unused NSException *e) {} }

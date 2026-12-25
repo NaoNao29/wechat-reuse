@@ -4,7 +4,7 @@
 //   • 哪些消息 @了我：只用证实过的字段。消息列表 = 聊天页 m_arrMessageNodeData（快速定位一直靠它，设备诊断 `quote find … via=sections`），
 //     每个节点 WCGWrapFromObject → CMessageWrap。「@了谁」= CMessageWrap 的 m_nsMsgSource 里 <atuserlist>（微信 msgsource 的公开格式），
 //     这个字段本地代码 / 诊断里还没证实过 → 运行时先核对（ivar m_nsMsgSource / _m_nsMsgSource 类型是对象，或无参返回对象的同名 getter；值是 NSString），
-//     第一次扫描记一次 `atme dump cls= ivars=<NSString 型 ivar 名(长度)> src=<含 msgsource / atuserlist 的那个的前 160 字>`；
+//     （0.1-3a：一次性 `atme dump` 已删，字段已证实）；
 //     没有这个 ivar → 只记 `atme field missing cls=`，整个进程不再扫、不显示（什么都不改）。
 //     自己 = WCGMyUserName（退群监控已证实的 m_nsUsrName）；atuserlist 按逗号分开、去空白后有自己 = @我；自己发的不算；「@所有人」不算。
 //   • 「已处理」= 点按钮跳过去的，或者这条消息的 cell 在屏幕上出现过（看到了），按 svrId（m_n64MesSvrID）记在进程内。
@@ -14,7 +14,7 @@
 //   • 点胶囊：第一次跳之前记下表格 contentOffset；跳到最新一条没处理的 @我（行号 = WCGChatRowForSvrId，快速定位同一套映射 + 核对），滚到中间 + 闪一下；
 //     再点 = 下一条更早的。映射不出来（不在已加载的表格里）→ 滚到最上面那行，记 `atme target not loaded svr=`。跳过之后出一个玻璃胶囊「回到原位」
 //     （胶囊上面），点了平滑滚回记下的位置；30 秒没再跳自动收起。
-//   诊断前缀 `atme`：`atme dump`（一次）、`atme field missing` / `atme field ok`（一次）、`atme scan room= nodes= hits= pending=`（变了才记，≤100）、
+//   诊断前缀 `atme`：`atme field missing` / `atme field ok`（一次）、`atme scan room= nodes= hits= pending=`（变了才记，≤100）、
 //     `atme jump svr= row= left=`、`atme target not loaded svr=`、`atme back`（各 ≤20）。
 
 #import "WCG.h"
@@ -182,35 +182,6 @@ static NSString *WCGAtMeSrcOf(id wrap, BOOL *has) {
     }
     return nil;
 }
-static void WCGAtMeDump(id wrap) {
-    static BOOL done = NO;
-    if (done || !wrap) return;
-    done = YES;
-    NSMutableArray *names = [NSMutableArray array];
-    NSString *preview = nil, *pvName = nil;
-    for (Class c = object_getClass(wrap); c && c != [NSObject class]; c = class_getSuperclass(c)) {
-        unsigned n = 0;
-        Ivar *ivs = class_copyIvarList(c, &n);
-        for (unsigned i = 0; i < n; i++) {
-            const char *t = ivar_getTypeEncoding(ivs[i]);
-            if (!t || t[0] != '@') continue;
-            id v = nil;
-            @try { v = object_getIvar(wrap, ivs[i]); } @catch (__unused NSException *e) { v = nil; }
-            if (![v isKindOfClass:[NSString class]]) continue;
-            NSString *nm = [NSString stringWithUTF8String:ivar_getName(ivs[i])];
-            [names addObject:[NSString stringWithFormat:@"%@(%lu)", nm, (unsigned long)[(NSString *)v length]]];
-            NSString *sv = v;
-            if (!preview && ([nm rangeOfString:@"source" options:NSCaseInsensitiveSearch].location != NSNotFound || [sv containsString:@"atuserlist"] || [sv containsString:@"<msgsource"])) {
-                preview = [sv substringToIndex:MIN((NSUInteger)160, sv.length)];
-                pvName = nm;
-            }
-        }
-        free(ivs);
-    }
-    preview = [[preview componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" "];
-    NSString *line = [NSString stringWithFormat:@"atme dump cls=%@ ivars=%@ src=%@:%@", NSStringFromClass(object_getClass(wrap)), names.count ? [names componentsJoinedByString:@","] : @"none", pvName ?: @"-", preview ?: @"-"];
-    WCGDiagLog(line.length > 1200 ? [line substringToIndex:1200] : line);
-}
 static NSString *WCGAtMeStr(id wrap, NSString *key) {
     if (!class_getInstanceVariable(object_getClass(wrap), key.UTF8String) && ![wrap respondsToSelector:NSSelectorFromString(key)]) return nil;
     id v = nil;
@@ -265,7 +236,6 @@ static void WCGAtMeScan(WCGAtMeState *st) {
         id node = nodes[ni];
         CMessageWrap *w = WCGWrapFromObject(node);
         if (!w) continue;
-        WCGAtMeDump(w);
         BOOL has = NO;
         NSString *src = WCGAtMeSrcOf(w, &has);
         if (!has) { gWCGAtMeField = -1; WCGDiagLog([NSString stringWithFormat:@"atme field missing cls=%@ (m_nsMsgSource)", NSStringFromClass(object_getClass(w))]); st.hits = @[]; return; }
@@ -309,13 +279,6 @@ static void WCGAtMeMarkSeen(WCGAtMeState *st) {
     }
 }
 
-// 0.1-2z 第 2 项：@我胶囊正在显示 → 它的宽（新消息胶囊跟它等宽）；没显示 / 没有 = 0
-CGFloat WCGAtMePillShownWidth(UIViewController *vc) {
-    WCGAtMeState *st = vc ? objc_getAssociatedObject(vc, &kWCGAtMeStateKey) : nil;
-    UIButton *b = st.pill;
-    if (!b || b.hidden || !b.userInteractionEnabled) return 0;
-    return b.bounds.size.width;
-}
 void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right, CGFloat (^between)(CGFloat y)) {
     if (!vc.isViewLoaded) { if (between) between(bottomY); return; }
     if (!WCGAtMeEnabled()) { WCGAtMeRemove(vc); if (between) between(bottomY); return; }

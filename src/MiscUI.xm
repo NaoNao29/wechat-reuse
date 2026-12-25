@@ -91,58 +91,9 @@ static char kWCGMediaXOrigKey;     // 0.1-2 图层上：改之前的 {cr, mtb, c
 static char kWCGMediaXListKey;     // 0.1-2 cell 上：改过的图层（强引用数组）
 static char kWCGMediaXMaskKey;     // 0.1-2 我们造的遮罩图层上的标记
 static char kWCGMediaXLogKey;      // 0.1-2 cell 上：上次记日志的计数串
-static BOOL gWCGMediaXTreeLogged = NO;
 static BOOL WCGMediaXNear(CGRect a, CGRect b) {
     return fabs(CGRectGetMinX(a) - CGRectGetMinX(b)) <= 2 && fabs(CGRectGetMinY(a) - CGRectGetMinY(b)) <= 2
         && fabs(CGRectGetMaxX(a) - CGRectGetMaxX(b)) <= 2 && fabs(CGRectGetMaxY(a) - CGRectGetMaxY(b)) <= 2;
-}
-static NSString *WCGMediaXColorStr(CGColorRef c) {
-    if (!c) return @"-";
-    UIColor *u = [UIColor colorWithCGColor:c];
-    CGFloat r = 0, g = 0, b = 0, a = 0;
-    if ([u getRed:&r green:&g blue:&b alpha:&a]) return [NSString stringWithFormat:@"%02X%02X%02X/%.2f", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255), a];
-    CGFloat w = 0;
-    if ([u getWhite:&w alpha:&a]) return [NSString stringWithFormat:@"w%.2f/%.2f", w, a];
-    return @"?";
-}
-static NSString *WCGMediaXLayerDesc(CALayer *l, UIView *cellView) {
-    CGRect f = [l convertRect:l.bounds toLayer:cellView.layer];
-    NSMutableString *s = [NSMutableString stringWithFormat:@"%@ %@", NSStringFromCGRect(f), l.hidden ? @"H " : @""];
-    if (l.opacity < 0.99) [s appendFormat:@"op%.2f ", l.opacity];
-    [s appendFormat:@"bg=%@ cr=%.1f%@", WCGMediaXColorStr(l.backgroundColor), l.cornerRadius, l.masksToBounds ? @" mtb" : @""];
-    if (l.mask) [s appendFormat:@" mask=%@%@", NSStringFromClass([l.mask class]), l.mask.contents ? @"(img)" : @""];
-    if (l.borderWidth > 0) [s appendFormat:@" border=%.1f/%@", l.borderWidth, WCGMediaXColorStr(l.borderColor)];
-    if (l.contents) [s appendString:@" contents"];
-    if ([l isKindOfClass:[CAShapeLayer class]]) {
-        CAShapeLayer *sl = (CAShapeLayer *)l;
-        [s appendFormat:@" fill=%@ stroke=%@/%.1f", WCGMediaXColorStr(sl.fillColor), WCGMediaXColorStr(sl.strokeColor), sl.lineWidth];
-    }
-    return s;
-}
-static void WCGMediaXDumpLayers(NSMutableString *out, int *n, CALayer *l, int d, UIView *cellView) {
-    for (CALayer *sl in l.sublayers) {
-        if (*n > 160) return;
-        if ([sl.delegate isKindOfClass:[UIView class]]) continue;   // 视图的图层在视图那一支记
-        (*n)++;
-        [out appendFormat:@"\n%@L %@ %@", [@"" stringByPaddingToLength:(NSUInteger)(d * 2) withString:@" " startingAtIndex:0], NSStringFromClass([sl class]), WCGMediaXLayerDesc(sl, cellView)];
-        if (d < 10) WCGMediaXDumpLayers(out, n, sl, d + 1, cellView);
-    }
-}
-static void WCGMediaXDumpView(NSMutableString *out, int *n, UIView *v, int d, UIView *cellView, UIView *thumb) {
-    if (*n > 160) return;
-    (*n)++;
-    [out appendFormat:@"\n%@%@%@ %@", [@"" stringByPaddingToLength:(NSUInteger)(d * 2) withString:@" " startingAtIndex:0], v == thumb ? @"*" : @"", NSStringFromClass([v class]), WCGMediaXLayerDesc(v.layer, cellView)];
-    if (v.alpha < 0.99) [out appendFormat:@" a%.2f", v.alpha];
-    if ([v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image) [out appendFormat:@" img%@", NSStringFromCGSize(((UIImageView *)v).image.size)];
-    WCGMediaXDumpLayers(out, n, v.layer, d + 1, cellView);
-    if (d < 10) for (UIView *sv in v.subviews) WCGMediaXDumpView(out, n, sv, d + 1, cellView, thumb);
-}
-static void WCGMediaXTreeDump(UIView *cellView, UIView *thumb) {
-    NSMutableString *out = [NSMutableString stringWithFormat:@"media corner image tree cell=%@ thumb=%@ %@:", NSStringFromClass([cellView class]), NSStringFromClass([thumb class]),
-                            NSStringFromCGRect([thumb convertRect:thumb.bounds toView:cellView])];
-    int n = 0;
-    WCGMediaXDumpView(out, &n, cellView, 0, cellView, thumb);
-    WCGDiagLog(out);
 }
 static void WCGMediaXRemember(UIView *cellView, CALayer *l) {
     if (objc_getAssociatedObject(l, &kWCGMediaXOrigKey)) return;
@@ -221,9 +172,6 @@ static void WCGMediaXRestore(UIView *cellView) {
 static void WCGMediaXApply(UIView *cellView, UIView *thumb, CGFloat r) {
     CGRect tf = [thumb convertRect:thumb.bounds toView:cellView];
     if (tf.size.width < 1 || tf.size.height < 1) return;
-    if (!gWCGMediaXTreeLogged) { gWCGMediaXTreeLogged = YES; WCGMediaXTreeDump(cellView, thumb); }
-    static BOOL videoDumped = NO;   // 0.1-2x：视频 cell 另记一次
-    if (!videoDumped && WCGClassNameHas([cellView class], @"VideoMessageCellView", 0)) { videoDumped = YES; WCGDiagViewDump(@"media video tree", cellView, cellView); }
     int chain = 0, sib = 0, masks = 0, pfix = 0;
     // 3) 缩略图自己的遮罩
     masks += WCGMediaXMask(cellView, thumb.layer, thumb.layer.bounds, r);
@@ -297,7 +245,7 @@ void WCGMediaCornerApply(UIView *cellView) {
     UIImageView *thumb = (UIImageView *)box.view;
     BOOL isImage = WCGClassNameHas([cellView class], @"ImageMessageCellView", 0);   // 0.1-2：只有图片 cell 处理白角
     // 0.1-2x 第 7 项：视频缩略图四角露出灰 / 白底（IMG_2975/2976）→ 视频 cell 也走同一套「白角」处理（父视图链 / 兄弟 / 遮罩同圆角 + 剪裁、清底色、去描边），
-    //   同一个开关（图片视频圆角滑杆）；第一次记一次 `media video tree`（视频 cell 的视图树）。
+    //   同一个开关（图片视频圆角滑杆）（0.1-3a：`media video tree` 已删，用户确认视频圆角对）。
     if (!isImage && WCGClassNameHas([cellView class], @"VideoMessageCellView", 0)) isImage = YES;
     if (r <= 0 && !thumb) { if (isImage) WCGMediaXRestore(cellView); return; }   // 没改过、也不用改（0.1-2：缩略图没了也把周围换回）
     if (!thumb || ![thumb isDescendantOfView:cellView] || thumb.hidden) {
@@ -386,7 +334,7 @@ void WCGMediaCornerRefreshVisible(void) {
 %end
 // 0.1-2y 第 2 项：截图后留下的「阴影」= MMScreenShotWindow（设备诊断 `shot overlay t=0.3 … MMScreenShotWindow{{0,0},{440,956}} a=1.00`）。
 //   并进「隐藏转发截图」（tag 41）：开着时这个窗口 makeKeyAndVisible / setHidden:NO / layoutSubviews 后一律 hidden=YES、alpha=0；
-//   类不在 = 不装。开关关掉后下次 setHidden:NO / makeKeyAndVisible 把我们改的 alpha 换回 1。诊断 `shot window hidden`（每进程一次）。
+//   类不在 = 不装。开关关掉后下次 setHidden:NO / makeKeyAndVisible 把我们改的 alpha 换回 1。（0.1-3a：`shot window hidden` 诊断已删）。
 static char kWCGShotWinKey;
 static IMP gWCGShotWinOrigMKV, gWCGShotWinOrigHidden, gWCGShotWinOrigLayout;
 static void WCGShotWinApply(UIWindow *w) {
@@ -394,7 +342,6 @@ static void WCGShotWinApply(UIWindow *w) {
         if (!w.hidden) ((void (*)(id, SEL, BOOL))gWCGShotWinOrigHidden)(w, @selector(setHidden:), YES);
         if (w.alpha > 0) w.alpha = 0;
         objc_setAssociatedObject(w, &kWCGShotWinKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        WCGDiagOnChange(@"shot window hidden", @"shot window hidden");
     } else if (objc_getAssociatedObject(w, &kWCGShotWinKey)) {
         w.alpha = 1;
         objc_setAssociatedObject(w, &kWCGShotWinKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -430,7 +377,7 @@ __attribute__((constructor)) static void WCGShotWinInit(void) {
 //   群成员列表、资料页……：只认已证实的类 MMHeadImageView（设备诊断 `chat more avatar v2 via=session:MMHeadImageView`、搜索卡片 / 我页头像一直在用），
 //   钩它的 layoutSubviews（WCGHookOwnOrAdd：类自己有就 MSHookMessageEx，继承来的就只在这个类上 addMethod；方法不在 / 编码不对 = 不装，记一次）。
 //   每次布局：头像视图和铺满它的直接子视图（里面的图）cornerRadius = 头像圆角、masksToBounds；原值记在视图上，开关关掉时换回。
-//   每个页面（头像所在的 VC 类）第一次记一次 `avatar global vc=<VC 类> cls=<头像类> size= subs=<子视图类>`（最多 40 种），用来核对各页面头像是不是这个类。
+//   （0.1-3a：每页一次的 `avatar global vc=` 已删，类已证实。）
 static BOOL WCGGlobalAvatarRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyGlobalAvatarCorner]; }
 BOOL WCGGlobalAvatarEnabled(void) { WCG_PREF_CACHED(BOOL, WCGGlobalAvatarRead()); }
 static char kWCGGAOrigKey;   // 视图上：@[cornerRadius, masksToBounds]
@@ -446,33 +393,41 @@ static void WCGGlobalAvatarOne(UIView *x, BOOL on, CGFloat ar) {
         objc_setAssociatedObject(x, &kWCGGAOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
+// 0.1-3a 第 2 项：「我」页（MoreViewController）的头像（顶上 72pt 那个 = `me avatar dump` 里的 MMHeadImageView{{24,114},{72,72}}）。
+//   标记过的（WCGMeTabAvatarTick 在「我」页里找到的每个 MMHeadImageView）：圆角 = 头像圆角 × 边长 / 40（> 40pt 才放大；≤ 40pt 照旧 = 头像圆角），≤ 边长 / 2；
+//   它自己 + 它里面（≤2 层）所有 ≥ 60% 边长的 UIImageView（MMUILongPressImageView / UIImageView；MMBadgeView 角标不碰）都设 cornerRadius + masksToBounds。
+static char kWCGGAMeKey;   // 视图上：@YES = 「我」页的头像
 static void WCGGlobalAvatarApply(UIView *hv) {
     BOOL on = WCGGlobalAvatarEnabled();
     if (!on && !objc_getAssociatedObject(hv, &kWCGGAOrigKey)) return;
     CGSize z = hv.bounds.size;
     if (on && (z.width < 8 || z.height < 8)) return;
-    CGFloat ar = MIN(WCGAvatarCornerRadius(), MIN(z.width, z.height) / 2.0);
+    BOOL me = objc_getAssociatedObject(hv, &kWCGGAMeKey) != nil;
+    CGFloat side = MIN(z.width, z.height);
+    CGFloat ar = WCGAvatarCornerRadius();
+    if (me && side > 40) ar = ar * side / 40.0;
+    ar = MIN(ar, side / 2.0);
     WCGGlobalAvatarOne(hv, on, ar);
-    for (UIView *sub in hv.subviews) {
-        if (sub.tag >= 9400 && sub.tag < 9600) continue;
-        CGRect f = sub.frame;
-        if (on && (f.size.width < z.width - 2 || f.size.height < z.height - 2)) continue;   // 只管铺满的（里面的图），角标之类不碰
-        WCGGlobalAvatarOne(sub, on, ar);
-    }
-    static char kSeenViewKey;   // 视图上：这个头像视图记过页面了（免得每次布局都走响应链）
-    if (on && hv.window && !objc_getAssociatedObject(hv, &kSeenViewKey)) {
-        objc_setAssociatedObject(hv, &kSeenViewKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        static NSMutableSet *seen = nil;
-        if (!seen) seen = [NSMutableSet set];
-        if (seen.count < 40) {
-            UIViewController *ovc = WCGOwnerVCOf(hv);
-            NSString *vk = ovc ? NSStringFromClass([ovc class]) : @"-";
-            if (![seen containsObject:vk]) {
-                [seen addObject:vk];
-                NSMutableArray *subs = [NSMutableArray array];
-                for (UIView *sub in hv.subviews) [subs addObject:NSStringFromClass([sub class])];
-                WCGDiagLog([NSString stringWithFormat:@"avatar global vc=%@ cls=%@ size=%@ r=%.0f subs=%@", vk, NSStringFromClass([hv class]), NSStringFromCGSize(z), ar, subs.count ? [subs componentsJoinedByString:@","] : @"-"]);
+    if (me) {
+        static Class badge = nil;
+        static dispatch_once_t bo;
+        dispatch_once(&bo, ^{ badge = NSClassFromString(@"MMBadgeView"); });
+        for (UIView *sub in hv.subviews) {
+            NSArray *lv = sub.subviews.count ? [@[sub] arrayByAddingObjectsFromArray:sub.subviews] : @[sub];
+            for (UIView *x in lv) {
+                if (x.tag >= 9400 && x.tag < 9600) continue;
+                if (![x isKindOfClass:[UIImageView class]] || (badge && [x isKindOfClass:badge])) continue;
+                CGSize xz = x.bounds.size;
+                if (on && (xz.width < side * 0.6 || xz.height < side * 0.6)) continue;
+                WCGGlobalAvatarOne(x, on, MIN(ar, MIN(xz.width, xz.height) / 2.0));
             }
+        }
+    } else {
+        for (UIView *sub in hv.subviews) {
+            if (sub.tag >= 9400 && sub.tag < 9600) continue;
+            CGRect f = sub.frame;
+            if (on && (f.size.width < z.width - 2 || f.size.height < z.height - 2)) continue;   // 只管铺满的（里面的图），角标之类不碰
+            WCGGlobalAvatarOne(sub, on, ar);
         }
     }
 }
@@ -481,6 +436,8 @@ static void WCGHeadHookLayout(UIView *self, SEL _cmd) {
     if (gWCGHeadOrigLayout) ((void (*)(id, SEL))gWCGHeadOrigLayout)(self, _cmd);
     @try { WCGGlobalAvatarApply(self); } @catch (__unused NSException *e) {}
 }
+static IMP gWCGMoreOrigAppear = NULL;   // 0.1-3a：MoreViewController viewDidAppear:
+static void WCGMoreHookAppear(UIViewController *self, SEL _cmd, BOOL animated);
 static void WCGGlobalAvatarInstall(void) {
     static BOOL done = NO;
     if (done || ![NSThread isMainThread]) return;
@@ -494,6 +451,10 @@ static void WCGGlobalAvatarInstall(void) {
         else how = e ? [NSString stringWithFormat:@"badenc(%s)", e] : @"missing";
     }
     WCGDiagLog([NSString stringWithFormat:@"avatar global hook cls=MMHeadImageView%@ layoutSubviews=%@", c ? @"" : @"(none)", how ?: @"-"]);
+    Class mc = NSClassFromString(@"MoreViewController");   // 0.1-3a 第 2 项
+    NSString *h2 = nil;
+    if (mc) gWCGMoreOrigAppear = WCGHookOwnOrAdd(mc, @selector(viewDidAppear:), (IMP)WCGMoreHookAppear, &h2);
+    if (!gWCGMoreOrigAppear) WCGDiagLog([NSString stringWithFormat:@"me avatar hook fail cls=%@ how=%@", mc ? @"MoreViewController" : @"(none)", h2 ?: @"-"]);
 }
 // %ctor（开关开着才装）/ 设置页拨开关：装钩子 + 让现在窗口里的头像重排（关掉 = 换回）
 void WCGGlobalAvatarRefresh(void) {
@@ -874,45 +835,61 @@ void WCGHideHairlinesIn(UIView *root, int depth) {
     }
 }
 
-// ================= 0.1-2x 第 6 项：「我」页顶上头像没变圆（IMG_2974）—— 先一次性看清楚 =================
-// `avatar global` 只在别的页面碰到 MMHeadImageView，「我」页没有 → 它的头像不是 MMHeadImageView。这一版只记：
-//   UITableView layoutSubviews（全局钩子已在）里，全局头像圆角开着、还没记过、1 秒最多看一次：表格所在 VC 是 tabBarController 最后一个 tab 的根 VC
-//   （「我」，只用 UIKit 公开关系判断）→ `me avatar dump vc= …`：表格上面 420pt 里的视图（≤6 层，≤50 个）类名 / 窗口坐标，
-//   UIImageView 标 img=宽x高，40–90pt 近方形的标 *cand；不改任何东西（没证实的类 / 位置不动）。
-void WCGMeTabDumpTick(UITableView *tv) {
-    static BOOL done = NO;
-    static CFTimeInterval at = 0;
-    if (done || !WCGGlobalAvatarEnabled() || !tv.window) return;
+// ================= 0.1-3a 第 2 项：「我」页顶上 72pt 头像（IMG_2974）=================
+// 0.1-2x 的 `me avatar dump` 证实：MoreViewController → TextStateProfileTableView 表头 MMUIButton 里的 MMHeadImageView{{24,114},{72,72}}；
+//   `avatar global vc=MoreViewController` 只碰到 16pt 那个（它的 layoutSubviews 在钩子装好前就排过、之后不再排，微信又自己设圆角）。
+//   现在：全局头像圆角（tag 77）开着时，UITableView layoutSubviews 里表格属于 MoreViewController（类比较）→ 找出它视图里每个 MMHeadImageView
+//   （≤8 层、≤600 个视图，1 秒重扫一次，找到的弱引用记在 VC 上），标「我」页头像，每次都 WCGGlobalAvatarApply（值一样不写；微信改回去下次布局再改）。
+//   MoreViewController viewDidAppear: 后 0 / 0.3 / 1 秒再各做一次（头像图异步加载完微信会重设圆角）。诊断 `me avatar n= sizes=`（变了才记）。
+static char kWCGMeAvListKey, kWCGMeAvScanKey;
+static void WCGMeTabAvatarApplyVC(UIViewController *vc, BOOL force) {
+    if (!vc.isViewLoaded || !vc.view.window) return;
+    Class hc = NSClassFromString(@"MMHeadImageView");
+    if (!hc) return;
+    NSHashTable *ht = objc_getAssociatedObject(vc, &kWCGMeAvListKey);
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - at < 1.0) return;
-    at = now;
-    UIResponder *r = tv;
-    while (r && ![r isKindOfClass:[UIViewController class]]) r = r.nextResponder;
-    UIViewController *vc = (UIViewController *)r;
-    UITabBarController *tab = vc.tabBarController;
-    UIViewController *lastTab = tab.viewControllers.lastObject;
-    UINavigationController *nav = [lastTab isKindOfClass:[UINavigationController class]] ? (UINavigationController *)lastTab : nil;
-    if (!vc || !tab || !(vc == lastTab || (nav && nav.viewControllers.firstObject == vc))) return;
-    done = YES;
-    UIWindow *w = tv.window;
-    NSMutableString *ms = [NSMutableString stringWithFormat:@"me avatar dump vc=%@ tv=%@%@ hdr=%@:", NSStringFromClass([vc class]), NSStringFromClass([tv class]),
-                           NSStringFromCGRect([tv convertRect:tv.bounds toView:w]), tv.tableHeaderView ? NSStringFromClass([tv.tableHeaderView class]) : @"-"];
-    NSMutableArray *q = [NSMutableArray arrayWithObject:@[vc.view, @0]];
-    NSUInteger i = 0; int n = 0, cands = 0;
-    while (i < q.count && i < 600 && n < 50 && ms.length < 3000) {
-        NSArray *e = q[i++];
-        UIView *x = e[0]; int d = [e[1] intValue];
-        CGRect f = [x convertRect:x.bounds toView:w];
-        if (x != vc.view && CGRectGetMinY(f) < 420 && !x.hidden && f.size.width > 1) {
-            n++;
-            BOOL img = [x isKindOfClass:[UIImageView class]];
-            BOOL cand = img && f.size.width >= 40 && f.size.width <= 90 && fabs(f.size.width - f.size.height) <= 6;
-            if (cand) cands++;
-            [ms appendFormat:@"\n %d %@%@%@%@", d, NSStringFromClass([x class]), NSStringFromCGRect(f),
-                img ? [NSString stringWithFormat:@" img=%.0fx%.0f r=%.0f", ((UIImageView *)x).image.size.width, ((UIImageView *)x).image.size.height, x.layer.cornerRadius] : @"", cand ? @" *cand" : @""];
+    NSNumber *at = objc_getAssociatedObject(vc, &kWCGMeAvScanKey);
+    if (!ht || force || now - at.doubleValue >= 1.0) {
+        objc_setAssociatedObject(vc, &kWCGMeAvScanKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!ht) { ht = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(vc, &kWCGMeAvListKey, ht, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        NSMutableArray *q = [NSMutableArray arrayWithObject:@[vc.view, @0]];
+        NSUInteger i = 0;
+        while (i < q.count && i < 600) {
+            NSArray *e = q[i++];
+            UIView *x = e[0]; int d = [e[1] intValue];
+            if ([x isKindOfClass:hc]) {
+                if (![ht containsObject:x]) { [ht addObject:x]; objc_setAssociatedObject(x, &kWCGGAMeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+                continue;
+            }
+            if (d < 8) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
         }
-        if (d < 6 && CGRectGetMinY(f) < 420) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+        NSMutableArray *sz = [NSMutableArray array];
+        for (UIView *hv in ht) [sz addObject:[NSString stringWithFormat:@"%.0f", hv.bounds.size.width]];
+        WCGDiagOnChange([NSString stringWithFormat:@"me avatar n=%lu sizes=%@", (unsigned long)ht.count, [sz componentsJoinedByString:@","]],
+                        [NSString stringWithFormat:@"me avatar n=%lu sizes=%@ r=%.0f", (unsigned long)ht.count, [sz componentsJoinedByString:@","], WCGAvatarCornerRadius()]);
     }
-    [ms appendFormat:@"\n cands=%d", cands];
-    WCGDiagLog(ms);
+    for (UIView *hv in ht.allObjects) WCGGlobalAvatarApply(hv);
+}
+static Class WCGClsMoreVC(void) {
+    static Class c = nil;
+    static dispatch_once_t o;
+    dispatch_once(&o, ^{ c = NSClassFromString(@"MoreViewController"); });
+    return c;
+}
+void WCGMeTabAvatarTick(UITableView *tv) {
+    Class mc = WCGClsMoreVC();
+    if (!mc || !tv.window || !WCGGlobalAvatarEnabled()) return;
+    UIViewController *vc = WCGOwnerVCOf(tv);
+    if (![vc isKindOfClass:mc]) return;
+    WCGMeTabAvatarApplyVC(vc, NO);
+}
+static void WCGMoreHookAppear(UIViewController *self, SEL _cmd, BOOL animated) {
+    if (gWCGMoreOrigAppear) ((void (*)(id, SEL, BOOL))gWCGMoreOrigAppear)(self, _cmd, animated);
+    if (!WCGGlobalAvatarEnabled()) return;
+    __weak UIViewController *wv = self;
+    for (NSNumber *dt in @[@0, @0.3, @1.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dt.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @try { WCGMeTabAvatarApplyVC(wv, YES); } @catch (__unused NSException *e) {}
+        });
+    }
 }

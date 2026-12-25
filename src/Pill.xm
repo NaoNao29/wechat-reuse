@@ -8,7 +8,7 @@
 // 文字（UILabel setText / setAttributedText，UIButton setTitle）含「条新消息」「有人@我」「@了你」「@我」、且不在消息列表（滚动视图 / 单元格）里时，找它所在的胶囊（自己是按钮就是它，
 // 否则往上 ≤3 层、高 22–56、宽 ≤ 280 的视图；要在 BaseMsgContentViewController 里）：微信的底图 / 底色去掉（记下来，关掉开关时放回），
 // 胶囊里面最底下垫一层玻璃（tag 9477，iOS 26 UIGlassEffect，以前 UIBlurEffect，圆角 = 高/2，跟着胶囊尺寸），文字 / 图标（绿色）和点按动作不动。
-// 第一次进聊天页 1.5 秒后记一次候选（类名含 Unread/NewMsg/Tips/Jump/Remind/At 的视图）。
+// （0.1-3a：进聊天页 1.5 秒后的候选记录 `chat new msg pill cands` 已删，胶囊已证实是 UIButton。）
 static BOOL WCGNewMsgPillGlassOn(void) { return WCGNewMsgPillGlassEnabled(); }   // 0.0-8：r26 的 1 秒缓存换成统一开关缓存（拨开关马上生效）
 static BOOL WCGPillText(NSString *t) {
     if (t.length == 0 || t.length > 24) return NO;
@@ -173,31 +173,6 @@ static void WCGPillSoon(UIView *textView) {
     __weak UIView *wt = textView;
     dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGPillStyle(wt); } @catch (__unused NSException *e) {} });
 }
-static NSMutableSet *gWCGPillCandLogged = nil;
-void WCGPillCandLog(UIViewController *vc) {
-    if (!vc.isViewLoaded || !WCGNewMsgPillGlassOn() || !WCGDiagVerbose()) return;   // 0.0-8：详细诊断
-    if (!gWCGPillCandLogged) gWCGPillCandLogged = [NSMutableSet set];
-    NSString *k = [NSString stringWithFormat:@"%p", (__bridge void *)vc];
-    if ([gWCGPillCandLogged containsObject:k] || gWCGPillCandLogged.count > 20) return;
-    [gWCGPillCandLogged addObject:k];
-    NSMutableString *ms = [NSMutableString stringWithString:@"chat new msg pill cands"];
-    NSMutableArray *q = [NSMutableArray arrayWithObject:@[vc.view, @0]];
-    NSUInteger qi = 0, n = 0;
-    while (qi < q.count && qi < 1500 && n < 12) {
-        NSArray *e = q[qi++];
-        UIView *x = e[0]; int d = [e[1] intValue];
-        NSString *cn = NSStringFromClass(object_getClass(x));
-        BOOL hit = NO;
-        for (NSString *kw in @[@"Unread", @"NewMsg", @"Tips", @"Jump", @"Remind"]) if ([cn containsString:kw]) hit = YES;
-        if (!hit && [cn containsString:@"At"] && ![cn containsString:@"Attach"] && ![cn containsString:@"Attribut"]) hit = YES;
-        if (hit) { n++; [ms appendFormat:@" | %@%@ h=%d", cn, NSStringFromCGRect(x.frame), x.hidden ? 1 : 0]; }
-        if (d >= 8 || [x isKindOfClass:[UITableView class]] || [x isKindOfClass:[UICollectionView class]]) continue;
-        for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
-    }
-    if (n == 0) [ms appendString:@" none"];
-    WCGDiagLog(ms.length > 300 ? [ms substringToIndex:300] : ms);   // r27：≤300 字
-}
-
 // 0.0-8 B6：UILabel setText / setAttributedText、UIButton setTitle:forState: / layoutSubviews 是全 App 最热的几个方法。
 // 现在放进 %group，启动时「新消息提示玻璃」（tag 55，WCGlowNewMsgPillGlass）开着才装；启动时关着、之后在设置里打开，WCGSetPref 写完马上装（只装一次）。
 // 装上以后再关开关：钩子还在，函数体照旧先看开关，所以关掉也马上生效。
