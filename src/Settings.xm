@@ -503,6 +503,7 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"笔记原生显示", @"i": @"note.text", @"c": teal, @"tag": @54, @"key": kWCGKeySearchNoteNative, @"on": ^BOOL { return WCGNoteNativeEnabled(); },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled() && [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchPanel]; }},
             @{@"k": @"sw", @"t": @"长按表情按钮搜表情", @"i": @"face.smiling.inverse", @"c": teal, @"tag": @58, @"key": kWCGKeyEmojiLongPressSearch, @"on": ^BOOL { return WCGEmojiLongPressSearchEnabled(); }},   // 0.0-9，默认关
+            @{@"k": @"sw", @"t": @"表情按钮下滑换行", @"i": @"arrow.turn.down.left", @"c": teal, @"tag": @73, @"key": kWCGKeyEmojiSwipeNewline, @"on": ^BOOL { return WCGEmojiSwipeNewlineEnabled(); }},   // 0.1-2s，默认关：在表情按钮上往下滑 = 输入框光标处插一个换行（不发送）
             @{@"k": @"sw", @"t": @"隐藏AI找表情", @"i": @"face.dashed", @"c": teal, @"tag": @60, @"key": kWCGKeyHideAIEmoji, @"on": ^BOOL { return WCGHideAIEmojiEnabled(); }},   // 0.1-0，默认关：表情搜索页底部「AI找表情」那条
         ]},
         @{@"h": @"群聊工具", @"f": @"退群监控：有人退出群聊时在聊天里插一条本地提示（不会发到群里）。", @"rows": @[

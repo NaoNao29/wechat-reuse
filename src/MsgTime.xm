@@ -10,6 +10,8 @@
 // 0.1-2p：wrap 走 WCGMsgCellWrapEx（表情 cell 的 vm.messageWrap 拿不到时依次试 getCurrentMessageWrap / CMessageWrap 类型 ivar / vm 的 msgWrap），
 //   气泡区走 WCGMsgCellBubbleRectEx（getBgImageView 不在 cell 树里或贴 0,0 → 媒体内容视图：表情 m_emoticonView、图片 / 视频缩略图），
 //   消息旁边 = 那块区底边外侧 4pt。诊断改成 `msg time src=<wrap 来源> via=<气泡来源> pos= ok= side= cls=`；全都拿不到记一次 `msg time wrap dump`。
+// 0.1-2s：头像拿不到 / 藏着 / frame 非有限（长消息后续分段）→ 不放时间、拿掉已有的；任何位置设置都不再退回气泡旁边。加标签前先把 cell 里别的 tag 9496 全拿掉（一个 cell 只一个）。
+//   诊断（变了才记）：`msg time cls= pos= n=<找到的 9496 个数> skip=0|noAvatar`。
 
 #import "WCG.h"
 
@@ -48,6 +50,19 @@ static NSDateFormatter *WCGMsgTimeFormatter(NSString *fmt) {
 
 static char kWCGMTLabelKey;   // cell 上：时间标签
 static char kWCGMTStateKey;   // 标签上：@[时间, 格式]（一样就不重新格式化）
+// 0.1-2s：cell 里（直接子视图 + 下一层）tag 9496 的标签，除了 keep 全部拿掉；返回拿掉前一共几个
+static NSUInteger WCGMsgTimePurge(UIView *cell, UIView *keep) {
+    NSMutableArray *found = [NSMutableArray array];
+    for (UIView *x in cell.subviews) {
+        if (x.tag == kWCGTagMsgTime) [found addObject:x];
+        for (UIView *y in x.subviews) if (y.tag == kWCGTagMsgTime) [found addObject:y];
+    }
+    for (UIView *x in found) if (x != keep) [x removeFromSuperview];
+    return found.count;
+}
+static void WCGMsgTimeLog(UIView *cell, NSInteger pos, NSUInteger n, NSString *skip) {
+    WCGDiagOnChange([NSString stringWithFormat:@"msg time cls=%@ pos=%ld n=%lu skip=%@", NSStringFromClass([cell class]), (long)pos, (unsigned long)n, skip ?: @"0"], nil);
+}
 static void WCGMsgTimeHide(UIView *cell) {
     UILabel *lb = objc_getAssociatedObject(cell, &kWCGMTLabelKey);
     if (lb && !lb.hidden) lb.hidden = YES;
@@ -75,13 +90,24 @@ void WCGMsgTimeApply(UIView *cell) {
     CGRect bubble = WCGMsgCellBubbleRectEx(cell, &bvia);
     if (CGRectIsNull(bubble) || CGRectIsEmpty(bubble)) { WCGMsgTimeFail(cell, @"nobubble", src, nil); return; }
     BOOL isSender = WCGMsgCellIsSender(cell);
+    // 0.1-2s：头像拿不到 / 藏着 / frame 不是有限值 = 长消息的后续分段（设备：avatar={{inf, inf}, {0, 0}}）→ 这个 cell 不放时间，已有的 9496 全拿掉；
+    //   不再退回「气泡旁边」（以前设成头像下方时后续分段会冒出好几个 09:17）
     CGRect avatar = CGRectNull;
     @try {
         UIView *hv = [cell respondsToSelector:@selector(getHeadImageView)] ? [(CommonMessageCellView *)cell getHeadImageView] : nil;
-        if ([hv isKindOfClass:[UIView class]] && !hv.hidden && hv.superview && !CGRectIsEmpty(hv.bounds)) avatar = [hv convertRect:hv.bounds toView:cell];
+        if ([hv isKindOfClass:[UIView class]] && !hv.hidden && hv.alpha > 0.01 && hv.superview && [hv isDescendantOfView:cell] && !CGRectIsEmpty(hv.bounds)) avatar = [hv convertRect:hv.bounds toView:cell];
     } @catch (__unused NSException *e) {}
+    if (!CGRectIsNull(avatar) && !(isfinite(avatar.origin.x) && isfinite(avatar.origin.y) && isfinite(avatar.size.width) && isfinite(avatar.size.height) && avatar.size.width >= 1 && avatar.size.height >= 1)) avatar = CGRectNull;
+    NSInteger pos = WCGMsgTimePos();
     UILabel *lb = objc_getAssociatedObject(cell, &kWCGMTLabelKey);
+    if (CGRectIsNull(avatar)) {
+        NSUInteger n0 = WCGMsgTimePurge(cell, nil);
+        if (lb) { [lb removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGMTLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        WCGMsgTimeLog(cell, pos, n0, @"noAvatar");
+        return;
+    }
     if (lb && lb.superview != cell) { [lb removeFromSuperview]; lb = nil; }
+    NSUInteger nFound = WCGMsgTimePurge(cell, lb);   // 0.1-2s：每个 cell 只留一个
     BOOL changed = NO;
     if (!lb) {
         lb = [[UILabel alloc] init];
@@ -110,8 +136,6 @@ void WCGMsgTimeApply(UIView *cell) {
     if (!lb.text.length) { WCGMsgTimeHide(cell); return; }
     CGSize z = lb.bounds.size;
     CGFloat W = cell.bounds.size.width;
-    NSInteger pos = WCGMsgTimePos();
-    if ((pos == 1 || pos == 2) && CGRectIsNull(avatar)) pos = 0;
     CGRect lf;
     if (pos == 0) {
         lf = CGRectMake(isSender ? CGRectGetMinX(bubble) - 4 - z.width : CGRectGetMaxX(bubble) + 4, CGRectGetMaxY(bubble) - z.height - 1, z.width, z.height);
@@ -168,6 +192,7 @@ void WCGMsgTimeApply(UIView *cell) {
     // 只在最上面是微信自己的视图时才提到最上（和「已撤回」标签 / 引用箭头互相不抢，免得来回换顺序）
     NSInteger lt = cell.subviews.lastObject.tag;
     if (lt != kWCGTagMsgTime && lt != kWCGTagQuoteArrow && lt != kWCGAntiRecallLabelTag) [cell bringSubviewToFront:lb];
+    WCGMsgTimeLog(cell, pos, nFound, nil);
     NSString *k = [NSString stringWithFormat:@"msg time src=%@ via=%@ pos=%ld ok=1 side=%@ cls=%@", src, bvia, (long)pos, isSender ? @"R" : @"L", NSStringFromClass([cell class])];
     WCGDiagOnChange(k, [k stringByAppendingFormat:@" text=%@ frame=%@ bubble=%@ avatar=%@", lb.text, NSStringFromCGRect(lf), NSStringFromCGRect(bubble), NSStringFromCGRect(avatar)]);
 }

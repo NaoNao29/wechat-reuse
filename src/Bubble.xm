@@ -830,12 +830,35 @@ static void WCGBubbleGrpRecycle(UITableView *tv, UIVisualEffectView *g) {
     if (pool.count < 4) { g.hidden = YES; [pool addObject:g]; }
     else [g removeFromSuperview];
 }
-static void WCGBubbleGrpUpdate(UITableView *tv, id key) {
+// ================= 0.1-2s 第 3 项：整条玻璃到位之前不藏分段的原气泡 =================
+// 设备：打开聊天时长消息（分段 cell）一块气泡都没有，滚一下才出来。原因（推断）：分段 cell 第一次布局时还不在 tv.visibleCells 里 → 整条玻璃没建 / frame 没算，
+//   可这段的原气泡图已经 alpha 0 了。现在：分段要藏的原气泡块先记在 cell 上（kWCGBubbleGrpPiecesKey），只有整条玻璃在容器里、没藏、frame 有限且非空，
+//   并且这段算进了它的 segs，才藏；否则把这段原气泡露出来。WCGBubbleGrpUpdate 每次算完对它数到的每段统一藏 / 露。
+//   另外聊天页 viewDidAppear 和这张表第一次有分段玻璃后的那次布局各补一次（dispatch_async 主线程）：可见分段 cell 重新走 WCGBubbleApplyEx + Tick。
+//   诊断（变了才记）：`bubble glass group first=0|1 hidden=0|1 frame=valid|invalid pass=cell|tick|appear|layout`（first = 这次刚建 / 从池里拿）。
+static char kWCGBubbleGrpPiecesKey;   // 分段 cell 上：NSHashTable（weak）这段要藏的原气泡块
+static NSString *gWCGBubbleGrpPass = @"cell";
+static void WCGBubbleGrpPiecesShow(UIView *mc, BOOL hide) {
+    NSHashTable *pc = objc_getAssociatedObject(mc, &kWCGBubbleGrpPiecesKey);
+    NSHashTable *hid = WCGBubbleHiddenSet(mc);
+    if (hide) {
+        for (UIView *p in pc.allObjects) { if (p.alpha > 0.001) p.alpha = 0; [hid addObject:p]; }
+    } else {
+        for (UIView *v in hid.allObjects) if (v.alpha < 1) v.alpha = 1;
+        [hid removeAllObjects];
+    }
+}
+static BOOL WCGBubbleGrpFrameValid(CGRect u) {
+    return !CGRectIsNull(u) && isfinite(u.origin.x) && isfinite(u.origin.y) && isfinite(u.size.width) && isfinite(u.size.height) && u.size.width >= 1 && u.size.height >= 1;
+}
+// 返回：玻璃到位（frame 有效）且 askCell 是这次数到的分段之一（askCell nil = 只看玻璃到位）
+static BOOL WCGBubbleGrpUpdate(UITableView *tv, id key, UIView *askCell) {
     NSMutableDictionary *tbl = objc_getAssociatedObject(tv, &kWCGBubbleGrpTblKey);
     NSMutableDictionary *ent = tbl[key];
     UIVisualEffectView *g = ent[@"g"];
     NSInteger n = 0, dup = 0;
     NSDictionary *info = nil;
+    NSMutableArray *counted = [NSMutableArray array];
     for (UITableViewCell *tc in tv.visibleCells) {
         UIView *mc = WCGBubbleMsgCellIn(tc.contentView);
         NSDictionary *e = mc ? objc_getAssociatedObject(mc, &kWCGBubbleGrpKey) : nil;
@@ -856,8 +879,9 @@ static void WCGBubbleGrpUpdate(UITableView *tv, id key) {
         }
         sg[e[@"i"]] = [NSValue valueWithCGRect:nr];
         n++; info = e;
+        [counted addObject:mc];
     }
-    if (!ent) return;
+    if (!ent) return NO;
     CFTimeInterval now = CACurrentMediaTime();
     if (!n) {   // 没有可见分段：不动它；1 秒以上没见、并且完全在可见区外才回收
         CFTimeInterval seen = [ent[@"seen"] doubleValue];
@@ -867,7 +891,7 @@ static void WCGBubbleGrpUpdate(UITableView *tv, id key) {
             [tbl removeObjectForKey:key];
             if (g) { gWCGBubbleGrpRemoves++; WCGBubbleGrpLog(tv, @"recycle"); }
         }
-        return;
+        return NO;
     }
     ent[@"seen"] = @(now);
     ent[@"n"] = info[@"n"]; ent[@"rad"] = info[@"rad"];
@@ -878,6 +902,7 @@ static void WCGBubbleGrpUpdate(UITableView *tv, id key) {
         g.effect = ng.effect;
         g.accessibilityIdentifier = sig;
     }
+    BOOL first = (g == nil);
     if (!g) {
         NSMutableArray *pool = objc_getAssociatedObject(tv, &kWCGBubbleGrpPoolKey);
         g = pool.lastObject;
@@ -917,6 +942,11 @@ static void WCGBubbleGrpUpdate(UITableView *tv, id key) {
     if (fabs(g.layer.cornerRadius - cr) > 0.01) g.layer.cornerRadius = cr;
     if (g.layer.maskedCorners != (corners ?: all)) g.layer.maskedCorners = corners ?: all;
     [CATransaction commit];
+    // 0.1-2s：玻璃到位才藏数到的各段原气泡，否则露出来
+    BOOL valid = g.superview == gh && !g.hidden && g.alpha > 0.01 && WCGBubbleGrpFrameValid(u) && WCGBubbleGrpFrameValid(g.frame);
+    for (UIView *mc in counted) WCGBubbleGrpPiecesShow(mc, valid);
+    WCGDiagOnChange([NSString stringWithFormat:@"bubble glass group first=%d hidden=%d frame=%@ pass=%@", first, valid, valid ? @"valid" : @"invalid", gWCGBubbleGrpPass],
+                    [NSString stringWithFormat:@"bubble glass group first=%d hidden=%d frame=%@ pass=%@ key=%@ u=%@ segs=%ld/%ld", first, valid, valid ? @"valid" : @"invalid", gWCGBubbleGrpPass, key, NSStringFromCGRect(u), (long)n, (long)cnt]);
     static int logN = 0;
     static CFTimeInterval lastG = 0;
     if (logN < 4 || (dup && logN < 12) || now - lastG > 5) {   // 0.1-2f：另外 5 秒最多一行（诊断环满了前几行会被挤掉）
@@ -928,6 +958,7 @@ static void WCGBubbleGrpUpdate(UITableView *tv, id key) {
         WCGDiagLog([NSString stringWithFormat:@"bubble glass group key=%@ segs=%ld/%ld known=%lu frame=%@ tblGlass=%lu perCellDup=%ld hostIdx=%ld firstCellIdx=%ld z=%.0f", key, (long)n, (long)cnt, (unsigned long)segs.count, NSStringFromCGRect(u), (unsigned long)tags, (long)dup,
             hi == NSNotFound ? -1L : (long)hi, mc == NSNotFound ? -1L : (long)mc, gh.layer.zPosition]);
     }
+    return valid && (!askCell || [counted containsObject:askCell]);
 }
 // 表格每次布局（滚动）调：有分段玻璃的表格才做事
 void WCGBubbleGroupTick(UITableView *tv) {
@@ -938,7 +969,37 @@ void WCGBubbleGroupTick(UITableView *tv) {
         objc_setAssociatedObject(tv, &kWCGBubbleGrpPoolKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
     UIView *gh = objc_getAssociatedObject(tv, &kWCGBubbleGrpHostKey);
     if (gh) WCGBubbleGrpHost(tv);   // 0.1-2f：每次表格布局核对容器还在 cell 下面
-    for (id k in [tbl allKeys]) WCGBubbleGrpUpdate(tv, k);
+    NSString *op = gWCGBubbleGrpPass;
+    if ([op isEqualToString:@"cell"]) gWCGBubbleGrpPass = @"tick";
+    for (id k in [tbl allKeys]) WCGBubbleGrpUpdate(tv, k, nil);
+    gWCGBubbleGrpPass = op;
+    // 0.1-2s：这张表第一次有分段玻璃的那次布局之后补一次（布局完了、cell 都进 visibleCells 了）
+    static char kFirstKey;
+    if (!objc_getAssociatedObject(tv, &kFirstKey)) {
+        objc_setAssociatedObject(tv, &kFirstKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UITableView *wtv = tv;
+        dispatch_async(dispatch_get_main_queue(), ^{ UITableView *t = wtv; if (t) WCGBubbleGroupRepass(t, @"layout"); });
+    }
+}
+// 0.1-2s：可见的分段文字 cell 重新走一遍（重新记段区 / 建玻璃 / 按玻璃是否到位藏原气泡），再 Tick
+void WCGBubbleGroupRepass(UITableView *tv, NSString *why) {
+    if (!tv.window || !WCGBubbleGlassEnabled()) return;
+    static Class textCls = nil;
+    if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
+    NSString *op = gWCGBubbleGrpPass;
+    gWCGBubbleGrpPass = why ?: @"repass";
+    @try {
+        for (UITableViewCell *tc in tv.visibleCells) {
+            UIView *mc = WCGBubbleMsgCellIn(tc.contentView);
+            if (mc && textCls && [mc isKindOfClass:textCls]) WCGBubbleApplyEx(mc, NO);
+        }
+        WCGBubbleGroupTick(tv);
+    } @catch (__unused NSException *e) {}
+    gWCGBubbleGrpPass = op;
+}
+void WCGBubbleGroupRepassChat(UIViewController *chatVC) {
+    UITableView *tv = chatVC.isViewLoaded ? WCGFindTableView(chatVC.view) : nil;
+    if (tv) WCGBubbleGroupRepass(tv, @"appear");
 }
 // cell 不再是分段玻璃（复用 / 关掉 / 不是分段）：拿掉记录，更新原来那组
 static void WCGBubbleGrpLeave(UIView *cell) {
@@ -946,7 +1007,7 @@ static void WCGBubbleGrpLeave(UIView *cell) {
     if (!e) return;
     objc_setAssociatedObject(cell, &kWCGBubbleGrpKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UITableView *tv = WCGTableAbove(cell);
-    if (tv) WCGBubbleGrpUpdate(tv, e[@"k"]);
+    if (tv) WCGBubbleGrpUpdate(tv, e[@"k"], nil);
 }
 // ================= 0.1-2c 第 8 项：文件消息卡片也换液态玻璃（同一个开关 tag 63）=================
 // 类：名字含 AppFile 的 cell（设备诊断里见过 AppFileMessageCellView，CommonMessageCellView 子类）。卡片：getBgImageView（核对，有图、≥ 40×30）
@@ -1090,6 +1151,49 @@ static void WCGBubbleFileApply(UIView *cell) {
     if (nowF - lastF > 5) { lastF = nowF; WCGDiagLog([NSString stringWithFormat:@"bubble glass file cls=%@ via=%@ cardCls=%@ frame=%@ self=%d", NSStringFromClass([cell class]), via, NSStringFromClass([card class]), NSStringFromCGRect(r), isSender]); }
 }
 void WCGBubbleApply(UIView *cell) { WCGBubbleApplyEx(cell, YES); }
+// ================= 0.1-2s 第 4 项：一次性诊断：自己的文字气泡被切（IMG_2923「这是啥」右边被切，诊断里没线索）=================
+// 自己（side=R）的文字 cell：气泡区（getBgImageView）、正文（WCGBubbleRichOf）、正文要的宽（sizeThatFits:(10000, 高)，RichTextView 可能回 0 → 不用来判）。
+// 判被切：气泡宽 < 要的宽；正文超出气泡区；正文要的宽 > 自己宽；正文 / 气泡往上到表格 cell 之间有 clipsToBounds / masksToBounds 的祖先没包住它们。
+// 每个 cell 类：被切的记一次 `own clip cls= cell= bubble= text= clipAncestor=`，没切的第一次记一行 `own clip ok cls=`；每类最多核对 300 次。
+// 只读，不改任何 frame（核对过：消息时间只加 / 挪自己的标签，气泡文字颜色只走 RichTextView 颜色槽 + setNeedsDisplay，都不写气泡 / 正文 frame）。
+static void WCGOwnClipDiag(UIView *cell) {
+    static NSMutableDictionary *st = nil;   // 类名 → @[已记被切, 已记 ok, 核对次数]
+    if (!st) st = [NSMutableDictionary dictionary];
+    NSString *cn = NSStringFromClass([cell class]);
+    NSArray *e = st[cn] ?: @[@NO, @NO, @0];
+    if ([e[0] boolValue] || [e[2] integerValue] >= 300) return;
+    if (!WCGMsgCellIsSender(cell) || !cell.window) return;
+    UIView *rich = WCGBubbleRichOf(cell);
+    if (!rich || rich.hidden || ![rich isDescendantOfView:cell]) return;
+    NSString *bvia = nil;
+    CGRect bub = WCGMsgCellBubbleRectEx(cell, &bvia);
+    if (CGRectIsNull(bub) || CGRectIsEmpty(bub)) return;
+    CGRect tf = [rich convertRect:rich.bounds toView:cell];
+    CGSize need = CGSizeZero;
+    @try { need = [rich sizeThatFits:CGSizeMake(10000, MAX(rich.bounds.size.height, 1))]; } @catch (__unused NSException *ex) { need = CGSizeZero; }
+    BOOL needOK = need.width > 1 && need.width < 10000;
+    NSMutableArray *why = [NSMutableArray array];
+    if (needOK && bub.size.width < need.width) [why addObject:@"bubble<need"];
+    if (needOK && need.width > rich.bounds.size.width + 1) [why addObject:@"text<need"];
+    if (!CGRectContainsRect(CGRectInset(bub, -1, -1), tf)) [why addObject:@"textOutsideBubble"];
+    NSString *clipA = @"-";
+    UIView *stop = nil;
+    for (UIView *x = cell; x; x = x.superview) if ([x isKindOfClass:[UITableViewCell class]]) { stop = x; break; }
+    for (UIView *x = rich.superview; x; x = x.superview) {
+        if (x.clipsToBounds || x.layer.masksToBounds) {
+            CGRect xb = [x convertRect:x.bounds toView:cell];
+            BOOL cutT = !CGRectContainsRect(CGRectInset(xb, -0.5, -0.5), tf), cutB = !CGRectContainsRect(CGRectInset(xb, -0.5, -0.5), bub);
+            if (cutT || cutB) { clipA = [NSString stringWithFormat:@"%@%@(%@%@)", NSStringFromClass([x class]), NSStringFromCGRect(xb), cutT ? @"T" : @"", cutB ? @"B" : @""]; [why addObject:@"clipAncestor"]; break; }
+        }
+        if (x == stop) break;
+    }
+    BOOL clipped = why.count > 0;
+    if (clipped || ![e[1] boolValue]) {
+        WCGDiagLog([NSString stringWithFormat:@"own clip%@ cls=%@ cell=%@ bubble=%@(%@) text=%@ need=%.1fx%.1f textCls=%@ clipAncestor=%@ why=%@", clipped ? @"" : @" ok", cn, NSStringFromCGRect(cell.frame),
+            NSStringFromCGRect(bub), bvia ?: @"-", NSStringFromCGRect(tf), need.width, need.height, NSStringFromClass([rich class]), clipA, clipped ? [why componentsJoinedByString:@","] : @"-"]);
+    }
+    st[cn] = @[@([e[0] boolValue] || clipped), @YES, @([e[2] integerValue] + 1)];
+}
 static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     static Class textCls = nil;
     if (!textCls) textCls = NSClassFromString(@"TextMessageCellView");
@@ -1097,6 +1201,7 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
     if (WCGClassNameHas([cell class], @"AppFile", 0)) { @try { WCGBubbleFileApply(cell); } @catch (__unused NSException *e) {} return; }
     if (!textCls || ![cell isKindOfClass:textCls]) return;
     @try { WCGBubbleTextSync(cell); } @catch (__unused NSException *e) {}   // 0.1-2f 第 4 项：文字颜色最先做，不管玻璃 / 圆角开没开
+    @try { WCGOwnClipDiag(cell); } @catch (__unused NSException *e) {}   // 0.1-2s 第 4 项：一次性诊断（只读）
     BOOL glass = WCGBubbleGlassEnabled();   // 0.1-2b：玻璃优先于圆角色块
     if (!WCGRoundBubbleEnabled() && !glass) { WCGBubbleRestore(cell); return; }
     UIImageView *bg = nil;
@@ -1174,6 +1279,7 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
             NSUInteger idx = [host.layer.sublayers indexOfObject:p.layer];
             if (idx < lowI) { lowI = idx; low = p.layer; }
         }
+        BOOL grpWait = NO;   // 0.1-2s：分段玻璃还没到位 → 这段原气泡先露着
         // 0.1-2c：分段消息：整条一块玻璃（放在表格里），这段不插自己的
         id parent = nil;
         if (pos >= 1 && pos <= 3) { @try { parent = WCGIvarObject([(CommonMessageCellView *)cell viewModel], "_parentModel"); } @catch (__unused NSException *e) { parent = nil; } }
@@ -1183,14 +1289,26 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
             NSString *key = WCGBubbleGrpKeyFor(cell, parent);   // 0.1-2e 第 5 项：按消息本地 ID
             NSDictionary *old = objc_getAssociatedObject(cell, &kWCGBubbleGrpKey);
             objc_setAssociatedObject(cell, &kWCGBubbleGrpKey, @{@"k": key, @"i": @(sIdx), @"n": @(sCount), @"r": [NSValue valueWithCGRect:r], @"s": @(isSender), @"d": @(dark), @"rad": @(WCGBubbleCornerRadius())}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (old && ![old[@"k"] isEqual:key]) WCGBubbleGrpUpdate(gtv, old[@"k"]);
-            @try { WCGBubbleGrpUpdate(gtv, key); } @catch (__unused NSException *e) {}
+            if (old && ![old[@"k"] isEqual:key]) WCGBubbleGrpUpdate(gtv, old[@"k"], nil);
+            // 0.1-2s：先把这段要藏的原气泡块记下；玻璃到位才藏（WCGBubbleGrpUpdate 里统一藏 / 露）
+            NSHashTable *pc = [NSHashTable weakObjectsHashTable];
+            for (UIImageView *p in pieces) [pc addObject:p];
+            objc_setAssociatedObject(cell, &kWCGBubbleGrpPiecesKey, pc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            BOOL ready = NO;
+            @try { ready = WCGBubbleGrpUpdate(gtv, key, cell); } @catch (__unused NSException *e) { ready = NO; }
+            grpWait = !ready;
         } else {
             if (gtv) { static int nb = 0; if (nb++ < 2) WCGDiagLog(@"bubble glass group blocked by opaque cell bg -> per-segment"); }
             WCGBubbleGrpLeave(cell);
+            objc_setAssociatedObject(cell, &kWCGBubbleGrpPiecesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             @try { WCGBubbleGlassPlace(cell, host, low, drawR, rad, corners, isSender, dark); } @catch (__unused NSException *e) {}
         }
         [CATransaction commit];
+        if (grpWait) {
+            WCGBubbleGrpPiecesShow(cell, NO);
+            WCGDiagOnChange([NSString stringWithFormat:@"bubble glass group first=- hidden=0 frame=notReady pass=%@", gWCGBubbleGrpPass], nil);
+            return;
+        }
         NSHashTable *hid = WCGBubbleHiddenSet(cell);
         for (UIView *v in hid.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;
         [hid removeAllObjects];

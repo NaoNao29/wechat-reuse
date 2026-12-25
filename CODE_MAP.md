@@ -864,3 +864,29 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 「内容放得下」靠 RichTextView 的 sizeThatFits；如果它返回的总是 bounds 宽（不是自然宽），所有引用都会判成放得下 → 有余量就挪、没余量才收（`fits= nat=` 看得出）。
 - 竖线往外伸进头像列时起点降到头像下面，「[」上面那段横线会贴着头像下沿过；消息时间（头像下方）会照外框让开。
 - 卡片 masksToBounds 后，伸出卡片外的东西（评审角标 `_reviewBadgeView` 若在外面）会被切。
+
+## 0.1-2s（修补 + 1 个新开关；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2r `9a4936c`）
+依据设备诊断 `WCGlow-0.1-2-diag-a93c218984a6.txt` + 截图 IMG_2923（自己的「这是啥」右边被切 / 对方长引用字被切「不矢」）、IMG_2924（长消息分段旁边多个 09:17、「系统输」被切）、IMG_2926（箭头尖顶到引用块、「18的」被切）。5 个功能提交 + 本文档提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。没有新的私有 API；新手势 / 换行只用 UIKit 公开 API。
+
+| 项 | 文件 / 函数 | 改了什么 | 可信度 |
+|---|---|---|---|
+| 1 引用块只挪或不动 | src/QuoteDecor.xm `WCGQuoteShiftApply`（重写）、`WCGQuoteMoveRoom`（加不出 cell）、`WCGQuotePlaceMode`（新）、`WCGQuoteShiftRestore`（简化）、`WCGQuoteArrowApply`；删 `WCGQuoteTextKind` / `WCGQuoteLabelCustomDraw` / `WCGQuoteTextRelayout` / `WCGQuoteLabelReassign` / `WCGQuoteNarrowApply` / `WCGQuotePlan` / `WCGQuoteThumb*` / `WCGQuoteMainText` / `WCGQuoteContentFits` / `WCGQuoteForceMove*` / `WCGQuoteInnerDump` / `gWCGQInLayout` | 诊断每次 `quote reflow … fit=0 lines=0 as=none`：RichTextView 自己画字、收窄后不重排 → 字被切。收窄 / 重排 / 缩略图收窄 / loop 兜底全删，引用块保持微信原宽。挪 36pt 后远边 ≤ 对面边界（镜像气泡最远边：对方 ≤ cell 宽 − 气泡左边；自己 ≥ cell 宽 − 气泡右边）且仍在 cell 里（横向 0…cell 宽、竖向本来就在 cell 里）→ **move** 整块挪 36；否则 **stub** 一点不挪。箭头：尖停在引用块边外 4pt（IMG_2926）；竖线不再往外伸、不再降到头像下；stub 时只用现有空隙（拐角半径 ≤ 空隙 / 2，箭头 ≤ 空隙 − 1，< 2 不画箭头），「回复」强制箭头内侧，放不下不显示；move 时「回复位置」两个选项照旧。`refer view=`（src/MiscUI.xm）改 WCGDiagOnChange | 高（纯几何 + 删代码；不再碰引用块里面任何子视图） |
+| 2 消息时间 | src/MsgTime.xm `WCGMsgTimeApply`、`WCGMsgTimePurge`（新）、`WCGMsgTimeLog`（新） | 头像拿不到 / hidden / alpha≈0 / 不在 cell 里 / frame 非有限（设备后续分段 `avatar={{inf, inf}, {0, 0}}`）→ 这个 cell 不放时间，cell 里（两层内）所有 tag 9496 拿掉；任何位置设置都不再退回「气泡旁边」。加标签前先拿掉 cell 里别的 9496（一个 cell 只一个） | 高 |
+| 3 分段长消息整条玻璃 | src/Bubble.xm `WCGBubbleGrpUpdate`（返回 BOOL、多一个 askCell 参数）、`WCGBubbleGrpPiecesShow` / `WCGBubbleGrpFrameValid`（新）、`WCGBubbleGroupTick`（第一次后补一次）、`WCGBubbleGroupRepass` / `WCGBubbleGroupRepassChat`（新，WCG.h）、`WCGBubbleApplyEx` 分段分支；src/InputBar.xm 聊天页 viewDidAppear | 分段要藏的原气泡块先记在 cell 上（`kWCGBubbleGrpPiecesKey`）；整条玻璃在容器里、没藏、frame 有限非空、这段算进 segs 才藏，否则露出来（推断原因：第一次布局时分段 cell 还不在 visibleCells → 玻璃没建，原气泡却已 alpha 0）。聊天页 viewDidAppear（dispatch_async）+ 这张表第一次有分段玻璃那次布局之后（dispatch_async，一次）各补一遍：可见分段 cell 重走 WCGBubbleApplyEx + Tick | 中高（藏 / 露的条件是确定的；「打开不显示」的根因是推断，看 `bubble glass group first= hidden= frame= pass=`） |
+| 4 自己的气泡被切（诊断） | src/Bubble.xm `WCGOwnClipDiag`（新，WCGBubbleApplyEx 里文字 cell 调，只读） | 自己（R）文字 cell：气泡宽 < 正文要的宽 / 正文要的宽 > 正文宽 / 正文超出气泡区 / 到 UITableViewCell 之间有 clipsToBounds 或 masksToBounds 的祖先没包住正文（T）或气泡（B）→ 每类记一次 `own clip`；没切的第一次 `own clip ok`；每类最多核对 300 次。核对过：消息时间只加 / 挪自己的标签、气泡文字颜色只走 RichTextView 颜色槽 + setNeedsDisplay，**都不写气泡 / 正文 frame**，不用改 | 诊断：高；根因：待下一份诊断 |
+| 5 表情按钮下滑换行（新开关 tag 73） | 键 `WCGlowEmojiSwipeNewline`（`kWCGKeyEmojiSwipeNewline`）、`WCGEmojiSwipeNewlineEnabled()`（Prefs.xm）、设置行在「长按表情按钮搜表情」下面；src/EmojiSearch.xm `WCGEmojiSwipeNLEnsure`、`WCGEmojiSwipeNLHandler`；InputBar.xm 输入栏 layoutSubviews（节流）+ 自愈各调一次 | 表情按钮（WCGEmojiFind，同长按那颗，设备 expressionButton）挂向下 UISwipeGestureRecognizer（cancelsTouchesInView，记号手势、幂等；只和我们的长按同时识别；没认出时按钮的点按照常）。下滑：按钮往上找 MMInputToolView（WCGClsInputTool），里面第一个可编辑 UITextView；看不见（语音：输入框 / 祖先 hidden 或 alpha≈0）/ 空 → 不做；否则 textStorage beginEditing → 在 selectedRange 换成 "\n" → endEditing（不走 shouldChangeTextInRange，微信在那里把回车当发送），光标到换行后，delegate 响应 textViewDidChange: 就调，发 UITextViewTextDidChangeNotification，scrollRangeToVisible，轻触感 | 中高（公开 API；输入框长高靠微信自己的 textViewDidChange / 通知路径，没在设备上验证；按钮只有 32pt 高，下滑手指会出按钮——UISwipe 照样跟踪） |
+
+### 0.1-2s 诊断前缀（同样内容只记一次 / 限频）
+- `quote place side=L|R mode=move|stub room= d=36|0 orig= set= limit= inCell=<竖><横> refer=`
+- `quote arrow side= ok=1 place=move|stub|- label=inline|inside|none pos=0|1 … tip= span= need= stub=0|1 lf=`；`ok=0 why=nobubble|overlap|noroom`
+- `refer view=MMInputMsgReferView`（只一次）
+- `msg time cls= pos= n=<cell 里 9496 个数> skip=0|noAvatar`（原 `msg time src=… ok=1` 照旧）
+- `bubble glass group first=0|1 hidden=0|1 frame=valid|invalid pass=cell|tick|appear|layout key= u= segs=`；`bubble glass group first=- hidden=0 frame=notReady pass=`
+- `own clip cls= cell= bubble=(via) text= need= textCls= clipAncestor=<类><frame>(T|B) why=bubble<need|text<need|textOutsideBubble|clipAncestor`；`own clip ok cls= …`
+- `emoji swipe nl install via= cls=`；`emoji swipe nl ok=0|1 len= sel=loc,len why=-|empty|voice|nofield|storageMismatch|exc:…`
+
+### 0.1-2s 风险 / 要真机看的
+- 长引用基本都会是 stub（对方长引用到 380 附近，余量 < 36）：箭头很短、通常没有「回复」字——这是用户选的规则。
+- cell 复用时，微信给新引用块的 frame 若正好等于上一条我们设的 frame，会被当成「已处理」（沿用上次 mode）；概率低。
+- 分段玻璃没到位时原气泡露着、到位后藏——若玻璃一直建不起来，看到的是微信原气泡（不会再一块都没有）。
+- 下滑换行：如果微信的 MMGrowTextView 不靠 textViewDidChange / 通知长高，输入框可能不立刻长高（字在里面，滚动可见）；看 `emoji swipe nl ok=1` 和截图。

@@ -446,7 +446,7 @@ void WCGApplyCellExtras(UIView *cellView) {
                 refer.userInteractionEnabled = YES;
                 [refer addGestureRecognizer:mine];
                 objc_setAssociatedObject(refer, &kReferTapKey, mine, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                WCGDiagLog([NSString stringWithFormat:@"refer view=%@", NSStringFromClass([refer class])]);
+                WCGDiagOnChange([NSString stringWithFormat:@"refer view=%@", NSStringFromClass([refer class])], nil);   // 0.1-2s：只在类变了才记（以前每个引用块一行，133 行刷屏）
             }
             // 引用块及其上层直到消息视图的其它点按，都排在我们后面
             for (UIView *v = refer; v; v = v.superview) {

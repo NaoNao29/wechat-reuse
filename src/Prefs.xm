@@ -356,6 +356,8 @@ static BOOL WCGEmojiLongPressSearchEnabledRead(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyEmojiLongPressSearch];
 }
 BOOL WCGEmojiLongPressSearchEnabled(void) { WCG_PREF_CACHED(BOOL, WCGEmojiLongPressSearchEnabledRead()); }
+static BOOL WCGEmojiSwipeNewlineEnabledRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyEmojiSwipeNewline]; }
+BOOL WCGEmojiSwipeNewlineEnabled(void) { WCG_PREF_CACHED(BOOL, WCGEmojiSwipeNewlineEnabledRead()); }   // 0.1-2s：tag 73，默认关
 
 // 0.0-9：聊天里图片 / 视频缩略图圆角，默认 0（不动），范围 0～30
 static CGFloat WCGMediaCornerRadiusRead(void) {

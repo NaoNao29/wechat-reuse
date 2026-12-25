@@ -1362,3 +1362,105 @@ void WCGEmojiAIHooksInstallLearned(void) {
     if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ WCGEmojiAIHooksInstallLearned(); }); return; }
     WCGEmojiAIHookClass(NSClassFromString(cn));
 }
+
+// ================= 0.1-2s 第 5 项：表情按钮下滑换行（tag 73，kWCGKeyEmojiSwipeNewline，默认关）=================
+// 在长按搜表情挂的同一颗表情按钮（WCGEmojiFind，设备 `emoji lp install via=expressionButton cls=MMUIButton`）上挂一个 UISwipeGestureRecognizer（向下）：
+//   • 和微信的点按（UIControl 自己的 touch 跟踪，打开表情面板）并存：下滑没认出来，按钮照常收到 touchUpInside；认出来了 cancelsTouchesInView 取消这次点按；
+//   • 和我们的长按（kWCGEmojiLPMarkKey）可以同时跟踪（delegate 允许），长按一挪就失败，下滑不受影响；
+//   • 下滑：从表情按钮往上找到输入栏（WCGClsInputTool），里面第一个可编辑的 UITextView（WCGFindTextViewInView = MMGrowTextView 里的 MMTextView）；
+//     输入框空 / 看不见（语音模式：输入框被藏 / alpha 0）/ 不在窗口里 → 什么都不做；
+//     否则在 selectedRange 处插 "\n"：直接改 textStorage（不走 shouldChangeTextInRange——微信在那里把回车当发送），光标放到换行后面，
+//     再调输入框 delegate 的 textViewDidChange:（响应才调）+ 发 UITextViewTextDidChangeNotification，让输入框长高；轻触感。
+//   • 只用 UIKit 公开 API。装手势幂等（记号 kWCGEmojiNLMarkKey，有就不再加；换了按钮先拿掉旧的）。
+// 诊断：`emoji swipe nl install via= cls=`（变了才记）；`emoji swipe nl ok= len= sel=`（前 6 次，之后 3 秒最多一行）。
+static char kWCGEmojiNLMarkKey;   // 手势上：我们的下滑
+static char kWCGEmojiNLRefKey;    // 输入栏上：挂着下滑的表情按钮（弱引用盒子）
+static char kWCGEmojiNLTimeKey;   // 输入栏上：上次核对时间
+@interface WCGEmojiSwipeNLHandler : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)onSwipe:(UISwipeGestureRecognizer *)g;
+@end
+static void WCGEmojiNLLog(BOOL ok, NSString *why, NSUInteger len, NSRange sel) {
+    static int n = 0;
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!(n < 6 || now - last > 3)) return;
+    n++; last = now;
+    WCGDiagLog([NSString stringWithFormat:@"emoji swipe nl ok=%d len=%lu sel=%lu,%lu why=%@", ok, (unsigned long)len, (unsigned long)sel.location, (unsigned long)sel.length, why ?: @"-"]);
+}
+static BOOL WCGEmojiNLHasOurs(UIView *v) {
+    for (UIGestureRecognizer *g in v.gestureRecognizers) if (objc_getAssociatedObject(g, &kWCGEmojiNLMarkKey)) { if (!g.enabled) g.enabled = YES; return YES; }
+    return NO;
+}
+static void WCGEmojiNLRemoveOurs(UIView *v) {
+    for (UIGestureRecognizer *g in [v.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kWCGEmojiNLMarkKey)) [v removeGestureRecognizer:g];
+}
+void WCGEmojiSwipeNLEnsure(UIView *tool, BOOL force) {
+    if (!tool || !tool.window) return;
+    WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGEmojiNLRefKey);
+    UIView *cur = box.view;
+    if (!WCGEmojiSwipeNewlineEnabled()) {
+        if (cur) { WCGEmojiNLRemoveOurs(cur); objc_setAssociatedObject(tool, &kWCGEmojiNLRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return;
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *last = objc_getAssociatedObject(tool, &kWCGEmojiNLTimeKey);
+    BOOL ok = cur && cur.window == tool.window && [cur isDescendantOfView:tool] && WCGEmojiNLHasOurs(cur);
+    if (!force && last && now - last.doubleValue < (ok ? 1.0 : 0.2)) return;
+    objc_setAssociatedObject(tool, &kWCGEmojiNLTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSString *via = nil;
+    UIView *found = WCGEmojiFind(tool, &via);
+    if (!found) return;
+    if (found == cur && ok) return;
+    if (cur && cur != found) WCGEmojiNLRemoveOurs(cur);
+    if (!WCGEmojiNLHasOurs(found)) {
+        UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:[WCGEmojiSwipeNLHandler shared] action:@selector(onSwipe:)];
+        sw.direction = UISwipeGestureRecognizerDirectionDown;
+        sw.cancelsTouchesInView = YES;
+        sw.delegate = [WCGEmojiSwipeNLHandler shared];
+        objc_setAssociatedObject(sw, &kWCGEmojiNLMarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [found addGestureRecognizer:sw];
+    }
+    WCGWeakBox *nb = [WCGWeakBox new];
+    nb.view = found; nb.via = via;
+    objc_setAssociatedObject(tool, &kWCGEmojiNLRefKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGDiagOnChange([NSString stringWithFormat:@"emoji swipe nl install via=%@ cls=%@", via ?: @"?", NSStringFromClass([found class])], nil);
+}
+@implementation WCGEmojiSwipeNLHandler
++ (instancetype)shared { static WCGEmojiSwipeNLHandler *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGEmojiSwipeNLHandler new]; }); return s; }
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return WCGEmojiSwipeNewlineEnabled(); }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o {
+    return objc_getAssociatedObject(o, &kWCGEmojiLPMarkKey) != nil;   // 只和我们自己的长按并存
+}
+- (void)onSwipe:(UISwipeGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateRecognized) return;
+    @try {
+        UIView *btn = g.view;
+        Class tc = WCGClsInputTool();
+        UIView *tool = nil;
+        for (UIView *x = btn.superview; x; x = x.superview) if (tc && [x isKindOfClass:tc]) { tool = x; break; }
+        UITextView *tv = tool ? WCGFindTextViewInView(tool) : nil;
+        if (!tv) { WCGEmojiNLLog(NO, @"nofield", 0, NSMakeRange(0, 0)); return; }
+        NSUInteger len = tv.text.length;
+        BOOL visible = tv.window != nil;
+        for (UIView *x = tv; x && visible; x = x.superview) { if (x.hidden || x.alpha < 0.01) visible = NO; if (x == tool) break; }
+        if (!visible) { WCGEmojiNLLog(NO, @"voice", len, tv.selectedRange); return; }
+        if (!len) { WCGEmojiNLLog(NO, @"empty", 0, tv.selectedRange); return; }
+        NSRange sel = tv.selectedRange;
+        if (sel.location == NSNotFound || sel.location > len) sel = NSMakeRange(len, 0);
+        if (NSMaxRange(sel) > len) sel.length = len - sel.location;
+        NSTextStorage *ts = tv.textStorage;
+        if (ts.length != len) { WCGEmojiNLLog(NO, @"storageMismatch", len, sel); return; }
+        [ts beginEditing];
+        [ts replaceCharactersInRange:sel withString:@"\n"];
+        [ts endEditing];
+        tv.selectedRange = NSMakeRange(sel.location + 1, 0);
+        id<UITextViewDelegate> d = tv.delegate;
+        if ([d respondsToSelector:@selector(textViewDidChange:)]) [d textViewDidChange:tv];
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextViewTextDidChangeNotification object:tv];
+        [tv scrollRangeToVisible:tv.selectedRange];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        WCGEmojiNLLog(YES, nil, tv.text.length, tv.selectedRange);
+    } @catch (NSException *e) { WCGEmojiNLLog(NO, [@"exc:" stringByAppendingString:e.reason ?: @"?"], 0, NSMakeRange(0, 0)); }
+}
+@end
