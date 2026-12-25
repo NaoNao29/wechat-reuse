@@ -4,7 +4,7 @@
 //   m_uiCreateTime（KVC；排序 / 快速定位也读写它，设备证实）。拿不到（没有 wrap / 读到 0）→ 不显示，记一次 cell 视图树 + ivar（`msg time … ok=0 why=`）。
 // 位置（kWCGKeyMsgTimePos）：0 消息旁边 = 气泡底边外侧（对方消息在气泡右边、自己的在左边；碰到「已撤回」标签挪到它外面；放不下就贴气泡下面）；
 //   1 / 2 头像上方 / 下方 = 以头像水平居中（拿不到头像按 0），碰到别的文字（群聊里的发送人名字）就往上 / 往下让开。
-// 格式（kWCGKeyMsgTimeFormat，NSDateFormatter，按格式缓存 formatter）、颜色（kWCGKeyMsgTimeColor，空 = 次要文字色）、字号（9–16，默认 11，等宽数字）。
+// 格式（kWCGKeyMsgTimeFormat，NSDateFormatter，按格式缓存 formatter）、颜色（kWCGKeyMsgTimeColor，空 = 次要文字色）、字号（0.1-2w：1–15，默认 11，等宽数字）、竖直偏移（0.1-2w）。
 // 标签（tag 9496）每个 cell 一个，复用；同一条消息、同一格式不重新格式化；frame 一样不写。微信居中的时间条（ChatTimeCellView）不碰；类名含 System 的系统消息不加。
 // 诊断（同样的内容只记一次）：`msg time via=vm.messageWrap field=m_uiCreateTime pos= ok= side=`。
 // 0.1-2p：wrap 走 WCGMsgCellWrapEx（表情 cell 的 vm.messageWrap 拿不到时依次试 getCurrentMessageWrap / CMessageWrap 类型 ivar / vm 的 msgWrap），
@@ -27,12 +27,22 @@ UIColor *WCGMsgTimeColor(void) {
     NSString *h = WCGPrefCachedObject(kWCGKeyMsgTimeColor);
     return [h isKindOfClass:[NSString class]] ? WCGColorFromHex(h, YES) : nil;
 }
+// 0.1-2w 第 7 项：字号范围 1–15（以前 9–16；默认 11 不变；存过的值夹进范围，16 → 15）；竖直偏移 −10…+10pt（WCGlowMsgTimeYOffset，默认 0，向下为正，
+//   加在算好的位置上，最后再夹回 cell 里）。
 static CGFloat WCGMsgTimeFontSizeRead(void) {
     id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyMsgTimeFontSize];
-    CGFloat f = v ? [v floatValue] : 11.0;
-    return MIN(MAX(f, 9), 16);
+    CGFloat f = [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : 11.0;
+    if (!isfinite(f)) f = 11.0;
+    return MIN(MAX(round(f), 1), 15);
 }
 CGFloat WCGMsgTimeFontSize(void) { WCG_PREF_CACHED(CGFloat, WCGMsgTimeFontSizeRead()); }
+static CGFloat WCGMsgTimeYOffsetRead(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyMsgTimeYOffset];
+    CGFloat f = [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : 0;
+    if (!isfinite(f)) f = 0;
+    return MIN(MAX(round(f), -10), 10);
+}
+CGFloat WCGMsgTimeYOffset(void) { WCG_PREF_CACHED(CGFloat, WCGMsgTimeYOffsetRead()); }
 
 static NSDateFormatter *WCGMsgTimeFormatter(NSString *fmt) {
     static NSMutableDictionary *cache = nil;
@@ -187,6 +197,8 @@ void WCGMsgTimeApply(UIView *cell) {
             if (!isSender && lf.origin.x < 2) lf.origin.x = 2;
         }
     }
+    CGFloat yo = WCGMsgTimeYOffset();   // 0.1-2w：竖直偏移，夹在 cell 里
+    if (fabs(yo) > 0.01) lf.origin.y = MIN(MAX(lf.origin.y + yo, 0), MAX(0, cell.bounds.size.height - z.height));
     WCGSetFrameIfNeeded(lb, lf);
     if (lb.hidden) lb.hidden = NO;
     // 只在最上面是微信自己的视图时才提到最上（和「已撤回」标签 / 引用箭头互相不抢，免得来回换顺序）

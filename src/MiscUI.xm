@@ -379,6 +379,96 @@ void WCGMediaCornerRefreshVisible(void) {
     } } @catch (__unused NSException *e) {}
 }
 %end
+// ================= 0.1-2w 第 8 项：全局头像圆角（tag 77，WCGlowGlobalAvatarCorner，默认关）=================
+// 「圆角头像」（tag 43）只管聊天消息 cell 的头像。这个开关让同一个「头像圆角」值（WCGAvatarCornerRadius）也用在首页会话列表、通讯录、我、
+//   群成员列表、资料页……：只认已证实的类 MMHeadImageView（设备诊断 `chat more avatar v2 via=session:MMHeadImageView`、搜索卡片 / 我页头像一直在用），
+//   钩它的 layoutSubviews（WCGHookOwnOrAdd：类自己有就 MSHookMessageEx，继承来的就只在这个类上 addMethod；方法不在 / 编码不对 = 不装，记一次）。
+//   每次布局：头像视图和铺满它的直接子视图（里面的图）cornerRadius = 头像圆角、masksToBounds；原值记在视图上，开关关掉时换回。
+//   每个页面（头像所在的 VC 类）第一次记一次 `avatar global vc=<VC 类> cls=<头像类> size= subs=<子视图类>`（最多 40 种），用来核对各页面头像是不是这个类。
+static BOOL WCGGlobalAvatarRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyGlobalAvatarCorner]; }
+BOOL WCGGlobalAvatarEnabled(void) { WCG_PREF_CACHED(BOOL, WCGGlobalAvatarRead()); }
+static char kWCGGAOrigKey;   // 视图上：@[cornerRadius, masksToBounds]
+static void WCGGlobalAvatarOne(UIView *x, BOOL on, CGFloat ar) {
+    NSArray *o = objc_getAssociatedObject(x, &kWCGGAOrigKey);
+    if (on) {
+        if (!o) objc_setAssociatedObject(x, &kWCGGAOrigKey, @[@(x.layer.cornerRadius), @(x.layer.masksToBounds)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (fabs(x.layer.cornerRadius - ar) > 0.01) x.layer.cornerRadius = ar;
+        if (!x.layer.masksToBounds) x.layer.masksToBounds = YES;
+    } else if (o) {
+        x.layer.cornerRadius = [o[0] doubleValue];
+        x.layer.masksToBounds = [o[1] boolValue];
+        objc_setAssociatedObject(x, &kWCGGAOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static void WCGGlobalAvatarApply(UIView *hv) {
+    BOOL on = WCGGlobalAvatarEnabled();
+    if (!on && !objc_getAssociatedObject(hv, &kWCGGAOrigKey)) return;
+    CGSize z = hv.bounds.size;
+    if (on && (z.width < 8 || z.height < 8)) return;
+    CGFloat ar = MIN(WCGAvatarCornerRadius(), MIN(z.width, z.height) / 2.0);
+    WCGGlobalAvatarOne(hv, on, ar);
+    for (UIView *sub in hv.subviews) {
+        if (sub.tag >= 9400 && sub.tag < 9600) continue;
+        CGRect f = sub.frame;
+        if (on && (f.size.width < z.width - 2 || f.size.height < z.height - 2)) continue;   // 只管铺满的（里面的图），角标之类不碰
+        WCGGlobalAvatarOne(sub, on, ar);
+    }
+    static char kSeenViewKey;   // 视图上：这个头像视图记过页面了（免得每次布局都走响应链）
+    if (on && hv.window && !objc_getAssociatedObject(hv, &kSeenViewKey)) {
+        objc_setAssociatedObject(hv, &kSeenViewKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        static NSMutableSet *seen = nil;
+        if (!seen) seen = [NSMutableSet set];
+        if (seen.count < 40) {
+            UIViewController *ovc = WCGOwnerVCOf(hv);
+            NSString *vk = ovc ? NSStringFromClass([ovc class]) : @"-";
+            if (![seen containsObject:vk]) {
+                [seen addObject:vk];
+                NSMutableArray *subs = [NSMutableArray array];
+                for (UIView *sub in hv.subviews) [subs addObject:NSStringFromClass([sub class])];
+                WCGDiagLog([NSString stringWithFormat:@"avatar global vc=%@ cls=%@ size=%@ r=%.0f subs=%@", vk, NSStringFromClass([hv class]), NSStringFromCGSize(z), ar, subs.count ? [subs componentsJoinedByString:@","] : @"-"]);
+            }
+        }
+    }
+}
+static IMP gWCGHeadOrigLayout = NULL;
+static void WCGHeadHookLayout(UIView *self, SEL _cmd) {
+    if (gWCGHeadOrigLayout) ((void (*)(id, SEL))gWCGHeadOrigLayout)(self, _cmd);
+    @try { WCGGlobalAvatarApply(self); } @catch (__unused NSException *e) {}
+}
+static void WCGGlobalAvatarInstall(void) {
+    static BOOL done = NO;
+    if (done || ![NSThread isMainThread]) return;
+    done = YES;
+    Class c = NSClassFromString(@"MMHeadImageView");
+    NSString *how = nil;
+    if (c) {
+        Method m = class_getInstanceMethod(c, @selector(layoutSubviews));
+        const char *e = m ? method_getTypeEncoding(m) : NULL;
+        if (e && e[0] == 'v' && method_getNumberOfArguments(m) == 2) gWCGHeadOrigLayout = WCGHookOwnOrAdd(c, @selector(layoutSubviews), (IMP)WCGHeadHookLayout, &how);
+        else how = e ? [NSString stringWithFormat:@"badenc(%s)", e] : @"missing";
+    }
+    WCGDiagLog([NSString stringWithFormat:@"avatar global hook cls=MMHeadImageView%@ layoutSubviews=%@", c ? @"" : @"(none)", how ?: @"-"]);
+}
+// %ctor（开关开着才装）/ 设置页拨开关：装钩子 + 让现在窗口里的头像重排（关掉 = 换回）
+void WCGGlobalAvatarRefresh(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            if (WCGGlobalAvatarEnabled()) WCGGlobalAvatarInstall();
+            Class c = NSClassFromString(@"MMHeadImageView");
+            if (!c || !gWCGHeadOrigLayout) return;
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+                NSUInteger i = 0;
+                while (i < q.count && i < 4000) {
+                    UIView *x = q[i++];
+                    if ([x isKindOfClass:c]) { WCGGlobalAvatarApply(x); continue; }
+                    [q addObjectsFromArray:x.subviews];
+                }
+            }
+        } @catch (__unused NSException *e) {}
+    });
+}
+
 __weak UIViewController *gWCGSearchVC = nil;
 void WCGApplyCellExtras(UIView *cellView) {
     if (WCGRoundAvatarEnabled()) {
@@ -466,7 +556,7 @@ void WCGInstallChatSearchButton(UIViewController *vc) {
     if (![vc respondsToSelector:@selector(onSearchButton:)]) return;
     NSMutableArray *items = [NSMutableArray arrayWithArray:vc.navigationItem.rightBarButtonItems ?: @[]];
     for (UIBarButtonItem *it in items) if (it.tag == kWCGTagChatSearchBtn) return;
-    WCGDiagLog([NSString stringWithFormat:@"search install items=%lu vc=%@", (unsigned long)items.count, NSStringFromClass([vc class])]);
+    WCGDiagOnChange([NSString stringWithFormat:@"search install items=%lu vc=%@", (unsigned long)items.count, NSStringFromClass([vc class])], nil);   // 0.1-2w：同样内容只记一次
     // 0.0-7：「…」的 tintColor 继承的是系统蓝，不能照抄。直接用动态色：浅色黑、深色白，切模式自动跟。
     UIColor *tint = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor whiteColor] : [UIColor blackColor];
@@ -484,7 +574,7 @@ void WCGInstallChatSearchButton(UIViewController *vc) {
         glyph = [[UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg] imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
         srcName = @"sf:magnifyingglass@17";
     }
-    WCGDiagLog([NSString stringWithFormat:@"search icon src=%@ size=%.1fx%.1f", srcName, glyph.size.width, glyph.size.height]);
+    WCGDiagOnChange([NSString stringWithFormat:@"search icon src=%@ size=%.1fx%.1f", srcName, glyph.size.width, glyph.size.height], nil);   // 0.1-2w
     UIBarButtonItem *search = [[UIBarButtonItem alloc] initWithImage:glyph style:UIBarButtonItemStylePlain
                                                               target:[WCGFeatureHelper shared] action:@selector(onChatSearchTap:)];
     search.tintColor = tint;
@@ -494,16 +584,21 @@ void WCGInstallChatSearchButton(UIViewController *vc) {
     vc.navigationItem.rightBarButtonItems = items;
 }
 // 备注名下方原群名：扫导航栏标题区，小字那行藏起来
+// 0.1-2w 第 1 项：同一批导航栏 UILabel 也是退群监控的人数来源（设备诊断 `subtitle labels=3 [(497) 17] …` 证实读得到「(497)」，
+//   而 0.1-2v 单独的 WCGLeaveNoteTitleCount 一行 `leave title` 都没记 = 它的过滤没过）。现在在这里收集完就把 labels 交给
+//   WCGLeaveTitleFromLabels（退群监控开着才做事），不看「隐藏原群名」开关；藏字照旧只在开关开着时做。
+//   `subtitle labels` 诊断改成同样内容只记一次（以前每次进聊天页 3 次都记，挤诊断环）。
 void WCGHideNavSubtitle(UIViewController *vc) {
-    if (!WCGHideGroupOrigNameEnabled()) return;
+    BOOL hideOn = WCGHideGroupOrigNameEnabled(), leaveOn = WCGLeaveMonitorEnabled();
+    if (!hideOn && !leaveOn) return;
     UIView *bar = vc.navigationController.navigationBar;
     if (!bar) return;
     NSMutableArray *labels = [NSMutableArray array];
     NSMutableArray *stack = [NSMutableArray arrayWithObject:bar];
     if (vc.navigationItem.titleView) [stack addObject:vc.navigationItem.titleView];
-    WCGDiagLog([NSString stringWithFormat:@"subtitle titleView=%@ navTitle=%@",
+    WCGDiagOnChange([NSString stringWithFormat:@"subtitle titleView=%@ navTitle=%@",
         vc.navigationItem.titleView ? NSStringFromClass([vc.navigationItem.titleView class]) : @"nil",
-        vc.navigationItem.title ?: @"nil"]);
+        vc.navigationItem.title ?: @"nil"], nil);
     while (stack.count) {
         UIView *v = stack.lastObject; [stack removeLastObject];
         if ([v isKindOfClass:[UILabel class]] && [(UILabel *)v text].length) [labels addObject:v];
@@ -512,9 +607,10 @@ void WCGHideNavSubtitle(UIViewController *vc) {
     {
         NSMutableString *info = [NSMutableString stringWithFormat:@"subtitle labels=%lu", (unsigned long)labels.count];
         for (UILabel *l in labels) [info appendFormat:@" [%@ %.0f]", l.text, l.font.pointSize];
-        WCGDiagLog(info);
+        WCGDiagOnChange(info, nil);
     }
-    if (labels.count < 2) return;
+    if (leaveOn) { @try { WCGLeaveTitleFromLabels(vc, labels); } @catch (__unused NSException *e) {} }
+    if (!hideOn || labels.count < 2) return;
     CGFloat maxFont = 0;
     for (UILabel *l in labels) maxFont = MAX(maxFont, l.font.pointSize);
     for (UILabel *l in labels) {
@@ -591,7 +687,7 @@ static void WCGHideBell(UIView *titleView, UILabel *title) {
         if (CGRectGetMinX(f) < CGRectGetMaxX(tt) - 6 || CGRectGetMinX(f) > CGRectGetMaxX(tt) + 44) continue;
         if (CGRectGetMaxY(f) < CGRectGetMinY(tt) || CGRectGetMinY(f) > CGRectGetMaxY(tt)) continue;
         v.hidden = YES;
-        WCGDiagLog([NSString stringWithFormat:@"bell hide %@ frame=%@", NSStringFromClass([v class]), NSStringFromCGRect(f)]);
+        WCGDiagOnChange([NSString stringWithFormat:@"bell hide %@ frame=%@", NSStringFromClass([v class]), NSStringFromCGRect(f)], nil);   // 0.1-2w
         break;
     }
 }

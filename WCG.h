@@ -538,7 +538,7 @@ BOOL WCGLeaveMonitorEnabled(void);
 NSArray<NSString *> *WCGLeaveWhitelist(void);
 NSInteger WCGLeaveScope(void);
 void WCGLeaveHooksInstall(void);
-void WCGLeaveNoteTitleCount(UIViewController *vc);   // 0.1-2v：读聊天页标题「(N)」= 权威群人数
+void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels);   // 0.1-2w：WCGHideNavSubtitle 收集的导航栏 UILabel 里的「(N)」= 权威群人数（替 0.1-2v WCGLeaveNoteTitleCount）
 void WCGLeaveRoomAppear(UIViewController *chat);   // 0.1-2i：进群聊记时间 + 一次性列刷新成员候选方法（不调用）
 
 // 0.1-0：隐藏「AI找表情」（src/EmojiSearch.xm；开关 tag 60）
@@ -615,6 +615,17 @@ CGRect WCGMsgCellBubbleRectEx(UIView *cell, NSString **via);   // 0.1-2p：cell 
 void WCGMsgCellsRelayoutVisible(void);   // 当前聊天页可见消息 cell setNeedsLayout
 BOOL WCGFwdGlassEnabled(void);   // tag 68
 BOOL WCGMusicGlassEnabled(void);   // tag 69
+BOOL WCGArticleGlassEnabled(void);   // 0.1-2w：tag 76 文章 / 链接卡片玻璃
+BOOL WCGGlobalAvatarEnabled(void);   // 0.1-2w：tag 77 全局头像圆角（src/MiscUI.xm）
+void WCGGlobalAvatarRefresh(void);   // 0.1-2w：装钩子 + 窗口里的头像重排 / 换回
+// 0.1-2w 第 9 项：@我提示（src/AtMe.xm，tag 78）+ 借用的已证实路径
+BOOL WCGAtMeEnabled(void);
+void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right);   // JumpLatest.xm 每次定位时调：@我胶囊底边放在 bottomY、右边对齐 right
+void WCGAtMeRemove(UIViewController *vc);
+NSIndexPath *WCGChatRowForSvrId(UIViewController *chatVC, UITableView *tv, long long svrId);   // src/QuoteLocate.xm（快速定位同一套）
+void WCGChatFlashRow(UITableView *tv, NSIndexPath *ip);
+NSString *WCGMyUserName(void);   // src/LeaveMonitor.xm（MsgActions.xm 里另有一个 static WCGSelfUserName）
+NSString *WCGContactDisplayName(NSString *usr);
 void WCGCardGlassApply(UIView *cell);
 // src/QuoteDecor.xm：引用块玻璃 / 「回复」箭头
 BOOL WCGQuoteGlassEnabled(void);   // tag 70
@@ -636,7 +647,8 @@ BOOL WCGMsgTimeEnabled(void);   // tag 72
 NSInteger WCGMsgTimePos(void);   // 0 消息旁边 / 1 头像上方 / 2 头像下方
 NSString *WCGMsgTimeFormat(void);   // 空 = HH:mm
 UIColor *WCGMsgTimeColor(void);   // nil = 自动
-CGFloat WCGMsgTimeFontSize(void);   // 9–16，默认 11
+CGFloat WCGMsgTimeFontSize(void);   // 0.1-2w：1–15，默认 11
+CGFloat WCGMsgTimeYOffset(void);    // 0.1-2w：−10…+10pt，默认 0
 void WCGMsgTimeApply(UIView *cell);
 NSInteger WCGSysTimeMode(void);   // 0.1-2p：0 不改 / 1 隐藏 / 2 移除（0.1-2q：移除 = ChatTimeViewModel measure: / rowHeight 返回 0.01 + 隐藏，重进聊天生效）
 void WCGSysTimeHooksInstall(void);   // 0.1-2q：装一次 measure: / rowHeight 钩子（主线程；钩子里按模式决定）

@@ -951,3 +951,36 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 没有已证实的「加入了群聊」系统消息钩子，没加；rejoin 只靠人数涨 + 在列表里。
 **诊断前缀**：`leave check room= count=旧→新 src= list= complete= missing= report= why=`（每群签名变了才记，进程内 ≤300 行）、`leave title room= n=`（变了才记）；`leave tip`、`leave record reset`、`leave members save failed` 照旧。删掉 `leave baseline/replace/skip partial/hit/decide/settle/rejoin/confirm/transient cancelled`。
 **可信度 / 风险**：中。标题「(N)」只在用户打开群聊时读，所以退群提示要等打开那个群才出（人数没读到之前不报，宁漏不错）。标题数含不含自己按微信惯例视为含（完整列表判断两种都接受）。导航转场时可能读到上一页标题 → 要求栈顶 + 只有一个数，仍有小风险。
+
+## 0.1-2w（修补 + 3 个新开关 + 1 个新滑杆；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2v `fdbfbf7`）
+依据设备诊断 `WCGlow-0.1-2-diag-4d3326172487.txt`（0.1-2v，全部开关开）+ 截图 IMG_2950（长消息分段接缝）、IMG_2951（引用块右边空）、IMG_2952（引用缩略图直角 + 框）、IMG_2953（公众号文章卡片）、27051（@我胶囊参考）、IMG_2958（用户手绘「从中间拉伸」）。9 个功能提交 + 本文档提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。新开关全部默认关：76 文章卡片玻璃、77 全局头像圆角、78 @我提示。新 tag：9499 分段裁剪容器、9502 文章卡片玻璃、9503 @我胶囊、9504 回到原位。
+
+| 项 | 文件 / 函数 | 改了什么 | 依据 | 可信度 |
+|---|---|---|---|---|
+| 0 诊断环 | src/Bubble.xm `WCGBubbleTextCfgLog`；src/MiscUI.xm `WCGHideNavSubtitle` / 搜索按钮 / 铃铛 | `bubble text cfg`（诊断里 200 行）、`subtitle labels` / `subtitle titleView`、`search install` / `search icon` / `bell hide` 改成同样内容只记一次（WCGDiagOnChange） | 4d3326172487 开头 200 行全是 bubble text cfg | 高 |
+| 1 退群监控人数 | src/MiscUI.xm `WCGHideNavSubtitle`（隐藏原群名或退群监控开着就收集）；src/LeaveMonitor.xm 新 `WCGLeaveTitleFromLabels`（替 `WCGLeaveNoteTitleCount`，删）；src/InputBar.xm 去掉单独调用 | 人数从 subtitle 同一批导航栏 UILabel 里读（≥15pt、「(N)」结尾、只一个数）；群 ID = `WCGSortChatNameForVC`（同 `leave room appear`）；去掉导航栈顶核对（只记一次 `leave title top=`）；读到 → `leave title room= n=`（每群每进程第一次 + 变了）→ `WCGLeaveCheck(src=title)`，其余 0.1-2v 规则不变 | 诊断有 `subtitle labels=3 [(497) 17] …`、`leave room appear group=…@chatroom base=497`，却没有任何 `leave title` / `leave check` | 中高（读数路径就是诊断里那一行；原过滤失败的具体原因是推断：栈顶核对） |
+| 2 长消息整条拉伸 | src/Bubble.xm 新 `WCGSegStretchPlace` / `WCGSegAttachFor` / `WCGSegRowOf` / `WCGSegClipRemove`，`WCGBubbleApplyEx` 分段分支重写；删 `WCGSegExtend` | 每段算整条消息框：段分组 = `_parentModel.m_subViewModels` 里第几 / 共几段（0.1-2t 起在用）；段的行 = 同 section 连续行（via=rows）或连续 section row 0（via=sections，消息表格每条一个 section），`rectForRowAtIndexPath` 取不在屏幕上的行；看得见的行核对同一 `_parentModel`；第一 / 最后段记下的上 / 下边距（`ti` / `bi`）。整条大小的固定圆角玻璃放进只露出自己那一行（第一段从气泡上边、最后段到气泡下边）的裁剪容器 9499（行与行对接 = 无缝无重叠）；露出范围外 600pt 截掉；行号不行 = fallback（往相连那边伸 600pt）。宿主到 UITableViewCell 之间有裁剪祖先包不住 → 挂上一层、插在包含宿主的子视图下面。宽度照 0.1-2t（看得见各段最大，我的向左、对方的向右） | IMG_2950 / IMG_2958 | 中（几何确定；玻璃材质在裁剪下是否完全看不出接缝要看截图；`seg stretch … via=` 会说明走的哪条） |
+| 3 引用块宽 | src/QuoteDecor.xm `WCGQuoteShiftApply`、`WCGQuoteLabelFix` | 用我们的字（9497）时：宽 = 左边距 + 字宽（当前字号量）+ 右边距（= 左边距；有缩略图 + 8 + 缩略图宽），只往窄改，靠头像那边不动；铺满的底色层（x=0/y=0、原宽 / 原高）一起改，被微信设回原 frame 时再改回；右边距统一 = 左边距 | IMG_2951 | 中高 |
+| 4 引用缩略图 | src/QuoteDecor.xm 新 `WCGQuoteThumbStyle` / `WCGQuoteThumbRestore`；`WCGQuoteDecorApply` | 统一样式（75）或引用玻璃（70）开着：缩略图（`WCGQuoteThumbOf`）+ 铺满它的子视图圆角 = 引用块圆角同心（min(气泡圆角, 块高/2) − 到块边距离，≥4，≤边长一半）+ masksToBounds；缩略图和紧包它的祖先（每边 ≤ +6pt）borderWidth → 0、看得见的底色 → 透明；原值记着换回；一次性 `quote thumb dump`（框具体是哪个视图还没证实） | IMG_2952 | 中（圆角高；「框」的来源待 dump） |
+| 5 回到最新按钮 | src/JumpLatest.xm 新 `WCGJumpBarTop` | 输入栏上边改成从加号往上最高一层宽 ≥0.8 屏、高 ≤0.6 屏的祖先（设备 InputToolContainerView）上边；找不到 = 加号上边 − 12；再不行 = 不整屏的 MMInputToolView / 屏底 − 安全区 − 56；离谱值夹回 | 诊断 `WCGJumpButton{{378, -54}}`：MMInputToolView 整屏高（`plus find … frame={{390, 878}}` 是加号在它里面的坐标，`InputToolContainerView{{0, 866}, {440, 90}}`）→ 算出上边 0 → 按钮在屏幕外又被安全区判断藏掉 | 高 |
+| 6 文章卡片玻璃（新开关 76） | src/CardGlass.xm `WCGCardArticle`、`WCGArticleGlassEnabled`、`WCGCardGlassApply`；Settings 聊天页组 | appmsg type 5 = 文章 / 链接；只在 CommonMessageCellView 子类、有 getBgImageView、类名不含 Text/Image/Emoticon/AppFile/Record/Ting/Music/Video/Voice 的 cell；玻璃走聊天记录卡片已证实的放法（tag 9502），找不到底什么都不动；第一次 `card glass dump kind=article` | IMG_2953；类型号读法同 19 / 76（设备证实）；cell 类名未见过 | 中（类名待 dump；放法 fail-safe） |
+| 7 消息时间 | src/MsgTime.xm `WCGMsgTimeFontSizeRead`、新 `WCGMsgTimeYOffset`；Tweak.xm %ctor 夹存值；Settings | 字号 1–15（默认 11，存值夹回）；新滑杆「消息时间上下偏移」`WCGlowMsgTimeYOffset` −10…+10（默认 0，向下为正，夹回 cell 里） | 用户要求 | 高 |
+| 8 全局头像圆角（新开关 77） | src/MiscUI.xm `WCGGlobalAvatarEnabled` / `WCGGlobalAvatarApply` / `WCGHeadHookLayout` / `WCGGlobalAvatarInstall` / `WCGGlobalAvatarRefresh`；Tweak.xm；Settings 外观组 | 开着才钩 MMHeadImageView layoutSubviews（WCGHookOwnOrAdd）；头像 + 铺满子视图圆角 = 「头像圆角」值，原值记着关掉换回；「头像圆角」滑杆在 43 / 77 任一开着时可用 | MMHeadImageView 设备证实（`chat more avatar v2 via=session:MMHeadImageView`、搜索卡片 / 我页）；其它页面是不是这个类看 `avatar global vc=` | 中高 |
+| 9 @我提示（新开关 78） | 新 src/AtMe.xm；src/JumpLatest.xm `WCGJumpAnyOn`、`WCGJumpUpdate`；src/QuoteLocate.xm 新 `WCGChatRowForSvrId` / `WCGChatFlashRow`；src/LeaveMonitor.xm 新 `WCGMyUserName` / `WCGContactDisplayName`；UIKitHooks / InputBar tick 开关条件 | 见 AtMe.xm 文件头：m_arrMessageNodeData → CMessageWrap → m_nsMsgSource `<atuserlist>` 含自己（运行时核对字段，没有 = 只记 `atme field missing`）；胶囊在回到最新按钮上面；点 = 最新一条没处理的 → 再点更早；映射不到 = 滚到最上面 + `atme target not loaded`；「回到原位」30 秒 | m_arrMessageNodeData / 行映射（快速定位，设备 `quote find via=sections`）、m_nsUsrName / getContactByName:（退群监控）已证实；**m_nsMsgSource 未证实**（一次性 `atme dump`） | 中低（取决于 m_nsMsgSource 字段；没有就整功能静默） |
+
+### 0.1-2w 诊断前缀（同样内容只记一次 / 限频）
+- `leave title room= n=`、`leave title room= n=0 why=nonum|multi|nogroup`、`leave title top= vc=`（一次）
+- `seg stretch n= total= idx= w= nb= via=rows|sections|fallback host= rad=`（每条消息 n / total / via 变了才记，≤200）；删 `seg glass …`
+- `quote uni … fitW=0|1 原宽->新宽`；`quote thumb dump`（一次）、`quote thumb r= border= bg= sub= cls=`
+- `jump btn anchor via=row:<类>|plus|tool|fallback[!clamp] top= H=`（每种来源一次）
+- `article glass cls= via= fills= apptype= ok=`、`article glass cls= ok=0 why=cls`、`card glass dump kind=article`（一次）
+- `avatar global hook cls=MMHeadImageView layoutSubviews=hook|add|missing|badenc`、`avatar global vc= cls= size= r= subs=`（每个 VC 类一次，≤40）
+- `atme dump cls= ivars= src=`（一次）、`atme field ok …` / `atme field missing cls=`（一次）、`atme no self`、`atme scan room= nodes= lists= hits= pending=`（变了才记，≤100）、`atme jump svr= row= left=`、`atme target not loaded svr= left=`、`atme back`（各 ≤20）
+
+### 0.1-2w 风险 / 要真机看的
+- 分段：每段一块整条大小（最多露出范围 ± 600pt）的玻璃，段多时显存比 0.1-2t 大；玻璃的折射 / 高光若和视图尺寸有关，fallback（不知道真实上 / 下边）和 rows 的样子可能略有差别。
+- 引用块收窄后点按区域也跟着变小（只是视觉宽度那块）。
+- 文章卡片的 cell 类名没证实过：如果微信把文章卡片放在类名含 Text 等的 cell 里，会是 `ok=0 why=cls`，什么都不做。
+- 全局头像圆角：微信若在头像里用自己的圆形遮罩图，我们的圆角叠在上面；关掉开关只换回我们记过原值的视图。
+- @我：m_nsMsgSource 若不在 CMessageWrap 上（或叫别的名字），功能整个静默，靠 `atme dump` 下一轮改；「已处理」只在进程内记（重启微信后屏幕外的旧 @我 会再出现）；@所有人不算。
+- 0.1-2v 退群监控的其它规则不变；标题人数只在打开那个群时读。

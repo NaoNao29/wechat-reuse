@@ -125,6 +125,10 @@ static NSString *WCGLeaveDisplayName(NSString *usr) {
     return (c ? WCGLeaveStrKey(c, @[@"m_nsRemark", @"m_nsNickName"]) : nil) ?: usr;
 }
 
+// 0.1-2w：给 @我提示用（同退群监控已证实的读法：自己 = WCGSelfContact().m_nsUsrName；名字 = CContactMgr getContactByName: 的备注 / 昵称）
+NSString *WCGMyUserName(void) { return WCGLeaveSelfName(); }
+NSString *WCGContactDisplayName(NSString *usr) { return usr.length ? WCGLeaveDisplayName(usr) : nil; }
+
 // ================= 提示模板 / 时间格式 =================
 // 提示模板 kWCGKeyLeaveTemplate（默认「{name} 退出了群聊 {time}」，{name} = 退群人（多人「、」连），{time} = 时间），
 // 时间格式 kWCGKeyLeaveTimeFormat（0 HH:mm / 1 MM-dd HH:mm / 2 yyyy-MM-dd HH:mm:ss / 3 自定义 = kWCGKeyLeaveTimeCustom 的 NSDateFormatter 格式，空 = HH:mm）。
@@ -357,7 +361,7 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
             e[@"c"] = @(tc); dirty = YES;
             why = back ? [NSString stringWithFormat:@"rose rejoin=%lu", (unsigned long)back] : @"rose";
         } else if (tc == oldC) {
-            if (last && ![last isSubsetOfSet:m]) { [m unionSet:last]; dirty = YES; }   // 标题可能是旧的（人刚退、标题还没刷新）：只并入不替换，免得把退群的人从基线抹掉
+            if (last && ![last isSubsetOfSet:m]) { [m unionSet:last]; dirty = YES; }
             why = @"same";
         } else {   // 人数少了
             NSUInteger N = oldC - tc;
@@ -367,7 +371,7 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
                 [miss minusSet:last];
                 if (me) [miss removeObject:me];
                 missN = miss.count;
-                if (missN > N && !complete) why = @"partial";   // 半份列表：不报，等下一份，c / m 不动；完整列表缺的人可信，直接报
+                if (missN > N && !complete) why = @"partial";   // 半份列表：不报，等下一份，c / m 不动
                 else {
                     [miss minusSet:r];
                     repN = miss.count;
@@ -392,9 +396,9 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
     static int logN = 0;
     if (logLine && logN++ < 300) WCGDiagLog(logLine);
     if (dirty) WCGLeaveStoreSaveSoon();
-    if (newL.count) for (NSNumber *d in @[@0.5, @2.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    if (newL.count) for (NSNumber *dd in @[@0.5, @2.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dd.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIViewController *svc = gWCGLeaveChatVC;
-        if (svc && svc.view.window) { @try { WCGLeaveNoteTitleCount(svc); } @catch (__unused NSException *e) {} }
+        if (svc && svc.view.window) { @try { WCGHideNavSubtitle(svc); } @catch (__unused NSException *e) {} }
     });
     if (leavers.count) {
         NSString *g = group;
@@ -406,35 +410,36 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
     if (!newL.count) return;
     WCGLeaveCheck(src, group, newL);
 }
-// 0.1-2v 第 1 项：聊天页标题「群名(N)」的 N = 权威群人数。和 WCGHideNavSubtitle 同一批导航栏 UILabel（诊断 `subtitle labels=3 [(441) 17] …`），
-//   不看「隐藏原群名」开关。只取 ≥15pt、以「(数字)」结尾的字；读到不止一个不同的数 = 不确定，不用。诊断 `leave title room= n=`（变了才记）。
-void WCGLeaveNoteTitleCount(UIViewController *vc) {
-    if (!WCGLeaveMonitorEnabled() || !vc.view.window) return;
-    gWCGLeaveChatVC = vc;
-    if (vc.navigationController.topViewController != vc) return;
+// 0.1-2v 第 1 项：聊天页标题「群名(N)」的 N = 权威群人数。
+// 0.1-2w 第 1 项：0.1-2v 的 WCGLeaveNoteTitleCount 在设备上一次都没走到 `leave title`（诊断 4d3326172487 里没有这一行，
+//   同一时刻 `subtitle labels=3 [(497) 17] …` 和 `leave room appear group=…@chatroom base=497` 都在）→ 它自己的过滤（推断：导航栈顶核对）没过。
+//   现在不再单独扫导航栏：WCGHideNavSubtitle 收集完同一批 UILabel 直接调这里（同一个数，已证实读得到），去掉栈顶核对；
+//   群 ID = WCGSortChatNameForVC（和 `leave room appear` 同一个来源）。只取 ≥15pt、以「(数字)」/「（数字）」结尾的字，不止一个不同的数 = 不用。
+//   诊断：`leave title room= n=`（每群每个进程第一次 + 数变了）；读不出数 `leave title room= n=0 why=nonum|multi|nogroup`（变了才记）；
+//   栈顶不是这个聊天页时只记一次 `leave title top=<类> vc=<类>`（不再挡）。
+void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels) {
+    if (!WCGLeaveMonitorEnabled() || !vc.isViewLoaded || !vc.view.window) return;
+    gWCGLeaveChatVC = vc;   // 成员列表更新时靠它重读标题（事件驱动，不轮询）
     NSString *g = nil;
     @try { g = WCGSortChatNameForVC(vc); } @catch (__unused NSException *e) { g = nil; }
-    if (![g hasSuffix:@"@chatroom"]) return;
-    UIView *bar = vc.navigationController.navigationBar;
-    if (!bar) return;
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:bar];
-    if (vc.navigationItem.titleView) [stack addObject:vc.navigationItem.titleView];
+    if (![g hasSuffix:@"@chatroom"]) {
+        if (g.length && [g containsString:@"@"]) WCGDiagOnChange([NSString stringWithFormat:@"leave title room=%@ n=0 why=nogroup", g], nil);
+        return;
+    }
+    UIViewController *top = vc.navigationController.topViewController;
+    if (top && top != vc) WCGDiagOnChange([NSString stringWithFormat:@"leave title top=%@ vc=%@", NSStringFromClass([top class]), NSStringFromClass([vc class])], nil);
     NSMutableSet *nums = [NSMutableSet set];
     static NSRegularExpression *re = nil;
     if (!re) re = [NSRegularExpression regularExpressionWithPattern:@"[(（](\\d{1,5})[)）]\\s*$" options:0 error:nil];
-    while (stack.count) {
-        UIView *v = stack.lastObject; [stack removeLastObject];
-        if ([v isKindOfClass:[UILabel class]] && !v.hidden) {
-            UILabel *l = (UILabel *)v;
-            NSString *t = l.text;
-            if (t.length && l.font.pointSize >= 15) {
-                NSTextCheckingResult *mt = [re firstMatchInString:t options:0 range:NSMakeRange(0, t.length)];
-                if (mt) [nums addObject:@([[t substringWithRange:[mt rangeAtIndex:1]] integerValue])];
-            }
-        }
-        [stack addObjectsFromArray:v.subviews];
+    for (id o in labels) {
+        if (![o isKindOfClass:[UILabel class]]) continue;
+        UILabel *l = (UILabel *)o;
+        NSString *t = l.text;
+        if (!t.length || l.font.pointSize < 15) continue;
+        NSTextCheckingResult *mt = [re firstMatchInString:t options:0 range:NSMakeRange(0, t.length)];
+        if (mt) [nums addObject:@([[t substringWithRange:[mt rangeAtIndex:1]] integerValue])];
     }
-    if (nums.count != 1) return;
+    if (nums.count != 1) { WCGDiagOnChange([NSString stringWithFormat:@"leave title room=%@ n=0 why=%@", g, nums.count ? @"multi" : @"nonum"], nil); return; }
     NSUInteger n = [nums.anyObject unsignedIntegerValue];
     if (n < 2) return;
     BOOL changed = NO;

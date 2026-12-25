@@ -69,6 +69,10 @@ enum {
     kWCGTagMsgTime            = 9496,   // 0.1-2o：每条消息的时间标签（tag 72，加在消息 cell 上，不接触摸）
     kWCGTagQuoteOwnText       = 9497,   // 0.1-2t：引用块收窄后我们自己的字（UILabel，加在引用块里，RichTextView alpha 0）
     kWCGTagJumpLatest         = 9498,   // 0.1-2u：聊天页「回到最新消息」圆形玻璃按钮（tag 74，加在聊天页视图上）
+    kWCGTagSegClip            = 9499,   // 0.1-2w：长消息分段「整条拉伸」玻璃的裁剪容器（每段 cell 一个，里面是整条大小的 9484 玻璃）
+    kWCGTagArticleGlass       = 9502,   // 0.1-2w：公众号文章 / 链接卡片后面的玻璃（tag 76）
+    kWCGTagAtMeBtn            = 9503,   // 0.1-2w：「@xx 艾特你」玻璃胶囊按钮（tag 78，加在聊天页视图上）
+    kWCGTagAtMeBack           = 9504,   // 0.1-2w：「回到原位」玻璃胶囊按钮（@我提示跳转后，加在聊天页视图上）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

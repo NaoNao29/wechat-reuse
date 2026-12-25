@@ -91,6 +91,9 @@
 #define kWCGKeyBubbleTextColorDark          @"WCGlowBubbleTextColorDark"    // 0.1-2d：气泡文字颜色（深色模式）："#RRGGBB"，空 = 自动
 #define kWCGKeyFwdGlass                     @"WCGlowFwdGlass"               // 0.1-2o：tag 68，合并转发「聊天记录」卡片液态玻璃，默认关
 #define kWCGKeyMusicGlass                   @"WCGlowMusicGlass"             // 0.1-2o：tag 69，音乐卡片液态玻璃（封面色底换玻璃），默认关
+#define kWCGKeyGlobalAvatarCorner           @"WCGlowGlobalAvatarCorner"     // 0.1-2w：tag 77，全局头像圆角（MMHeadImageView，用「头像圆角」的值），默认关
+#define kWCGKeyAtMe                         @"WCGlowAtMe"                   // 0.1-2w：tag 78，群聊右下「@xx 艾特你」提示 + 跳转 + 回到原位，默认关
+#define kWCGKeyArticleGlass                 @"WCGlowArticleGlass"           // 0.1-2w：tag 76，公众号文章 / 链接卡片液态玻璃，默认关
 #define kWCGKeyQuoteGlass                   @"WCGlowQuoteGlass"             // 0.1-2o：tag 70，引用块灰底换液态玻璃，默认关
 #define kWCGKeyQuoteArrow                   @"WCGlowQuoteArrow"             // 0.1-2o：tag 71，引用块「回复」L 形箭头，默认关
 #define kWCGKeyQuoteArrowLabelPos           @"WCGlowQuoteArrowLabelPos"     // 0.1-2r：「回复」位置 0 线中间（默认）/ 1 箭头内侧
@@ -103,5 +106,6 @@
 #define kWCGKeyMsgTimePos                   @"WCGlowMsgTimePos"             // 0.1-2o：0 消息旁边（默认）/ 1 头像上方 / 2 头像下方
 #define kWCGKeyMsgTimeFormat                @"WCGlowMsgTimeFormat"          // 0.1-2o：NSDateFormatter 格式串，空 = HH:mm
 #define kWCGKeyMsgTimeColor                 @"WCGlowMsgTimeColor"           // 0.1-2o："#RRGGBB"，空 = 自动（系统次要文字色）
-#define kWCGKeyMsgTimeFontSize              @"WCGlowMsgTimeFontSize"        // 0.1-2o：字号 9–16，默认 11
+#define kWCGKeyMsgTimeFontSize              @"WCGlowMsgTimeFontSize"        // 0.1-2o：字号 9–16，默认 11；0.1-2w：1–15（存过的值夹进范围）
+#define kWCGKeyMsgTimeYOffset               @"WCGlowMsgTimeYOffset"         // 0.1-2w：消息时间竖直偏移 −10…+10pt，默认 0（向下为正）
 #define kWCGKeySysTimeMode                  @"WCGlowSysTimeMode"            // 0.1-2p：微信居中时间条 0 不改（默认）/ 1 隐藏 / 2 移除（找不到证实过的行高路径 = 同隐藏 + 一次 dump）

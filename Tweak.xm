@@ -163,9 +163,18 @@ NSString * const kWCGPluginVersion = @"0.1-2";   // 0.1-2：control 0.12.0。0.1
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     for (NSString *k in @[kWCGKeyRoomMembers, kWCGKeyRoomPending, kWCGKeyGroupLeaveTip]) if ([ud objectForKey:k]) WCGSetPref(k, nil);
     if ([ud objectForKey:kWCGKeyBubbleGlassAlpha]) WCGSetPref(kWCGKeyBubbleGlassAlpha, nil);   // 0.1-2d：「我的气泡玻璃浓度」滑杆删了，存过的值清掉
+    {   // 0.1-2w 第 7 项：消息时间字号范围改成 1–15，存过的超范围值夹回去（16 → 15）
+        id fsv = [ud objectForKey:kWCGKeyMsgTimeFontSize];
+        if ([fsv respondsToSelector:@selector(floatValue)]) {
+            float f = [fsv floatValue];
+            float c = isfinite(f) ? MIN(MAX(roundf(f), 1.0f), 15.0f) : 11.0f;
+            if (c != f) WCGSetPref(kWCGKeyMsgTimeFontSize, @((NSInteger)c));
+        }
+    }
     for (NSString *k in @[kWCGKeySortDiag, kWCGKeyLeaveProfileLearn]) if ([ud objectForKey:k]) WCGSetPref(k, nil);   // 0.1-2n：排序诊断（0.0-5 起没人读）、退群点头像学习结果（0.1-2c 起不用）只写不读，存过的清掉
     WCGPrefsSetup();   // 0.0-8：开关缓存的兜底失效
     WCGLazyHooksCheck();   // 0.0-8 B6：「新消息提示玻璃」「移除分割线」开着才装它们的钩子
+    if (WCGGlobalAvatarEnabled()) WCGGlobalAvatarRefresh();   // 0.1-2w：全局头像圆角开着才装 MMHeadImageView 钩子（主线程下一轮）
     WCGTwoFingerSetup();   // 0.1-2k 第 6 项：双指长按开面板（开关关着时通知回调直接返回）
     WCGDiagSetup();   // 0.0-8：诊断日志搬到 Caches 文件（旧键读进内存后删掉），进后台时写盘
     if (migrated >= 0) WCGDiagLog([NSString stringWithFormat:@"prefs migrated from WeChatReuse: %ld keys", (long)migrated]);   // 0.0-9

@@ -392,9 +392,12 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             // 0.1-2e 第 3 项：tab 胶囊尺寸（只在 tag 64 开着时显示；改了马上重排）
             @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
             @{@"k": @"sw", @"t": @"圆角头像", @"i": @"person.crop.circle", @"c": teal, @"tag": @43, @"key": kWCGKeyRoundAvatar, @"on": ^BOOL { return WCGRoundAvatarEnabled(); }},
+            // 0.1-2w：同一个「头像圆角」也用在首页、通讯录、我、群成员、资料页（MMHeadImageView），默认关
+            @{@"k": @"sw", @"t": @"全局头像圆角", @"i": @"person.2.crop.square.stack", @"c": teal, @"tag": @77, @"key": kWCGKeyGlobalAvatarCorner, @"on": ^BOOL { return WCGGlobalAvatarEnabled(); }},
             @{@"k": @"sl", @"t": @"头像圆角", @"i": @"circle", @"c": teal, @"key": kWCGKeyAvatarCornerRadius, @"min": @0, @"max": @20,
               @"get": ^CGFloat { return WCGAvatarCornerRadius(); }, @"fmt": num,
-              @"dep": ^BOOL { return WCGRoundAvatarEnabled(); }},
+              @"dep": ^BOOL { return WCGRoundAvatarEnabled() || WCGGlobalAvatarEnabled(); },
+              @"after": ^{ if (WCGGlobalAvatarEnabled()) WCGGlobalAvatarRefresh(); }},
             @{@"k": @"sl", @"t": @"长按菜单圆角", @"i": @"rectangle.roundedtop", @"c": purple, @"key": kWCGKeyMenuCornerRadius, @"min": @0, @"max": @40,
               @"get": ^CGFloat { return WCGMenuCornerRadius(); }, @"fmt": num},
             @{@"k": @"sl", @"t": @"菜单背景 · 浅色模式", @"i": @"sun.max", @"c": purple, @"key": kWCGKeyMenuBgLightAlpha, @"min": @0, @"max": @0.9,
@@ -416,6 +419,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"聊天记录卡片玻璃", @"i": @"text.bubble", @"c": teal, @"tag": @68, @"key": kWCGKeyFwdGlass, @"on": ^BOOL { return WCGFwdGlassEnabled(); }},
             // 0.1-2o：音乐卡片（QQ音乐等）的封面色底换液态玻璃（封面、歌名、歌手、播放键、下面的来源行不动），默认关
             @{@"k": @"sw", @"t": @"音乐卡片玻璃", @"i": @"music.note", @"c": teal, @"tag": @69, @"key": kWCGKeyMusicGlass, @"on": ^BOOL { return WCGMusicGlassEnabled(); }},
+            // 0.1-2w：公众号文章 / 链接卡片的白底换液态玻璃（标题、缩略图、来源行不动），默认关
+            @{@"k": @"sw", @"t": @"文章卡片玻璃", @"i": @"doc.richtext", @"c": teal, @"tag": @76, @"key": kWCGKeyArticleGlass, @"on": ^BOOL { return WCGArticleGlassEnabled(); }},
             @{@"k": @"sw", @"t": @"圆角气泡", @"i": @"bubble.left", @"c": teal, @"tag": @30, @"key": kWCGKeyRoundBubbleEnabled, @"on": ^BOOL { return WCGRoundBubbleEnabled(); }},
             @{@"k": @"sl", @"t": @"气泡圆角", @"i": @"app", @"c": teal, @"key": kWCGKeyBubbleCornerRadius, @"min": @0, @"max": @20,
               @"get": ^CGFloat { return WCGBubbleCornerRadius(); }, @"fmt": num, @"dep": bubbleOn, @"after": bubbleRefresh},
@@ -455,9 +460,13 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"detail": ^NSString * { return WCGMsgTimeFormat(); }, @"dep": ^BOOL { return WCGMsgTimeEnabled(); }},
             @{@"k": @"nav", @"t": @"消息时间颜色", @"i": @"paintpalette", @"c": teal, @"sel": @"wcgShowMsgTimeColorPicker",
               @"detail": ^NSString * { return WCGMsgTimeColorDetail(); }, @"dep": ^BOOL { return WCGMsgTimeEnabled(); }},
-            @{@"k": @"sl", @"t": @"消息时间字号", @"i": @"textformat.size", @"c": teal, @"key": kWCGKeyMsgTimeFontSize, @"min": @9, @"max": @16, @"int": @YES,
+            @{@"k": @"sl", @"t": @"消息时间字号", @"i": @"textformat.size", @"c": teal, @"key": kWCGKeyMsgTimeFontSize, @"min": @1, @"max": @15, @"int": @YES,
               @"get": ^CGFloat { return WCGMsgTimeFontSize(); }, @"fmt": num, @"dep": ^BOOL { return WCGMsgTimeEnabled(); },
-              @"after": ^{ WCGMsgCellsRelayoutVisible(); }},
+              @"after": ^{ WCGMsgCellsRelayoutVisible(); }},   // 0.1-2w：1–15（以前 9–16）
+            // 0.1-2w：消息时间竖直偏移 −10…+10pt（向下为正），默认 0
+            @{@"k": @"sl", @"t": @"消息时间上下偏移", @"i": @"arrow.up.and.down", @"c": teal, @"key": kWCGKeyMsgTimeYOffset, @"min": @-10, @"max": @10, @"int": @YES,
+              @"get": ^CGFloat { return WCGMsgTimeYOffset(); }, @"fmt": ^NSString *(CGFloat v) { long n = lround(v); return n > 0 ? [NSString stringWithFormat:@"+%ld", n] : [NSString stringWithFormat:@"%ld", n]; },
+              @"dep": ^BOOL { return WCGMsgTimeEnabled(); }, @"after": ^{ WCGMsgCellsRelayoutVisible(); }},
             // 0.1-2p：微信居中的时间条 不改 / 隐藏 / 移除（移除目前同隐藏，见 CODE_MAP 0.1-2p）
             @{@"k": @"nav", @"t": @"系统时间", @"i": @"clock.badge.xmark", @"c": teal, @"sel": @"wcgShowSysTimeModePicker",
               @"detail": ^NSString * { return WCGSysTimeModeNames()[(NSUInteger)WCGSysTimeMode()]; }},
@@ -522,6 +531,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
         @{@"h": @"消息功能", @"f": @"对方撤回的消息照常保留，气泡旁标出「已撤回」；点引用可跳到原消息。往上翻超过一屏，输入栏右上方出现「回到最新消息」按钮。", @"rows": @[
             // 0.1-2u：聊天页右下（输入栏上面、和加号右边对齐）圆形玻璃按钮，往上翻超过一屏出现，点了回到最新消息，默认关
             @{@"k": @"sw", @"t": @"回到最新消息按钮", @"i": @"chevron.down.circle", @"c": red, @"tag": @74, @"key": kWCGKeyJumpLatest, @"on": ^BOOL { return WCGJumpLatestEnabled(); }},
+            // 0.1-2w：群聊右下「@昵称 艾特你」玻璃胶囊，点了跳到最新一条没看的 @我（再点下一条更早的），跳过后「回到原位」，默认关
+            @{@"k": @"sw", @"t": @"@我提示", @"i": @"at.circle", @"c": red, @"tag": @78, @"key": kWCGKeyAtMe, @"on": ^BOOL { return WCGAtMeEnabled(); }},
             @{@"k": @"sw", @"t": @"防撤回", @"i": @"arrow.uturn.backward", @"c": red, @"tag": @19, @"key": kWCGKeyAntiRecallEnabled, @"on": ^BOOL { return WCGAntiRecallEnabled(); }},
             @{@"k": @"sl", @"t": @"撤回标签字号", @"i": @"textformat.size", @"c": red, @"key": kWCGKeyAntiRecallLabelFontSize, @"min": @10, @"max": @24,
               @"get": ^CGFloat { return WCGAntiRecallLabelFontSize(); }, @"fmt": num, @"dep": antiOn, @"after": antiRefresh},
@@ -1453,8 +1464,9 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         if (ips.count) [ss.tableView reloadRowsAtIndexPaths:ips withRowAnimation:UITableViewRowAnimationNone];
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
-    if ((sw.tag >= 68 && sw.tag <= 72) || sw.tag == 75) WCGMsgCellsRelayoutVisible();   // 0.1-2o：卡片 / 引用 / 消息时间，可见消息重排；0.1-2u：75 统一引用样式
-    if (sw.tag == 74) WCGJumpLatestRefresh();   // 0.1-2u：回到最新消息按钮（装 / 拿掉）
+    if ((sw.tag >= 68 && sw.tag <= 72) || sw.tag == 75 || sw.tag == 76) WCGMsgCellsRelayoutVisible();   // 0.1-2w：76 文章卡片玻璃   // 0.1-2o：卡片 / 引用 / 消息时间，可见消息重排；0.1-2u：75 统一引用样式
+    if (sw.tag == 74 || sw.tag == 78) WCGJumpLatestRefresh();   // 0.1-2u：回到最新消息按钮（装 / 拿掉）；0.1-2w：78 @我提示同一套
+    if (sw.tag == 77) WCGGlobalAvatarRefresh();   // 0.1-2w：全局头像圆角（装钩子 / 换回）
     if (sw.tag == 67) WCGTwoFingerRefresh();   // 0.1-2k 第 6 项：双指长按（装 / 拆窗口上的手势）
     if (sw.tag == 65 || sw.tag == 62 || sw.tag == 66) WCGEdgeBlurRefresh();   // 0.1-2i：66「…」换头像也让聊天页重排   // 0.1-2e：渐变模糊
     // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。

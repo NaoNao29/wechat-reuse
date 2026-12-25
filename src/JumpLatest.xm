@@ -114,6 +114,35 @@ static CGRect WCGJumpPillRect(UIViewController *vc, WCGJumpButton *b) {
     return [p convertRect:p.bounds toView:iv];
 }
 
+// 0.1-2w 第 5 项：设备诊断 `chat new msg pill cands | … | WCGJumpButton{{378, -54}, {44, 44}} h=1`：按钮 y = −54 → 算出来的输入栏上边 = 0。
+//   原因（诊断证实）：WCGChatToolOf 拿到的 MMInputToolView 是整屏高的视图（`plus find … frame={{390, 878}, …}` 是加号在它里面的坐标；
+//   真正的按钮行容器 `InputToolContainerView{{0, 866}, {440, 90}}` 在它里面），用它的上边就是 0 → 按钮在屏幕上面、又被「y < 安全区顶 → 不显示」挡掉，
+//   所以一直看不到、点不到。现在输入栏上边 = 从加号往上找（到 MMInputToolView 为止，不含）最高一层宽 ≥ 0.8 屏宽、高 ≤ 0.6 屏高的祖先的上边
+//   （设备上就是 InputToolContainerView；表情 / 加号面板打开时它连面板一起变高 = 面板上边）；找不到 = 加号上边 − 12；
+//   没有加号 = MMInputToolView 不是整屏高时用它，否则屏幕底 − 安全区 − 56。诊断 `jump btn anchor via=row:<类>|plus|tool|fallback top= H=`（每种来源记一次）。
+static CGFloat WCGJumpBarTop(UIViewController *vc, WCGJumpButton *b, NSString **via) {
+    UIView *iv = vc.view;
+    CGFloat H = iv.bounds.size.height, W = iv.bounds.size.width;
+    UIView *tool = b.wcgTool, *plus = b.wcgPlus;
+    CGFloat top = H - iv.safeAreaInsets.bottom - 56;
+    NSString *v = @"fallback";
+    if (plus && plus.window && !plus.hidden && [plus isDescendantOfView:iv]) {
+        UIView *row = nil;
+        for (UIView *a = plus.superview; a && a != iv && a != tool; a = a.superview) {
+            CGRect f = [a convertRect:a.bounds toView:iv];
+            if (f.size.width >= W * 0.8 && f.size.height <= H * 0.6 && f.size.height >= 30) row = a;
+        }
+        if (row) { top = CGRectGetMinY([row convertRect:row.bounds toView:iv]); v = [@"row:" stringByAppendingString:NSStringFromClass([row class])]; }
+        else { top = CGRectGetMinY([plus convertRect:plus.bounds toView:iv]) - 12; v = @"plus"; }
+    } else if (tool && tool.window && !tool.hidden) {
+        CGRect tf = [tool convertRect:tool.bounds toView:iv];
+        if (tf.size.height <= H * 0.6) { top = CGRectGetMinY(tf); v = @"tool"; }
+    }
+    if (!isfinite(top) || top < iv.safeAreaInsets.top + 60 || top > H) { top = H - iv.safeAreaInsets.bottom - 56; v = [v stringByAppendingString:@"!clamp"]; }
+    if (via) *via = v;
+    WCGDiagOnChange([NSString stringWithFormat:@"jump btn anchor via=%@", v], [NSString stringWithFormat:@"jump btn anchor via=%@ top=%.0f H=%.0f", v, top, H]);   // 每种来源记一次
+    return top;
+}
 @implementation WCGJumpButton
 - (void)wcgTap {
     @try {
@@ -133,7 +162,9 @@ static CGRect WCGJumpPillRect(UIViewController *vc, WCGJumpButton *b) {
 }
 @end
 
+static BOOL WCGJumpAnyOn(void) { return WCGJumpLatestEnabled() || WCGAtMeEnabled(); }   // 0.1-2w：@我提示也用这套定位 / 滚动跟随
 static void WCGJumpRemove(UIViewController *vc) {
+    WCGAtMeRemove(vc);   // 0.1-2w
     WCGJumpButton *b = objc_getAssociatedObject(vc, &kWCGJumpBtnKey);
     if (!b) return;
     [b removeFromSuperview];
@@ -141,7 +172,7 @@ static void WCGJumpRemove(UIViewController *vc) {
 }
 static WCGJumpButton *WCGJumpEnsure(UIViewController *vc) {
     if (!vc.isViewLoaded) return nil;
-    if (!WCGJumpLatestEnabled() || WCGSearchEmbedChatHostFor(vc.view) || [vc.parentViewController isKindOfClass:[WCGSearchCardHost class]]) { WCGJumpRemove(vc); return nil; }
+    if (!WCGJumpAnyOn() || WCGSearchEmbedChatHostFor(vc.view) || [vc.parentViewController isKindOfClass:[WCGSearchCardHost class]]) { WCGJumpRemove(vc); return nil; }
     if (!vc.view.window) return objc_getAssociatedObject(vc, &kWCGJumpBtnKey);
     WCGJumpButton *b = objc_getAssociatedObject(vc, &kWCGJumpBtnKey);
     if (!b) {
@@ -195,8 +226,9 @@ static void WCGJumpUpdate(UIViewController *vc) {
     UITableView *tv = b.wcgTable;
     CGFloat H = iv.bounds.size.height, W = iv.bounds.size.width;
     CGFloat dist = 0;
+    BOOL jumpOn = WCGJumpLatestEnabled(), atOn = WCGAtMeEnabled();   // 0.1-2w：按钮对象两个功能都用（定位 / 跟随），关着的只是不显示
     BOOL want = b.wcgShown;
-    if (!tv || !tv.window) want = NO;
+    if (!tv || !tv.window || !jumpOn) want = NO;
     else {
         dist = tv.contentSize.height - tv.contentOffset.y - tv.bounds.size.height + tv.adjustedContentInset.bottom;
         if (dist > H) want = YES;
@@ -204,16 +236,22 @@ static void WCGJumpUpdate(UIViewController *vc) {
     }
     // 位置：输入栏上边往上 10pt，右边对齐加号
     const CGFloat S = 44;
-    UIView *tool = b.wcgTool, *plus = b.wcgPlus;
-    CGFloat right = W - 12, barTop = H - iv.safeAreaInsets.bottom - 56;
-    if (tool && tool.window && !tool.hidden) barTop = CGRectGetMinY([tool convertRect:tool.bounds toView:iv]);
+    UIView *plus = b.wcgPlus;
+    CGFloat right = W - 12;
+    NSString *anchorVia = nil;
+    CGFloat barTop = WCGJumpBarTop(vc, b, &anchorVia);
     if (plus && plus.window && !plus.hidden) right = CGRectGetMaxX([plus convertRect:plus.bounds toView:iv]);
     CGRect r = CGRectMake(round(right - S), round(barTop - 10 - S), S, S);
+    CGRect pr = (want || atOn) ? WCGJumpPillRect(vc, b) : CGRectNull;
     if (want) {
-        CGRect pr = WCGJumpPillRect(vc, b);
         if (!CGRectIsNull(pr) && CGRectIntersectsRect(pr, CGRectInset(r, -6, -6))) r.origin.y = round(CGRectGetMinY(pr) - 8 - S);
     }
     if (r.origin.y < iv.safeAreaInsets.top) want = NO;   // 输入栏顶到最上面（不会真发生）：不显示
+    if (atOn) {   // 0.1-2w 第 9 项：@我胶囊放在回到最新按钮上面（按钮不显示 = 输入栏上边往上 10），碰到微信「N条新消息」胶囊再往上让
+        CGFloat atBottom = want ? CGRectGetMinY(r) - 8 : round(barTop - 10);
+        if (!CGRectIsNull(pr) && CGRectGetMaxY(pr) > atBottom - 46 && CGRectGetMinY(pr) < atBottom && CGRectGetMaxX(pr) > right - 240) atBottom = MIN(atBottom, round(CGRectGetMinY(pr) - 8));
+        @try { WCGAtMeLayout(vc, tv, atBottom, right); } @catch (__unused NSException *e) {}
+    } else WCGAtMeRemove(vc);
     if (!CGRectEqualToRect(b.frame, r)) {
         if (b.alpha < 0.01) { [UIView performWithoutAnimation:^{ b.frame = r; }]; }
         else b.frame = r;
@@ -254,7 +292,7 @@ static void WCGJumpKeyboardObserve(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
-            if (!WCGJumpLatestEnabled()) return;
+            if (!WCGJumpAnyOn()) return;
             NSTimeInterval dur = [n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
             NSUInteger curve = [n.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue];
             dispatch_async(dispatch_get_main_queue(), ^{   // 微信先挪输入栏，我们再跟
@@ -273,7 +311,7 @@ static void WCGJumpKeyboardObserve(void) {
 }
 // 聊天页 viewDidAppear 调：装 / 拿掉（开关关着）
 void WCGJumpLatestAppear(UIViewController *vc) {
-    if (!WCGJumpLatestEnabled()) { WCGJumpRemove(vc); return; }
+    if (!WCGJumpAnyOn()) { WCGJumpRemove(vc); return; }
     WCGJumpKeyboardObserve();
     WCGJumpUpdate(vc);
     __weak UIViewController *wv = vc;
@@ -289,7 +327,7 @@ void WCGJumpLatestRefresh(void) {
             for (UIWindow *w in [UIApplication sharedApplication].windows) {
                 UIViewController *vc = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
                 if (!vc.isViewLoaded) continue;
-                if (WCGJumpLatestEnabled()) WCGJumpLatestAppear(vc); else WCGJumpRemove(vc);
+                if (WCGJumpAnyOn()) WCGJumpLatestAppear(vc); else WCGJumpRemove(vc);
             }
         } @catch (__unused NSException *e) {}
     });

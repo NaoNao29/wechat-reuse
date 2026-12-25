@@ -287,6 +287,15 @@ static NSIndexPath *WCGQuoteFindRow(UIViewController *chatVC, UITableView *tv, l
         ip ? [NSString stringWithFormat:@"row=%ld sec=%ld", (long)ip.row, (long)ip.section] : @"none"]);   // 0.0-9
     return ip;
 }
+// 0.1-2w 第 9 项：给 @我提示用的「svrId → 行」（同快速定位：m_arrMessageNodeData 找下标 → 选择器 / 表格结构映射 + 核对 → 摸；返回前 contentOffset 放回原值）
+NSIndexPath *WCGChatRowForSvrId(UIViewController *chatVC, UITableView *tv, long long svrId) {
+    if (!chatVC || !tv || !svrId) return nil;
+    return WCGQuoteFindRow(chatVC, tv, svrId);
+}
+// 0.1-2w：滚到那行之后闪一下（同快速定位）
+void WCGChatFlashRow(UITableView *tv, NSIndexPath *ip) {
+    if (tv && WCGQuoteIPValid(tv, ip)) WCGQuoteFlash(tv, ip);
+}
 // 0.0-7 r2：找到后先回到起点，再平滑滚过去，滚到再闪高亮
 static void WCGQuoteAnimateTo(UITableView *tv, CGPoint from, CGPoint target, NSIndexPath *flashIP) {
     CGFloat minY = -tv.adjustedContentInset.top;

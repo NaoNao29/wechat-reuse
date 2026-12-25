@@ -23,6 +23,8 @@ static BOOL WCGFwdGlassRead(void) { return [[NSUserDefaults standardUserDefaults
 BOOL WCGFwdGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGFwdGlassRead()); }
 static BOOL WCGMusicGlassRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyMusicGlass]; }
 BOOL WCGMusicGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGMusicGlassRead()); }
+static BOOL WCGArticleGlassRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyArticleGlass]; }
+BOOL WCGArticleGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGArticleGlassRead()); }   // 0.1-2w：tag 76
 
 // ================= 共用小工具 =================
 void WCGDiagOnChange(NSString *key, NSString *line) {
@@ -357,7 +359,7 @@ void WCGMsgCellsRelayoutVisible(void) {
 }
 
 // ================= 卡片种类 =================
-enum { WCGCardNone = 0, WCGCardFwd = 1, WCGCardMusic = 2 };
+enum { WCGCardNone = 0, WCGCardFwd = 1, WCGCardMusic = 2, WCGCardArticle = 3 };   // 0.1-2w：3 = 公众号文章 / 链接卡片（appmsg type 5）
 static char kWCGCardKindKey;   // wrap 上：@[kind, apptype]
 // <appmsg 之后第一个 <type>N</type>；拿不到 = -1
 static NSInteger WCGAppMsgType(id wrap) {
@@ -390,6 +392,7 @@ static NSInteger WCGCardKindOf(UIView *cell, id wrap, NSInteger *appType) {
         at = WCGAppMsgType(wrap);
         if (at == 19) kind = WCGCardFwd;
         else if (at == 3 || at == 76 || at == 92) kind = WCGCardMusic;   // 0.1-2p：加 92
+        else if (at == 5) kind = WCGCardArticle;   // 0.1-2w：公众号文章 / 网页链接（appmsg 公开类型号 5；类型号读法同 19 / 76，设备证实）
         else {
             // 0.1-2p：音乐 appmsg 才有的 XML 标签（不认域名，免得把普通网页链接卡当音乐）
             NSString *c = nil;
@@ -1054,9 +1057,9 @@ static NSString *WCGCardGlassPlaceFill(UIView *cell, BOOL isSender, NSInteger gl
     return [NSString stringWithFormat:@"fill:%@:%@", how, NSStringFromClass([fill class])];
 }
 void WCGCardGlassApply(UIView *cell) {
-    BOOL fwdOn = WCGFwdGlassEnabled(), musOn = WCGMusicGlassEnabled();
+    BOOL fwdOn = WCGFwdGlassEnabled(), musOn = WCGMusicGlassEnabled(), artOn = WCGArticleGlassEnabled();
     BOOL had = objc_getAssociatedObject(cell, &kWCGCardMapKey) != nil || objc_getAssociatedObject(cell, &kWCGCardGlassKey) != nil;
-    if (!fwdOn && !musOn) { if (had) WCGCardRestore(cell); return; }
+    if (!fwdOn && !musOn && !artOn) { if (had) WCGCardRestore(cell); return; }
     // 文件卡片归气泡玻璃（tag 63）管
     if (WCGClassNameHas([cell class], @"AppFile", 0)) { if (had) WCGCardRestore(cell); return; }
     NSString *wsrc = nil;
@@ -1069,11 +1072,21 @@ void WCGCardGlassApply(UIView *cell) {
         if (wrap) { @try { mt = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (__unused NSException *e) { mt = 0; } }
         if ((mt == 49 || !wrap) && WCGCardLooksMusic(cell, wrap, at)) kind = WCGCardMusic;
     }
-    BOOL on = (kind == WCGCardFwd && fwdOn) || (kind == WCGCardMusic && musOn);
+    // 0.1-2w 第 6 项：文章卡片只在已知的消息 cell 基类上做（CommonMessageCellView 子类、有 getBgImageView），文字 / 图片 / 表情 / 文件 / 聊天记录 / 音乐 cell 不算；
+    //   类名还没在设备上见过（以前的诊断里没有 apptype=5 的 cell seen）→ 第一次记一次视图树 `card glass dump kind=article`，玻璃走和聊天记录卡片
+    //   同一条已证实的路（内容视图 + 兄弟底图 / getBgImageView，两样都没有 = 什么都不动）。
+    if (kind == WCGCardArticle) {
+        Class cmc = NSClassFromString(@"CommonMessageCellView");
+        Class cc = [cell class];
+        BOOL okCls = cmc && [cell isKindOfClass:cmc] && [cell respondsToSelector:@selector(getBgImageView)];
+        for (NSString *bad in @[@"Text", @"Image", @"Emoticon", @"AppFile", @"Record", @"Ting", @"Music", @"Video", @"Voice"]) if (WCGClassNameHas(cc, bad, 0)) okCls = NO;
+        if (!okCls) { WCGDiagOnChange([NSString stringWithFormat:@"article glass cls=%@ ok=0 why=cls", NSStringFromClass(cc)], nil); kind = WCGCardNone; }
+    }
+    BOOL on = (kind == WCGCardFwd && fwdOn) || (kind == WCGCardMusic && musOn) || (kind == WCGCardArticle && artOn);
     if (!on) { if (had) WCGCardRestore(cell); return; }
     if (!cell.window || cell.bounds.size.height < 20) return;
-    static BOOL dumped[3];
-    if (!dumped[kind]) { dumped[kind] = YES; WCGDiagViewDump([NSString stringWithFormat:@"card glass dump kind=%@ apptype=%ld", kind == WCGCardFwd ? @"fwd" : @"music", (long)at], cell, cell); }
+    static BOOL dumped[4];
+    if (!dumped[kind]) { dumped[kind] = YES; WCGDiagViewDump([NSString stringWithFormat:@"card glass dump kind=%@ apptype=%ld", kind == WCGCardFwd ? @"fwd" : kind == WCGCardArticle ? @"article" : @"music", (long)at], cell, cell); }
     BOOL isSender = WCGMsgCellIsSender(cell);
     CGRect r = CGRectNull;
     NSUInteger fills = 0;
@@ -1081,12 +1094,13 @@ void WCGCardGlassApply(UIView *cell) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (kind == WCGCardMusic) { @try { via = WCGCardGlassPlaceTing(cell, &r, &fills); } @catch (__unused NSException *e) { via = nil; } }   // 0.1-2q：TingSharedAudioView 卡片
-    if (!via) { @try { via = WCGCardGlassPlace(cell, kind, isSender, kind == WCGCardMusic ? kWCGTagMusicGlass : kWCGTagFwdGlass, &r, &fills); } @catch (__unused NSException *e) { via = nil; } }
+    if (!via) { @try { via = WCGCardGlassPlace(cell, kind, isSender, kind == WCGCardMusic ? kWCGTagMusicGlass : kind == WCGCardArticle ? kWCGTagArticleGlass : kWCGTagFwdGlass, &r, &fills); } @catch (__unused NSException *e) { via = nil; } }
     if (!via && kind == WCGCardMusic) { @try { via = WCGCardGlassPlaceFill(cell, isSender, kWCGTagMusicGlass, &r); } @catch (__unused NSException *e) { via = nil; } }   // 0.1-2p
     [CATransaction commit];
     if (!via) WCGCardRestore(cell);   // fail-safe：找不到卡片就什么都不留
     NSString *cls = NSStringFromClass([cell class]);
     NSString *key = kind == WCGCardFwd ? [NSString stringWithFormat:@"fwd glass cls=%@ via=%@ apptype=%ld ok=%d", cls, via ?: @"-", (long)at, via != nil]
+                  : kind == WCGCardArticle ? [NSString stringWithFormat:@"article glass cls=%@ via=%@ fills=%lu apptype=%ld ok=%d", cls, via ?: @"-", (unsigned long)fills, (long)at, via != nil]
                                        : [NSString stringWithFormat:@"music glass cls=%@ bg=%@ fills=%lu apptype=%ld ok=%d", cls, via ?: @"-", (unsigned long)fills, (long)at, via != nil];
     WCGDiagOnChange(key, [key stringByAppendingFormat:@" self=%d frame=%@", isSender, NSStringFromCGRect(r)]);
 }
