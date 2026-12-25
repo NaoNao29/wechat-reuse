@@ -517,6 +517,7 @@ void WCGSearchResultCellHook(UITableViewCell *cl, NSString *via);
 // 0.0-8 B6：按需装的钩子组（Pill.xm / Separator.xm 各自 %init 自己的组，只装一次）
 void WCGLazyHooksCheck(void);
 void WCGPillHooksInstall(void);
+void WCGStackPillContentChanged(UIView *v);   // 0.1-3b：JumpLatest.xm，新消息胶囊字 / 字体变了重量宽（Pill.xm 调）
 void WCGSepHooksInstall(void);
 
 // 0.0-9：长按表情按钮打开表情搜索（src/EmojiSearch.xm；开关 tag 58）

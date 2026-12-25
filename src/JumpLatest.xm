@@ -205,35 +205,130 @@ static BOOL WCGStackHooksInstall(void) {
     if (state < 0) WCGDiagLog([NSString stringWithFormat:@"pill stack hook fail center=%@ bounds=%@ frame=%@", h1 ?: @"-", h2 ?: @"-", h3 ?: @"-"]);
     return state > 0;
 }
-// 胶囊按自己内容要的宽
-static CGFloat WCGStackFitWidth(UIView *p, CGFloat maxW) {
-    CGFloat cur = p.bounds.size.width;
-    if (![p isKindOfClass:[UIButton class]]) return cur;
-    UIButton *b = (UIButton *)p;
-    CGFloat h = p.bounds.size.height;
-    if (@available(iOS 15.0, *)) {
-        if (b.configuration) return MIN(maxW, ceil([b sizeThatFits:CGSizeMake(CGFLOAT_MAX, h)].width));
+// 0.1-3b：设备诊断 `pill stack frame={{307,768},{115,40}} w=fit`：宽停在微信原来的 115，字被截成「1条新...」。
+//   改成：不设任何宽度上下限（不夹、不等于 @我胶囊、不退回 115、不拿 sizeThatFits 兜底），在我们的 15 Medium 字体换上之后量：
+//   显示字的那个 UILabel（titleLabel 有字就是它；否则胶囊里 ≤2 层、文字非空的 UILabel = 微信自己的标签）用它当时的字体 boundingRect
+//   + 图标宽（按钮 currentImage / 胶囊里 ≤24pt 的小 UIImageView）+ 有图标时 6 + 左右各 max(16, contentEdgeInsets)。
+//   同时把那个标签设成单行、NSLineBreakByClipping、不自动缩字；titleEdgeInsets 清零；自定义标签 sizeToFit 后和图标一起水平居中。
+//   字 / 字体变了（setTitle / setAttributedTitle 钩子 → 胶囊样式 → WCGStackPillContentChanged）马上重量，保持右边、底边不动。
+//   诊断 `pill sub dump`（每个进程一次）、`pill stack frame= w= textW= font=`（变了才记）。
+static UILabel *WCGStackTextLabel(UIView *p) {
+    if ([p isKindOfClass:[UIButton class]]) {
+        UILabel *tl = ((UIButton *)p).titleLabel;
+        if (tl && !tl.hidden && (tl.text.length || tl.attributedText.length)) return tl;
     }
-    NSAttributedString *at = b.currentAttributedTitle;
-    NSString *t = at.length ? at.string : b.currentTitle;
-    UIFont *f = b.titleLabel.font;
-    UIImage *im = b.currentImage;
-    UIEdgeInsets ci = b.contentEdgeInsets;
-    static NSString *lt; static __weak UIFont *lf; static CGFloat liw = -1, lci = -1, lw = 0;
-    CGFloat ciw = MAX(ci.left, ci.right);
-    if (lw > 0 && [lt isEqualToString:t] && lf == f && liw == im.size.width && lci == ciw) return MIN(maxW, lw);
+    NSMutableArray *vs = [NSMutableArray array];
+    for (UIView *c in p.subviews) { [vs addObject:c]; [vs addObjectsFromArray:c.subviews]; }
+    for (UIView *x in vs) if ([x isKindOfClass:[UILabel class]] && !x.hidden && ((UILabel *)x).text.length) return (UILabel *)x;
+    return nil;
+}
+static UIView *WCGStackIconView(UIView *p, UILabel *l) {   // 自定义标签旁边的小图标
+    for (UIView *c in p.subviews) {
+        if (![c isKindOfClass:[UIImageView class]] || c.hidden || !((UIImageView *)c).image) continue;
+        if ([p isKindOfClass:[UIButton class]] && c == ((UIButton *)p).imageView) continue;
+        if (c.bounds.size.width <= 24 && c.bounds.size.height <= 24 && c != (UIView *)l) return c;
+    }
+    return nil;
+}
+static void WCGStackSubDump(UIView *p) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSMutableString *m = [NSMutableString stringWithFormat:@"pill sub dump cls=%@ frame=%@", NSStringFromClass(object_getClass(p)), NSStringFromCGRect(p.frame)];
+    if ([p isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)p;
+        BOOL cfg = NO;
+        if (@available(iOS 15.0, *)) cfg = b.configuration != nil;
+        [m appendFormat:@" titleEI=%@ imageEI=%@ contentEI=%@ cfg=%d", NSStringFromUIEdgeInsets(b.titleEdgeInsets), NSStringFromUIEdgeInsets(b.imageEdgeInsets), NSStringFromUIEdgeInsets(b.contentEdgeInsets), cfg];
+    }
+    NSMutableArray *vs = [NSMutableArray array];
+    for (UIView *c in p.subviews) { [vs addObject:c]; [vs addObjectsFromArray:c.subviews]; }
+    for (UIView *x in vs) {
+        [m appendFormat:@" | %@%@", NSStringFromClass(object_getClass(x)), NSStringFromCGRect(x.frame)];
+        if ([x isKindOfClass:[UILabel class]]) { UILabel *l = (UILabel *)x; [m appendFormat:@" text=%@ pt=%.1f lines=%ld lb=%ld fit=%d", l.text ?: @"-", l.font.pointSize, (long)l.numberOfLines, (long)l.lineBreakMode, l.adjustsFontSizeToFitWidth]; }
+        if (x.hidden) [m appendString:@" hidden"];
+    }
+    WCGDiagLog(m);
+}
+// 胶囊按自己内容要的宽（量之前先把显示字的标签理好）；量不出 = 当前宽。textW / font 给诊断
+static CGFloat WCGStackFitWidth(UIView *p, CGFloat *textW, CGFloat *fontPt) {
+    CGFloat cur = p.bounds.size.width;
+    WCGStackSubDump(p);
+    UILabel *l = WCGStackTextLabel(p);
+    if (!l) return cur;
+    UIButton *b = [p isKindOfClass:[UIButton class]] ? (UIButton *)p : nil;
+    if (l.numberOfLines != 1) l.numberOfLines = 1;
+    if (l.lineBreakMode != NSLineBreakByClipping) l.lineBreakMode = NSLineBreakByClipping;
+    if (l.adjustsFontSizeToFitWidth) l.adjustsFontSizeToFitWidth = NO;
+    if (b && !UIEdgeInsetsEqualToEdgeInsets(b.titleEdgeInsets, UIEdgeInsetsZero)) b.titleEdgeInsets = UIEdgeInsetsZero;
+    UIFont *f = l.font;
+    NSAttributedString *at = l.attributedText;
     CGFloat tw = 0;
     if (at.length) {
         NSMutableAttributedString *ma = [at mutableCopy];
-        if (f && ![ma attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL]) [ma addAttribute:NSFontAttributeName value:f range:NSMakeRange(0, ma.length)];
+        if (f) [ma addAttribute:NSFontAttributeName value:f range:NSMakeRange(0, ma.length)];   // 标签当时真正的字体
         tw = ceil([ma boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, 200) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.width);
-    } else if (t.length && f) tw = ceil([t sizeWithAttributes:@{NSFontAttributeName: f}].width);
+    } else if (l.text.length && f) tw = ceil([l.text boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, 200) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName: f} context:nil].size.width);
+    if (textW) *textW = tw;
+    if (fontPt) *fontPt = f.pointSize;
     if (tw <= 0) return cur;
-    CGFloat iw = im ? im.size.width : 0;
-    CGFloat w = ceil(tw + iw + (iw > 0 ? 6 : 0) + 2 * MAX(16, ciw));
-    w = MAX(w, ceil([b sizeThatFits:CGSizeMake(CGFLOAT_MAX, h)].width));
-    lt = [t copy]; lf = f; liw = iw; lci = ciw; lw = w;
-    return MIN(maxW, w);
+    UIView *icon = (b && l == b.titleLabel) ? nil : WCGStackIconView(p, l);
+    CGFloat iw = 0;
+    if (b && l == b.titleLabel) { UIImage *im = b.currentImage; iw = im ? im.size.width : 0; }
+    else if (icon) iw = icon.bounds.size.width;
+    CGFloat padL = 16, padR = 16;
+    if (b) { UIEdgeInsets ci = b.contentEdgeInsets; padL = MAX(16, ci.left); padR = MAX(16, ci.right); }
+    if (@available(iOS 15.0, *)) {
+        if (b.configuration) {   // 配置按钮：它自己的内边距 / 换行也理一下
+            UIButtonConfiguration *cf = b.configuration;
+            NSDirectionalEdgeInsets ni = cf.contentInsets;
+            if (ni.leading != 16 || ni.trailing != 16 || cf.titleLineBreakMode != NSLineBreakByClipping) {
+                ni.leading = 16; ni.trailing = 16; cf.contentInsets = ni; cf.titleLineBreakMode = NSLineBreakByClipping; b.configuration = cf;
+            }
+            padL = padR = 16;
+        }
+    }
+    CGFloat gap = iw > 0 ? 6 : 0;
+    CGFloat w = ceil(tw + iw + gap + padL + padR);
+    if (!(b && l == b.titleLabel)) {   // 自定义标签：sizeToFit，和图标一起在新宽里水平居中
+        [l sizeToFit];
+        CGRect lf = l.frame; lf.size.width = MAX(lf.size.width, tw);
+        UIView *ls = l.superview;
+        CGFloat h = p.bounds.size.height;
+        CGFloat x0 = round((w - (tw + iw + gap)) / 2.0);
+        CGRect ir = icon ? icon.frame : CGRectZero;
+        BOOL iconLeft = icon && CGRectGetMidX(ir) < CGRectGetMidX(l.frame);
+        CGFloat lx = iconLeft ? x0 + iw + gap : x0;
+        CGPoint lo = [p convertPoint:CGPointMake(lx, round((h - lf.size.height) / 2.0)) toView:ls];
+        lf.origin = lo; l.frame = lf;
+        if (icon) { CGFloat ix = iconLeft ? x0 : x0 + tw + gap; ir.origin = [p convertPoint:CGPointMake(ix, round((h - ir.size.height) / 2.0)) toView:icon.superview]; icon.frame = ir; }
+    }
+    return w;
+}
+static void WCGStackLog(CGRect ti, CGFloat tw, CGFloat fpt, BOOL hooked) {
+    static CGRect last; static CGFloat ltw = -1;
+    if (CGRectEqualToRect(last, ti) && ltw == tw) return;
+    last = ti; ltw = tw;
+    WCGDiagLog([NSString stringWithFormat:@"pill stack frame=%@ w=%.0f textW=%.0f font=%.1f hook=%d", NSStringFromCGRect(ti), ti.size.width, tw, fpt, hooked]);
+}
+// 字 / 字体变了（Pill.xm 胶囊样式之后调）：重量宽，右边 / 底边不动
+void WCGStackPillContentChanged(UIView *v) {
+    if (!v || gWCGStackPillRaw != (__bridge void *)v) return;
+    @try {
+        if (!WCGStackWant(v, NULL, NULL)) return;
+        CGFloat tw = 0, fpt = 0;
+        CGFloat w = WCGStackFitWidth(v, &tw, &fpt);
+        CGRect t = gWCGStackTarget;
+        CGRect ti = CGRectMake(round(CGRectGetMaxX(t) - w), t.origin.y, w, t.size.height);
+        gWCGStackTarget = ti;
+        CGPoint wc; CGSize wz;
+        if (!WCGStackWant(v, &wc, &wz)) return;
+        CGRect bb = v.bounds;
+        if (fabs(bb.size.width - wz.width) > 0.5 || fabs(bb.size.height - wz.height) > 0.5) { bb.size = wz; v.bounds = bb; }
+        CGPoint c = v.center;
+        if (fabs(c.x - wc.x) > 0.5 || fabs(c.y - wc.y) > 0.5) v.center = wc;
+        WCGStackLog(ti, tw, fpt, YES);
+    } @catch (__unused NSException *e) {}
 }
 static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, CGFloat bottom) {
     UIView *iv = vc.view, *sup = p.superview;
@@ -241,7 +336,8 @@ static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, C
     CGRect cur = [p convertRect:p.bounds toView:iv];
     if (CGRectGetMinX(cur) >= iv.bounds.size.width - 1) { WCGStackRelease(@"offscreen-place"); return CGRectNull; }   // 微信把它挪出去藏着
     CGSize z = p.bounds.size;
-    z.width = WCGStackFitWidth(p, iv.bounds.size.width - 24);
+    CGFloat tw = 0, fpt = 0;
+    z.width = WCGStackFitWidth(p, &tw, &fpt);   // 0.1-3b：不夹宽
     CGRect ti = CGRectMake(round(right - z.width), round(bottom - z.height), z.width, z.height);   // vc.view 坐标
     BOOL hooked = [p isKindOfClass:[UIButton class]] && WCGStackHooksInstall();
     if (hooked) {
@@ -252,8 +348,7 @@ static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, C
     if (fabs(b.size.width - z.width) > 0.5 || fabs(b.size.height - z.height) > 0.5) { b.size = z; p.bounds = b; }
     CGPoint c = p.center;
     if (fabs(c.x - wc.x) > 0.5 || fabs(c.y - wc.y) > 0.5) p.center = wc;
-    static CGRect last;
-    if (!CGRectEqualToRect(last, ti)) { last = ti; WCGDiagLog([NSString stringWithFormat:@"pill stack frame=%@ h=%.0f w=%@ hook=%d", NSStringFromCGRect(ti), z.height, [p isKindOfClass:[UIButton class]] ? @"fit" : @"orig", hooked]); }
+    WCGStackLog(ti, tw, fpt, hooked);
     return ti;
 }
 
@@ -394,6 +489,12 @@ static void WCGJumpUpdate(UIViewController *vc) {
     if (CGRectIsNull(pr) || !pill) WCGStackRelease(@"gone");   // 0.1-3a：胶囊不见了 / 藏了 → 不再管它的位置
     CGFloat (^placePill)(CGFloat) = ^CGFloat(CGFloat y) {
         if (CGRectIsNull(pr) || !pill) return y;
+        // 0.1-3b：和 @我胶囊屏幕上真正的框（转到 vc.view 坐标，含 transform）至少隔 8
+        UIView *at = [iv viewWithTag:kWCGTagAtMeBtn];
+        if (at && at.superview && !at.hidden && at.alpha > 0.01 && at.window == iv.window) {
+            CGRect ar = [at convertRect:at.bounds toView:iv];
+            if (CGRectGetMinY(ar) - 8 < y && CGRectGetMinY(ar) > y - 80) y = round(CGRectGetMinY(ar) - 8);
+        }
         pr = WCGJumpPillPlace(vc, pill, right, y);
         return CGRectIsNull(pr) ? y : round(CGRectGetMinY(pr) - 8);
     };

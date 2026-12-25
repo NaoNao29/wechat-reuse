@@ -159,6 +159,7 @@ static void WCGPillStyle(UIView *textView) {
     } else if (pill.subviews.firstObject != gv) [pill sendSubviewToBack:gv];
     WCGSetFrameIfNeeded(gv, pill.bounds);
     @try { WCGPillTint(pill, saved); } @catch (__unused NSException *e) {}   // 0.1-2x
+    WCGStackPillContentChanged(pill);   // 0.1-3b：字体 / 字换了 → 右侧一列里的新消息胶囊重量宽（不是它 = 什么都不做）
     CGFloat r = z.height / 2.0;
     if (fabs(gv.layer.cornerRadius - r) > 0.1) gv.layer.cornerRadius = r;
     if (fabs(pill.layer.cornerRadius - r) > 0.1 && pill.layer.cornerRadius > 0) pill.layer.cornerRadius = r;
@@ -192,6 +193,10 @@ static void WCGPillSoon(UIView *textView) {
 - (void)setTitle:(NSString *)title forState:(UIControlState)state {
     %orig;
     @try { if (WCGNewMsgPillGlassOn() && WCGPillText(title)) WCGPillSoon(self); } @catch (__unused NSException *e) {}
+}
+- (void)setAttributedTitle:(NSAttributedString *)title forState:(UIControlState)state {   // 0.1-3b：带属性标题换了也重排 / 重量
+    %orig;
+    @try { if (WCGNewMsgPillGlassOn() && WCGPillText(title.string)) WCGPillSoon(self); } @catch (__unused NSException *e) {}
 }
 - (void)layoutSubviews {
     %orig;

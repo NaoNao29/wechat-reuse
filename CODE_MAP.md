@@ -1083,3 +1083,13 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 单聊「修改备注」：详情页点头像进资料页这一跳没有设备证实（collection / table delegate / 控件 / 手势依次试），不行会记 `title menu act=remark ok=0 via=timeout top=…`。
 - 置顶开关如果不是 UISwitch（自定义控件）→ 走 onTopSession:（参数含义按名字推断 = 新状态）。
 - 「我」页 72pt 头像圆角 = 头像圆角 × 1.8（例：10 → 18）；若想和别处一样的绝对值，下轮改一行。
+
+## 0.1-3b（版本号 0.1-3 / control 0.13.0）
+
+| # | 改了什么 | 在哪 | 依据 | 把握 |
+|---|---|---|---|---|
+| 1 | 「N条新消息」胶囊宽：删掉所有宽度限制（不夹屏宽、不拿 sizeThatFits 兜底、不等于 @我宽、不退回 115）。在我们 15 Medium 字体换上之后量：真正显示字的 UILabel（titleLabel 有字就用它，否则胶囊里 ≤2 层的自定义 UILabel）当时字体 boundingRect + 图标宽 + 有图标 6 + 左右各 max(16, contentEdgeInsets)（配置按钮 contentInsets 左右 16）。标签单行 / NSLineBreakByClipping / 不自动缩字，titleEdgeInsets 清零；自定义标签 sizeToFit 后和小图标一起居中。字 / 字体变了（UIButton setTitle: / 新增 setAttributedTitle:forState: 钩子 → WCGPillStyle → `WCGStackPillContentChanged`）马上重量，右边、底边不动。和 @我胶囊（tag 9503）屏幕上真正的框（convertRect 到 vc.view，含 transform）至少隔 8 | `WCGStackTextLabel`、`WCGStackIconView`、`WCGStackSubDump`、`WCGStackFitWidth`、`WCGStackLog`、`WCGStackPillContentChanged`、`WCGJumpPillPlace`、`WCGJumpUpdate` placePill（JumpLatest.xm）；`WCGPillStyle` + UIButton `setAttributedTitle:forState:`（Pill.xm）；WCG.h 声明 | `pill stack frame={{307,768},{115,40}} w=fit`、IMG_2987「1条新...」 | 中（真正显示字的视图还没证实，看 `pill sub dump`） |
+
+### 0.1-3b 诊断前缀
+- `pill sub dump cls= frame= titleEI= imageEI= contentEI= cfg= | <子视图类>{frame} text= pt= lines= lb= fit= [hidden] …`（每个进程一次）
+- `pill stack frame= w= textW= font= hook=`（变了才记；替换 0.1-3a 的 `pill stack frame= h= w=fit|orig`）
