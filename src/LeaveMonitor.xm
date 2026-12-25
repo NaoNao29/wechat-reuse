@@ -322,7 +322,6 @@ void WCGLeaveResetRecord(void) {
     WCGLeaveStoreSaveSoon();
     WCGDiagLog([NSString stringWithFormat:@"leave record reset groups=%lu", (unsigned long)n]);
 }
-static __weak UIViewController *gWCGLeaveChatVC = nil;
 // 成员回调（newL 非空）或读到标题人数（newL = nil）时调；按上面 1–5 判断
 static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *newL) {
     if (!group.length) return;
@@ -361,7 +360,7 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
             e[@"c"] = @(tc); dirty = YES;
             why = back ? [NSString stringWithFormat:@"rose rejoin=%lu", (unsigned long)back] : @"rose";
         } else if (tc == oldC) {
-            if (last && ![last isSubsetOfSet:m]) { [m unionSet:last]; dirty = YES; }
+            if (complete && ![m isEqualToSet:last]) { [m setSet:last]; dirty = YES; }
             why = @"same";
         } else {   // 人数少了
             NSUInteger N = oldC - tc;
@@ -371,7 +370,7 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
                 [miss minusSet:last];
                 if (me) [miss removeObject:me];
                 missN = miss.count;
-                if (missN > N && !complete) why = @"partial";   // 半份列表：不报，等下一份，c / m 不动
+                if (missN > N) why = @"partial";   // 半份列表：不报，等下一份，c / m 不动
                 else {
                     [miss minusSet:r];
                     repN = miss.count;
@@ -396,10 +395,6 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
     static int logN = 0;
     if (logLine && logN++ < 300) WCGDiagLog(logLine);
     if (dirty) WCGLeaveStoreSaveSoon();
-    if (newL.count) for (NSNumber *dd in @[@0.5, @2.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dd.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UIViewController *svc = gWCGLeaveChatVC;
-        if (svc && svc.view.window) { @try { WCGHideNavSubtitle(svc); } @catch (__unused NSException *e) {} }
-    });
     if (leavers.count) {
         NSString *g = group;
         dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGLeaveInsertTip(g, leavers); } @catch (__unused NSException *ex) {} });
@@ -419,7 +414,6 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
 //   栈顶不是这个聊天页时只记一次 `leave title top=<类> vc=<类>`（不再挡）。
 void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels) {
     if (!WCGLeaveMonitorEnabled() || !vc.isViewLoaded || !vc.view.window) return;
-    gWCGLeaveChatVC = vc;   // 成员列表更新时靠它重读标题（事件驱动，不轮询）
     NSString *g = nil;
     @try { g = WCGSortChatNameForVC(vc); } @catch (__unused NSException *e) { g = nil; }
     if (![g hasSuffix:@"@chatroom"]) {
