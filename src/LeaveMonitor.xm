@@ -355,7 +355,7 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
             gWCGLeaveStore[group] = [@{@"m": last ? [last mutableCopy] : [NSMutableSet set], @"r": [NSMutableSet set], @"p": [NSMutableSet set], @"c": @(tc), @"t0": @([[NSDate date] timeIntervalSince1970])} mutableCopy];
             dirty = YES; why = @"baseline";
             complete = last && tc && listN == tc;
-        }
+        } else why = @"nobase";   // 0.1-2y：每群每进程第一次也记一行
     } else {
         NSMutableSet *m = e[@"m"], *r = e[@"r"], *p = e[@"p"];
         if (!p) { p = [NSMutableSet set]; e[@"p"] = p; }
@@ -405,6 +405,18 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
                 [p removeAllObjects];
                 e[@"c"] = @(tc); dirty = YES;
                 why = @"report-pending";
+            } else if (tc == 1 && me) {   // 0.1-2y 第 3 项：只剩自己 = m 里除自己以外没报过的都走了（不用等列表）
+                NSMutableSet *miss = [m mutableCopy];
+                [miss removeObject:me];
+                missN = miss.count;
+                [miss minusSet:r];
+                repN = miss.count;
+                [r unionSet:miss];
+                leavers = [miss.allObjects sortedArrayUsingSelector:@selector(compare:)];
+                [m setSet:[NSSet setWithObject:me]];
+                [p removeAllObjects];
+                e[@"c"] = @(tc); dirty = YES;
+                why = repN ? @"report-solo" : @"already";
             } else if (!last) why = @"nolist";
             else {
                 NSMutableSet *miss = [m mutableCopy];
@@ -482,7 +494,7 @@ void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels) {
     }
     if (nums.count != 1) { WCGDiagOnChange([NSString stringWithFormat:@"leave title room=%@ n=0 why=%@", g, nums.count ? @"multi" : @"nonum"], nil); return; }
     NSUInteger n = [nums.anyObject unsignedIntegerValue];
-    if (n < 2) return;
+    if (n < 1) return;   // 0.1-2y 第 3 项：以前 n < 2 就丢 → 2 人群退到「测试(1)」（诊断 `subtitle labels=2 [(1) 17] [测试 17]`）一行 leave title / leave check 都没有
     BOOL changed = NO;
     os_unfair_lock_lock(&gWCGLeaveLock);
     WCGLeaveStoreLoadLocked();
@@ -510,7 +522,17 @@ void WCGLeaveRoomAppear(UIViewController *chat) {
     os_unfair_lock_lock(&gWCGLeaveLock);
     WCGLeaveStoreLoadLocked();
     baseN = [(NSSet *)gWCGLeaveStore[g][@"m"] count];
+    // 0.1-2y 第 3 项：还没有标题人数、记下的人数 c 也是 0 → 用 base（已存成员数）当人数，后面的列表 / 标题按它比；每群每进程一次 leave check src=appear
+    NSMutableDictionary *se = gWCGLeaveStore[g];
+    BOOL seed = se && baseN >= 1 && !gWCGLeaveTitleN[g].unsignedIntegerValue && ![se[@"c"] unsignedIntegerValue];
+    if (seed) se[@"c"] = @(baseN);
+    static NSMutableSet *checked = nil;
+    if (!checked) checked = [NSMutableSet set];
+    BOOL firstCheck = ![checked containsObject:g];
+    [checked addObject:g];
     os_unfair_lock_unlock(&gWCGLeaveLock);
+    if (seed) WCGLeaveStoreSaveSoon();
+    if (firstCheck) WCGLeaveCheck(@"appear", g, nil);
     static CFTimeInterval lastT = 0;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - lastT > 5) { lastT = now; WCGDiagLog([NSString stringWithFormat:@"leave room appear group=%@ base=%lu t=%.2f (refresh api unproven, not called)", g, (unsigned long)baseN, now]); }

@@ -622,7 +622,7 @@ void WCGGlobalAvatarRefresh(void);   // 0.1-2w：装钩子 + 窗口里的头像�
 BOOL WCGAtMeEnabled(void);
 BOOL WCGTitleMenuEnabled(void);   // 0.1-2x：tag 79（src/TitleMenu.xm）
 void WCGTitleMenuAttach(UIView *pill, UIViewController *vc);   // ChatGlass 建标题胶囊时调
-void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right);   // JumpLatest.xm 每次定位时调：@我胶囊底边放在 bottomY、右边对齐 right
+void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right, CGFloat (^between)(CGFloat y));   // 0.1-2y：between(@我胶囊上边−8 或 bottomY) 放微信新消息胶囊、返回它上边−8   // JumpLatest.xm 每次定位时调：@我胶囊底边放在 bottomY、右边对齐 right
 void WCGAtMeRemove(UIViewController *vc);
 NSIndexPath *WCGChatRowForSvrId(UIViewController *chatVC, UITableView *tv, long long svrId);   // src/QuoteLocate.xm（快速定位同一套）
 void WCGChatFlashRow(UITableView *tv, NSIndexPath *ip);

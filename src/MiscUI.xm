@@ -384,6 +384,47 @@ void WCGMediaCornerRefreshVisible(void) {
     } } @catch (__unused NSException *e) {}
 }
 %end
+// 0.1-2y 第 2 项：截图后留下的「阴影」= MMScreenShotWindow（设备诊断 `shot overlay t=0.3 … MMScreenShotWindow{{0,0},{440,956}} a=1.00`）。
+//   并进「隐藏转发截图」（tag 41）：开着时这个窗口 makeKeyAndVisible / setHidden:NO / layoutSubviews 后一律 hidden=YES、alpha=0；
+//   类不在 = 不装。开关关掉后下次 setHidden:NO / makeKeyAndVisible 把我们改的 alpha 换回 1。诊断 `shot window hidden`（每进程一次）。
+static char kWCGShotWinKey;
+static IMP gWCGShotWinOrigMKV, gWCGShotWinOrigHidden, gWCGShotWinOrigLayout;
+static void WCGShotWinApply(UIWindow *w) {
+    if (WCGHideScreenshotForwardEnabled()) {
+        if (!w.hidden) ((void (*)(id, SEL, BOOL))gWCGShotWinOrigHidden)(w, @selector(setHidden:), YES);
+        if (w.alpha > 0) w.alpha = 0;
+        objc_setAssociatedObject(w, &kWCGShotWinKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGDiagOnChange(@"shot window hidden", @"shot window hidden");
+    } else if (objc_getAssociatedObject(w, &kWCGShotWinKey)) {
+        w.alpha = 1;
+        objc_setAssociatedObject(w, &kWCGShotWinKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static void WCGShotWinMKV(UIWindow *self, SEL _cmd) {
+    ((void (*)(id, SEL))gWCGShotWinOrigMKV)(self, _cmd);
+    @try { WCGShotWinApply(self); } @catch (__unused NSException *e) {}
+}
+static void WCGShotWinSetHidden(UIWindow *self, SEL _cmd, BOOL h) {
+    BOOL on = NO;
+    @try { on = WCGHideScreenshotForwardEnabled(); } @catch (__unused NSException *e) {}
+    ((void (*)(id, SEL, BOOL))gWCGShotWinOrigHidden)(self, _cmd, on ? YES : h);
+    if (!h) { @try { WCGShotWinApply(self); } @catch (__unused NSException *e) {} }
+}
+static void WCGShotWinLayout(UIWindow *self, SEL _cmd) {
+    ((void (*)(id, SEL))gWCGShotWinOrigLayout)(self, _cmd);
+    @try { if (WCGHideScreenshotForwardEnabled() && (!self.hidden || self.alpha > 0)) WCGShotWinApply(self); } @catch (__unused NSException *e) {}
+}
+__attribute__((constructor)) static void WCGShotWinInit(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class c = objc_getClass("MMScreenShotWindow");
+        if (!c || ![c isSubclassOfClass:[UIWindow class]]) return;
+        NSString *how = nil;
+        gWCGShotWinOrigHidden = WCGHookOwnOrAdd(c, @selector(setHidden:), (IMP)WCGShotWinSetHidden, &how);
+        if (!gWCGShotWinOrigHidden) return;
+        gWCGShotWinOrigMKV = WCGHookOwnOrAdd(c, @selector(makeKeyAndVisible), (IMP)WCGShotWinMKV, &how);
+        gWCGShotWinOrigLayout = WCGHookOwnOrAdd(c, @selector(layoutSubviews), (IMP)WCGShotWinLayout, &how);
+    });
+}
 // ================= 0.1-2w 第 8 项：全局头像圆角（tag 77，WCGlowGlobalAvatarCorner，默认关）=================
 // 「圆角头像」（tag 43）只管聊天消息 cell 的头像。这个开关让同一个「头像圆角」值（WCGAvatarCornerRadius）也用在首页会话列表、通讯录、我、
 //   群成员列表、资料页……：只认已证实的类 MMHeadImageView（设备诊断 `chat more avatar v2 via=session:MMHeadImageView`、搜索卡片 / 我页头像一直在用），

@@ -786,6 +786,7 @@ static BOOL WCGSegRowOf(UIView *cell, UITableViewCell **tcOut, UITableView **tvO
 static char kWCGSegOneMapKey;   // 表格上：NSMutableDictionary 父消息指针 → 玻璃
 static char kWCGSegOneAtKey;    // 表格上：上次重算时间
 static char kWCGSegOneLogKey;   // 父消息上：上次记的签名
+static char kWCGSegInsetKey;    // 0.1-2y：父消息上：固定上 / 下边距 {t, b}
 BOOL gWCGSegOneUsed = NO;
 static void WCGSegOneUpdate(UITableView *tv) {
     NSMutableDictionary *map = objc_getAssociatedObject(tv, &kWCGSegOneMapKey);
@@ -852,12 +853,24 @@ static void WCGSegOneUpdate(UITableView *tv) {
         }
         CGFloat w = 0, xL = CGFLOAT_MAX, xR = -CGFLOAT_MAX;
         BOOL isSender = [d0[@"s"] boolValue];
+        // 0.1-2y 第 4 项：上 / 下边距固定（每条消息第一次看到首 / 尾段时记在父消息上，之后一直用；没看到过 = 6），
+        //   不再「首段看得见才减」——诊断高度跟着看得见的段数跳 419/424、209/221。
+        id pk = parents[k];
+        NSMutableDictionary *ins = pk ? objc_getAssociatedObject(pk, &kWCGSegInsetKey) : nil;
+        if (pk && !ins) { ins = [NSMutableDictionary dictionary]; objc_setAssociatedObject(pk, &kWCGSegInsetKey, ins, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        for (NSArray *en in ents) {
+            NSDictionary *d = en[2];
+            NSInteger idx = [d[@"i"] integerValue];
+            if (idx == 0 && !ins[@"t"] && d[@"ti"]) ins[@"t"] = d[@"ti"];
+            if (idx == n - 1 && !ins[@"b"] && d[@"bi"]) ins[@"b"] = d[@"bi"];
+        }
+        if (fIP) { top += ins[@"t"] ? [ins[@"t"] doubleValue] : 6; bot -= ins[@"b"] ? [ins[@"b"] doubleValue] : 6; }
         for (NSArray *en in ents) {
             NSDictionary *d = en[2];
             UIView *mc = en[0];
             NSInteger idx = [d[@"i"] integerValue];
-            if (idx == 0) top += [d[@"ti"] doubleValue];
-            if (idx == n - 1) bot -= [d[@"bi"] doubleValue];
+            if (!fIP && idx == 0) top += [d[@"ti"] doubleValue];
+            if (!fIP && idx == n - 1) bot -= [d[@"bi"] doubleValue];
             w = MAX(w, [d[@"w"] doubleValue]);
             CGRect xr = [mc convertRect:CGRectMake([d[@"x0"] doubleValue], 0, MAX(1, [d[@"x1"] doubleValue] - [d[@"x0"] doubleValue]), 1) toView:tv];
             xL = MIN(xL, CGRectGetMinX(xr)); xR = MAX(xR, CGRectGetMaxX(xr));

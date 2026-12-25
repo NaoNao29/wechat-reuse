@@ -1017,3 +1017,25 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 胶囊改字色：微信每次 setTitle 后我们再改一次，可能闪一下绿。
 - 退群 p 只在列表 ⊂ m 且数对得上时记；c 是旧值时（离线期间进出多次）可能不记 / 误记，上限 3 人；已报过的人不重复报。
 - 截图诊断不看开关，每个进程最多扫 3 次。
+
+## 0.1-2y（修补；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2x `4a7026a`）
+依据：诊断 `WCGlow-0.1-2-diag-8afed9a7f527`、截图 IMG_2980（新消息胶囊压在 @ 胶囊上）。
+
+| # | 改动 | 函数 / 文件 | 依据 | 可信度 |
+|---|---|---|---|---|
+| 1 | 微信「N条新消息」胶囊改**绝对定位**：transform 是单位时直接设 frame（幂等），右边 = 加号右边（= @我胶囊右边）；右侧一列从下往上 = @我胶囊 → 新消息胶囊（间距 8）→ 回到原位；@我胶囊不显示 / 单聊 = 新消息胶囊占它的位置。去掉 0.1-2x 的 transform 平移和 `WCGJumpPillUnmove` | `WCGJumpPillPlace`、`WCGJumpLayout`（JumpLatest.xm）；`WCGAtMeLayout` 多一个 `between` block 参数（AtMe.xm / WCG.h） | `pill stack dx=-18 dy=46 … dx=-540 dy=1380` = 平移每次累加 | 中高 |
+| 2 | 「隐藏转发截图」（tag 41）开着时藏 **MMScreenShotWindow**：钩 `makeKeyAndVisible` / `setHidden:` / `layoutSubviews`（`WCGHookOwnOrAdd`，类不在不装）→ hidden=YES、alpha=0；关掉后下次显示把 alpha 换回 1。删掉 0.1-2x 的 `shot overlay` 采样 | `WCGShotWin*`（MiscUI.xm）；ScreenshotAI.xm 删 `WCGShotSnap/OverlayDiff/OverlayInit` | `shot overlay t=0.3 … MMScreenShotWindow{{0,0},{440,956}} a=1.00` | 中（整个截图浮层都会藏，含 AI 入口） |
+| 3 | 退群监控：标题人数 **n=1 不再丢**（以前 `n < 2 return`）；标题人数 = 1 且知道自己 = m 里其他没报过的人直接报（`why=report-solo`，不等列表）；进群聊时没有标题人数且 c=0 → c = base（已存成员数），每群每进程一次 `leave check src=appear`；没有记录的群也记 `why=nobase` | `WCGLeaveTitleFromLabels`、`WCGLeaveCheck`、`WCGLeaveRoomAppear`（LeaveMonitor.xm） | `subtitle labels=2 [(1) 17] [测试 17]` 但 0 行 leave title / leave check | 高（原因），中（报出） |
+| 4 | 长消息一整块玻璃：via=rows 时框 = rectForRow(首段行)..rectForRow(尾段行) − 固定上 / 下边距（每条消息第一次见到首 / 尾段时记在父消息上 `kWCGSegInsetKey`，没见过 = 6），不再随看得见的段数跳 | `WCGSegOneUpdate`（Bubble.xm） | `seg one … 419/424`、`209/221` 随 vis 变 | 中高 |
+| 5 | 一次性 dump：核对触发条件都会走到——`me avatar dump` 本份诊断已有（MoreViewController / TextStateProfileTableView，头像 = `MMHeadImageView{{24,114},{72,72}}`）；`title menu api` 在第一次弹菜单时记（本份有 `title menu show`，dump 在环头被挤掉）；`media video tree` 在第一次处理 VideoMessageCellView 时记（本份有 `media corner cell=VideoMessageCellView`，同样被挤掉）。不改代码，靠 1 / 2 减少刷屏 | — | 诊断 | 中 |
+
+### 0.1-2y 诊断前缀
+- `pill stack frame= h=`（目标变了才记）、`pill stack skip why=anim`（一次）
+- `shot window hidden`（每进程一次）
+- `leave check … src=appear|title|… why=…|report-solo|nobase`（每群每进程第一次 + 变了）
+
+### 0.1-2y 风险 / 要真机看的
+- 新消息胶囊若是 Auto Layout 约束定位，微信下一次布局会改回，我们再设一次（可能闪）；微信在做 transform 动画时这次不动。
+- 藏 MMScreenShotWindow = 截图后右下角整个浮层（含 AI / 其他入口）都不出现。
+- report-solo：标题读成 (1) 就把其他已存成员报为退群；标题误读会误报（只认 ≥15pt、以「(数字)」结尾且唯一）。
+- c=base 种子：base 是旧成员集合大小，可能比真实人数旧；只在 c=0 时用。

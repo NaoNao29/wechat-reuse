@@ -293,9 +293,9 @@ static void WCGAtMeMarkSeen(WCGAtMeState *st) {
     }
 }
 
-void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right) {
-    if (!vc.isViewLoaded) return;
-    if (!WCGAtMeEnabled()) { WCGAtMeRemove(vc); return; }
+void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right, CGFloat (^between)(CGFloat y)) {
+    if (!vc.isViewLoaded) { if (between) between(bottomY); return; }
+    if (!WCGAtMeEnabled()) { WCGAtMeRemove(vc); if (between) between(bottomY); return; }
     if (!gWCGAtMeHandled) gWCGAtMeHandled = [NSMutableSet set];
     WCGAtMeState *st = objc_getAssociatedObject(vc, &kWCGAtMeStateKey);
     if (!st) {
@@ -309,7 +309,7 @@ void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFlo
         st.isGroup = [g hasSuffix:@"@chatroom"] ? 1 : -1;
         st.room = g;
     }
-    if (st.isGroup < 0) return;
+    if (st.isGroup < 0) { if (between) between(bottomY); return; }   // 0.1-2y：单聊也放新消息胶囊
     st.table = tv;
     UIView *iv = vc.view;
     CFTimeInterval now = CACurrentMediaTime();
@@ -333,7 +333,10 @@ void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFlo
         if (!CGRectEqualToRect(st.pill.frame, r)) { if (st.pill.alpha < 0.01) [UIView performWithoutAnimation:^{ st.pill.frame = r; }]; else st.pill.frame = r; }
         y = CGRectGetMinY(r) - 8;
     }
-    WCGAtMeShow(st.pill, newest != nil && y > iv.safeAreaInsets.top + 60, iv);
+    BOOL atShow = newest != nil && y > iv.safeAreaInsets.top + 60;
+    WCGAtMeShow(st.pill, atShow, iv);
+    if (!atShow) y = bottomY;   // 0.1-2y：@我胶囊不显示 → 新消息胶囊占它的位置
+    if (between) y = between(y);
     // 回到原位
     BOOL wantBack = st.hasSaved && now - st.backAt < 30;
     if (st.hasSaved && !wantBack) st.hasSaved = NO;
