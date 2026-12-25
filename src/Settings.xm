@@ -360,6 +360,7 @@ static NSString *WCGBubbleTextColorDetail(BOOL dark) {
 // 0.1-2o：消息时间设置行的说明文字
 static NSArray<NSString *> *WCGMsgTimePosNames(void) { return @[@"消息旁边", @"头像上方", @"头像下方"]; }
 static NSArray<NSString *> *WCGSysTimeModeNames(void) { return @[@"不改", @"隐藏", @"移除"]; }   // 0.1-2p
+static NSArray<NSString *> *WCGQuoteArrowLabelPosNames(void) { return @[@"线中间", @"箭头内侧"]; }   // 0.1-2r
 static NSArray<NSString *> *WCGMsgTimeFormatPresets(void) { return @[@"HH:mm", @"HH:mm:ss", @"M月d日 HH:mm", @"yyyy-MM-dd HH:mm"]; }
 static NSString *WCGMsgTimeColorDetail(void) {
     NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyMsgTimeColor];
@@ -435,6 +436,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"引用液态玻璃", @"i": @"quote.bubble", @"c": teal, @"tag": @70, @"key": kWCGKeyQuoteGlass, @"on": ^BOOL { return WCGQuoteGlassEnabled(); }},
             // 0.1-2o：从回复气泡侧边往下拐进引用块的细 L 形箭头 + 小字「回复」（颜色跟引用文字，不挡点按），默认关
             @{@"k": @"sw", @"t": @"引用「回复」箭头", @"i": @"arrow.turn.down.right", @"c": teal, @"tag": @71, @"key": kWCGKeyQuoteArrow, @"on": ^BOOL { return WCGQuoteArrowEnabled(); }},
+            // 0.1-2r：「回复」放横线中间（─ 回复 →）或箭头「[」里面（竖线内侧、横线上方）
+            @{@"k": @"nav", @"t": @"回复位置", @"i": @"text.alignleft", @"c": teal, @"sel": @"wcgShowQuoteArrowLabelPosPicker",
+              @"detail": ^NSString * { return WCGQuoteArrowLabelPosNames()[(NSUInteger)WCGQuoteArrowLabelPos()]; }, @"dep": ^BOOL { return WCGQuoteArrowEnabled(); }},
             // 0.1-2o：每条消息显示发送时间（位置 / 格式 / 颜色 / 字号），默认关；微信居中的时间条不动
             @{@"k": @"sw", @"t": @"消息显示时间", @"i": @"clock", @"c": teal, @"tag": @72, @"key": kWCGKeyMsgTime, @"on": ^BOOL { return WCGMsgTimeEnabled(); }},
             @{@"k": @"nav", @"t": @"消息时间位置", @"i": @"arrow.left.and.right", @"c": teal, @"sel": @"wcgShowMsgTimePosPicker",
@@ -1184,6 +1188,21 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     for (NSUInteger i = 0; i < names.count; i++) {
         [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WCGSetPref(kWCGKeyMsgTimePos, i ? @(i) : nil);
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// 0.1-2r：引用「回复」字的位置
+- (void)wcgShowQuoteArrowLabelPosPicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"回复位置" message:@"引用「回复」箭头上的字" preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray *names = WCGQuoteArrowLabelPosNames();
+    for (NSUInteger i = 0; i < names.count; i++) {
+        [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(kWCGKeyQuoteArrowLabelPos, i ? @(i) : nil);
             [weakSelf.tableView reloadData];
             WCGMsgCellsRelayoutVisible();
         }]];

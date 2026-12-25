@@ -617,6 +617,7 @@ void WCGCardGlassApply(UIView *cell);
 // src/QuoteDecor.xm：引用块玻璃 / 「回复」箭头
 BOOL WCGQuoteGlassEnabled(void);   // tag 70
 BOOL WCGQuoteArrowEnabled(void);   // tag 71
+NSInteger WCGQuoteArrowLabelPos(void);   // 0.1-2r：「回复」位置 0 线中间 / 1 箭头内侧
 void WCGQuoteDecorApply(UIView *cell);
 CGRect WCGQuoteArrowRectInCell(UIView *cell);   // 0.1-2p：「回复」箭头 + 字的外框（cell 坐标），没画 = CGRectNull（消息时间让开用）
 // src/MsgTime.xm：每条消息的时间

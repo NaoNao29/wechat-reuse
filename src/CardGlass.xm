@@ -600,7 +600,149 @@ static Class WCGTingClass(void) {
     if (!looked) { looked = YES; c = objc_getClass("TingSharedAudioView"); }
     return c;
 }
+// 0.1-2r：玻璃开着时卡片看得清——设备（WCGlow-0.1-2-diag-5ca6ff8c8866 + IMG_2916）：玻璃出来了但直角、歌名 / 歌手 / 播放键是白的（原来压在棕底上），
+//   浅色玻璃上看不见。TingSharedAudioView ivar（dump 证实）：_imageView（封面）、_titleLabel / _subtitleLabel（MMUILabel）、_contentView（棕底）、
+//   _chatBubbleView / _arrowView（UIImageView）。开着：歌名 labelColor、歌手 secondaryLabelColor；播放键（子视图里类名 TingSharePlayButton）tintColor = labelColor，
+//   它是 UIButton 时 normal / selected 的图（有图才）换成模板图，里面别的 UIImageView 有图才换模板图；卡片 layer.cornerRadius = 气泡玻璃同半径
+//   （WCGTingCardRadius = min(气泡圆角, 高/2)）+ masksToBounds；封面 cornerRadius = max(卡片半径 − 封面到卡片边最近距离, 4) + masksToBounds；
+//   _chatBubbleView / _arrowView alpha 0。原值都记在 TingSharedAudioView 上（视图弱引用 → 原值，只记第一次），关掉 / 换 cell 全换回。
+// 诊断：`music fit title= sub= play= r= coverR=`（变了记）。
+static char kWCGTingFitKey;   // TingSharedAudioView 上：NSMapTable 视图(weak) → NSMutableDictionary 原值（tc / tint / cr / mtb / a / imgs / ivimg）
+static CGFloat WCGTingCardRadius(UIView *ting) { return MAX(0, MIN(WCGBubbleCornerRadius(), ting.bounds.size.height / 2.0)); }
+static id WCGTingIvarView(UIView *ting, const char *name) {
+    Ivar iv = class_getInstanceVariable([ting class], name);
+    const char *t = iv ? ivar_getTypeEncoding(iv) : NULL;
+    if (!t || t[0] != '@') return nil;
+    id v = nil;
+    @try { v = object_getIvar(ting, iv); } @catch (__unused NSException *e) { v = nil; }
+    return ([v isKindOfClass:[UIView class]] && [(UIView *)v isDescendantOfView:ting]) ? v : nil;
+}
+static NSMutableDictionary *WCGTingFitOrig(NSMapTable *m, UIView *x) {
+    NSMutableDictionary *d = [m objectForKey:x];
+    if (!d) { d = [NSMutableDictionary dictionary]; [m setObject:d forKey:x]; }
+    return d;
+}
+static UIView *WCGTingPlayButton(UIView *ting) {
+    NSMutableArray *q = [NSMutableArray arrayWithArray:ting.subviews];
+    NSUInteger i = 0;
+    while (i < q.count && i < 80) {
+        UIView *x = q[i++];
+        if (WCGClassNameHas([x class], @"PlayButton", 0)) return x;
+        [q addObjectsFromArray:x.subviews];
+    }
+    return nil;
+}
+static void WCGTingFitRestore(UIView *ting) {
+    NSMapTable *m = objc_getAssociatedObject(ting, &kWCGTingFitKey);
+    if (!m) return;
+    for (UIView *x in [[m keyEnumerator] allObjects]) {
+        NSDictionary *d = [m objectForKey:x];
+        id v;
+        if ((v = d[@"tc"]) && [x isKindOfClass:[UILabel class]]) ((UILabel *)x).textColor = [v isKindOfClass:[UIColor class]] ? v : nil;
+        if ((v = d[@"tint"])) x.tintColor = [v isKindOfClass:[UIColor class]] ? v : nil;
+        if ((v = d[@"cr"])) x.layer.cornerRadius = [v doubleValue];
+        if ((v = d[@"mtb"])) x.layer.masksToBounds = [v boolValue];
+        if ((v = d[@"a"])) x.alpha = [v doubleValue];
+        if ((v = d[@"imgs"]) && [x isKindOfClass:[UIButton class]]) for (NSNumber *stN in (NSDictionary *)v) [(UIButton *)x setImage:((NSDictionary *)v)[stN] forState:(UIControlState)stN.unsignedIntegerValue];
+        if ((v = d[@"ivimg"]) && [x isKindOfClass:[UIImageView class]] && [v isKindOfClass:[UIImage class]]) ((UIImageView *)x).image = v;
+    }
+    objc_setAssociatedObject(ting, &kWCGTingFitKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void WCGTingFitApply(UIView *ting) {
+    NSMapTable *m = objc_getAssociatedObject(ting, &kWCGTingFitKey);
+    if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(ting, &kWCGTingFitKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    NSString *tS = @"-", *sS = @"-", *pS = @"-";
+    // 歌名 / 歌手
+    UILabel *tl = WCGTingIvarView(ting, "_titleLabel"), *sub = WCGTingIvarView(ting, "_subtitleLabel");
+    if ([tl isKindOfClass:[UILabel class]]) {
+        NSMutableDictionary *d = WCGTingFitOrig(m, tl);
+        if (!d[@"tc"]) d[@"tc"] = tl.textColor ?: [NSNull null];
+        if (![tl.textColor isEqual:[UIColor labelColor]]) tl.textColor = [UIColor labelColor];
+        tS = @"label";
+    }
+    if ([sub isKindOfClass:[UILabel class]]) {
+        NSMutableDictionary *d = WCGTingFitOrig(m, sub);
+        if (!d[@"tc"]) d[@"tc"] = sub.textColor ?: [NSNull null];
+        if (![sub.textColor isEqual:[UIColor secondaryLabelColor]]) sub.textColor = [UIColor secondaryLabelColor];
+        sS = @"secondaryLabel";
+    }
+    // 播放键
+    UIView *pb = WCGTingPlayButton(ting);
+    if (pb) {
+        NSMutableDictionary *d = WCGTingFitOrig(m, pb);
+        if (!d[@"tint"]) d[@"tint"] = pb.tintColor ?: [NSNull null];
+        if (![pb.tintColor isEqual:[UIColor labelColor]]) pb.tintColor = [UIColor labelColor];
+        NSUInteger nimg = 0;
+        UIImageView *own = nil;
+        if ([pb isKindOfClass:[UIButton class]]) {
+            UIButton *b = (UIButton *)pb;
+            own = b.imageView;
+            NSMutableDictionary *imgs = d[@"imgs"];   // 状态 → 微信最近一次给的原图（播放 / 暂停换图时跟着更新）
+            if (!imgs) { imgs = [NSMutableDictionary dictionary]; d[@"imgs"] = imgs; }
+            for (NSNumber *stN in @[@(UIControlStateNormal), @(UIControlStateSelected)]) {
+                UIControlState st = (UIControlState)stN.unsignedIntegerValue;
+                UIImage *im = [b imageForState:st];
+                if (!im) continue;
+                if (st != UIControlStateNormal && im == [b imageForState:UIControlStateNormal]) continue;   // 没单独设的状态不碰
+                if (im.renderingMode != UIImageRenderingModeAlwaysTemplate) {
+                    imgs[stN] = im;
+                    [b setImage:[im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:st];
+                }
+                nimg++;
+            }
+        }
+        NSMutableArray *q = [NSMutableArray arrayWithArray:pb.subviews];
+        NSUInteger i = 0;
+        while (i < q.count && i < 40) {
+            UIView *x = q[i++];
+            [q addObjectsFromArray:x.subviews];
+            if (x == own || ![x isKindOfClass:[UIImageView class]]) continue;
+            UIImageView *iv = (UIImageView *)x;
+            if (!iv.image) continue;
+            if (iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) {
+                NSMutableDictionary *dd = WCGTingFitOrig(m, iv);
+                dd[@"ivimg"] = iv.image;   // 微信最近一次给的原图
+                iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            }
+            nimg++;
+        }
+        pS = [NSString stringWithFormat:@"%@:%@:img%lu", NSStringFromClass([pb class]), [pb isKindOfClass:[UIButton class]] ? @"btn" : @"view", (unsigned long)nimg];
+    }
+    // 卡片圆角（和玻璃同半径）
+    CGFloat r = WCGTingCardRadius(ting);
+    {
+        NSMutableDictionary *d = WCGTingFitOrig(m, ting);
+        if (!d[@"cr"]) { d[@"cr"] = @(ting.layer.cornerRadius); d[@"mtb"] = @(ting.layer.masksToBounds); }
+        if (fabs(ting.layer.cornerRadius - r) > 0.01) ting.layer.cornerRadius = r;
+        if (!ting.layer.masksToBounds) ting.layer.masksToBounds = YES;
+        if (@available(iOS 13.0, *)) { if (ting.layer.cornerCurve != kCACornerCurveContinuous) ting.layer.cornerCurve = kCACornerCurveContinuous; }
+    }
+    // 封面
+    CGFloat coverR = -1;
+    UIView *cover = WCGTingIvarView(ting, "_imageView");
+    if (cover && !cover.hidden && cover.bounds.size.width >= 8) {
+        CGRect cf = [cover convertRect:cover.bounds toView:ting];
+        CGSize B = ting.bounds.size;
+        CGFloat inset = MAX(0, MIN(MIN(CGRectGetMinX(cf), CGRectGetMinY(cf)), MIN(B.width - CGRectGetMaxX(cf), B.height - CGRectGetMaxY(cf))));
+        coverR = MIN(MAX(r - inset, 4), MIN(cf.size.width, cf.size.height) / 2.0);
+        NSMutableDictionary *d = WCGTingFitOrig(m, cover);
+        if (!d[@"cr"]) { d[@"cr"] = @(cover.layer.cornerRadius); d[@"mtb"] = @(cover.layer.masksToBounds); }
+        if (fabs(cover.layer.cornerRadius - coverR) > 0.01) cover.layer.cornerRadius = coverR;
+        if (!cover.layer.masksToBounds) cover.layer.masksToBounds = YES;
+    }
+    // 气泡底图 / 尖角
+    for (NSString *nm in @[@"_chatBubbleView", @"_arrowView"]) {
+        UIView *x = WCGTingIvarView(ting, nm.UTF8String);
+        if (!x || x == cover || WCGPinIsInvisible(x)) continue;
+        NSMutableDictionary *d = WCGTingFitOrig(m, x);
+        if (!d[@"a"]) d[@"a"] = @(x.alpha);
+        if (x.alpha > 0) x.alpha = 0;
+    }
+    NSString *k = [NSString stringWithFormat:@"music fit title=%@ sub=%@ play=%@ r=%.1f coverR=%.1f", tS, sS, pS, r, coverR];
+    WCGDiagOnChange(k, [k stringByAppendingFormat:@" card=%@ cover=%@", NSStringFromCGRect(ting.bounds), cover ? NSStringFromCGRect([cover convertRect:cover.bounds toView:ting]) : @"-"]);
+}
 static void WCGTingRestore(UIView *ting) {
+    WCGTingFitRestore(ting);
     NSMapTable *m = objc_getAssociatedObject(ting, &kWCGTingMapKey);
     for (UIView *x in [[m keyEnumerator] allObjects]) {
         id how = [m objectForKey:x];
@@ -630,7 +772,7 @@ static void WCGTingDumpOnce(UIView *ting) {
 }
 // 开 / 关；返回动过的个数（含以前动过的），views = 种类清单
 static NSUInteger WCGTingTintApply(UIView *ting, BOOL on, NSString **views) {
-    if (!on) { if (objc_getAssociatedObject(ting, &kWCGTingMapKey) || objc_getAssociatedObject(ting, &kWCGTingLayerKey)) WCGTingRestore(ting); return 0; }
+    if (!on) { if (objc_getAssociatedObject(ting, &kWCGTingMapKey) || objc_getAssociatedObject(ting, &kWCGTingLayerKey) || objc_getAssociatedObject(ting, &kWCGTingFitKey)) WCGTingRestore(ting); return 0; }
     CGRect B = ting.bounds;
     if (B.size.width < 40 || B.size.height < 30) return 0;
     NSMapTable *m = objc_getAssociatedObject(ting, &kWCGTingMapKey);
@@ -662,6 +804,7 @@ static NSUInteger WCGTingTintApply(UIView *ting, BOOL on, NSString **views) {
         }
     }
     if (views) *views = vs;
+    @try { WCGTingFitApply(ting); } @catch (__unused NSException *e) {}   // 0.1-2r：字 / 播放键看得清、圆角
     return n;
 }
 // 玻璃放进 TingSharedAudioView 最底下，区 = bounds
@@ -679,7 +822,7 @@ static void WCGTingGlassPlace(UIView *cell, UIView *ting) {
         objc_setAssociatedObject(cell, &kWCGCardGlassKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (ting.subviews.firstObject != g) [ting insertSubview:g atIndex:0];
     WCGSetFrameIfNeeded(g, ting.bounds);
-    CGFloat rad = ting.layer.cornerRadius > 0.5 ? ting.layer.cornerRadius : (ting.superview.layer.cornerRadius > 0.5 ? ting.superview.layer.cornerRadius : MIN(WCGBubbleCornerRadius(), ting.bounds.size.height / 2.0));
+    CGFloat rad = WCGTingCardRadius(ting);   // 0.1-2r：和卡片同半径（卡片自己也切这个圆角）
     if (fabs(g.layer.cornerRadius - rad) > 0.01) g.layer.cornerRadius = rad;
 }
 static void WCGTingDiag(UIView *ting, NSUInteger n, NSString *views) {
@@ -692,13 +835,19 @@ static void WCGTingHookLayout(UIView *self, SEL _cmd) {
     if (gWCGTingOrigLayout) ((void (*)(id, SEL))gWCGTingOrigLayout)(self, _cmd);
     @try {
         BOOL on = WCGMusicGlassEnabled();
-        if (!on && !objc_getAssociatedObject(self, &kWCGTingMapKey) && !objc_getAssociatedObject(self, &kWCGTingLayerKey)) return;
+        if (!on && !objc_getAssociatedObject(self, &kWCGTingMapKey) && !objc_getAssociatedObject(self, &kWCGTingLayerKey) && !objc_getAssociatedObject(self, &kWCGTingFitKey)) return;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         NSString *views = nil;
         NSUInteger n = WCGTingTintApply(self, on, &views);
         if (on) {
-            for (UIView *x in self.subviews) if (x.tag == kWCGTagMusicGlass) { if (self.subviews.firstObject != x) [self insertSubview:x atIndex:0]; WCGSetFrameIfNeeded(x, self.bounds); break; }
+            for (UIView *x in self.subviews) if (x.tag == kWCGTagMusicGlass) {
+                if (self.subviews.firstObject != x) [self insertSubview:x atIndex:0];
+                WCGSetFrameIfNeeded(x, self.bounds);
+                CGFloat rad = WCGTingCardRadius(self);
+                if (fabs(x.layer.cornerRadius - rad) > 0.01) x.layer.cornerRadius = rad;
+                break;
+            }
         }
         [CATransaction commit];
         if (on && self.window) WCGTingDiag(self, n, views);

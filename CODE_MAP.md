@@ -841,3 +841,26 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 系统时间移除：要重进聊天；若仍有空当，多半是 section 间距（`sectionHeight`）——下一轮看 `sys time remove via=` 是否两条都出现。
 - 音乐卡片：棕底若不在 TingSharedAudioView 直接子视图（更深 / sublayer），`music tint cleared n=0` + dump；封面若恰好铺满整卡会被当底图藏掉（宽高比 ≈1 且高 = 卡高时不藏）。
 
+
+## 0.1-2r（修补 + 1 个新设置；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2q `e42bc98`）
+依据设备诊断 `WCGlow-0.1-2-diag-5ca6ff8c8866.txt` + 截图 IMG_2917（用户手绘：引用块左边再往右、箭头更长、尖到新左边）/ IMG_2916（音乐卡片）/ IMG_2918（0.1-2q 收窄后图片引用的缩略图压住「老实…」）/ IMG_2910（「回复」在箭头里面）。3 个功能提交 + 本文档提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。设备证实过的难路（气泡 / 退群颜色 v2、表情冻结、输入栏长高、置顶横幅、搜索面板、右边缘返回、文件卡片玻璃、**系统时间移除**（设备 h 44→0.01））**没改**。没有新钩子；只用 UIKit 公开 API 和 dump 证实过的 ivar（`_richTextView` / `_thumbImageView` / `_titleLabel` / `_subtitleLabel` / `_imageView` / `_chatBubbleView` / `_arrowView`，都核对类型编码 `@` + isKindOfClass + 在视图树里）。
+
+| 项 | 文件 / 函数 | 改了什么 | 可信度 |
+|---|---|---|---|
+| 1 引用块固定让 36pt | src/QuoteDecor.xm `WCGQuoteShiftApply`（重写）、`WCGQuotePlan`（重写）、`WCGQuoteTextKind`（自定义画字 UILabel → `rich`）、`WCGQuoteTextRelayout`（rich 分支）、`WCGQuoteLabelReassign`、`WCGQuoteThumbOf` / `WCGQuoteThumbBase` / `WCGQuoteThumbNew`、`WCGQuoteMainText`、`WCGQuoteContentFits`、`WCGQuoteMoveRoom`、`WCGQuoteForceMove(Why)`；删 `WCGQuoteShiftWantExtra` / extra | D = `kWCGQuoteInset` 36（引用块宽 ≥ `kWCGQuoteMinW` 80，不够减 D）。选法：短引用（主文字 sizeThatFits:(10000, 高) 自然宽 ≤ 现宽 + 1）且余量 ≥ D → **整块挪 D**（move why=fits）；否则 **narrow**：对方左边右收、自己右边左收；文字保留原 12pt 边距收宽；RichTextView（设备：`RichTextView<MMCPLabel<MMUILabel<UILabel` custom=1）走 rich：numberOfLines 2、尾部省略、preferredMaxLayoutWidth = 新宽、重新赋自己的内容（attributedText 有字 → copy；否则 text 有字 → copy；都没字不赋——设备 dump 里 attr=0、text 读不到，**多半是不赋**，靠 frame 变化 + setNeedsLayout/Display 重排）、核对 sizeThatFits:(新宽, 10000).width ≤ 新宽 + 1 或 textRectForBounds 宽 ≤ 新宽 + 1。收完防重入（`gWCGQInLayout`，入口也查）`[refer setNeedsLayout]; [refer layoutIfNeeded]` 一次，微信 layoutSubviews 改回的子视图重新套（`quote reflow wx`）；之后每次 cell 布局核对，连着改回 > 2 次 / 1 秒内同一引用块重算 > 6 次 → 换回、记住这个原 frame 以后整块挪（`quote reflow loop`，fail-safe）。**缩略图**（`_thumbImageView` 看得见、≥8×8）：保留原右边距靠右；和它竖直重叠的文字右边 ≤ 缩略图新左边 − 8pt（没超出新宽但会被挪过来的缩略图压到的文字 / 容器里的文字也核对）；文字 < 40pt → 这条不收（move）。narrow 不行照旧整块挪 min(D, 余量)（余量 = 镜像「气泡最远边」） | 选法 / 缩略图规则：高（纯几何）；RichTextView 按新宽画字：**中**（它自己排版，靠 frame + 重新赋内容；`quote reflow … ok=` 是它自己报的尺寸，看截图确认）；微信 layoutSubviews 会不会改回：已兜（`quote reflow wx reset=`） |
+| 1 箭头 | src/QuoteDecor.xm `WCGQuoteArrowApply`（重写几何） | 箭头尖 = 引用块新边（对方 minX / 自己 maxX），ys = 气泡竖直中线，y1 = 引用块竖直中线。「回复」不再放横线上 / 下方：线中间放不下 → 竖线往外伸到够（tip − 要的长度）；伸进头像那一列且头像和竖线竖直重叠 → 起点 ys 降到头像下 3pt（≤ 气泡底 − 6，y1 − ys ≥ 8），不行不伸、不显示字（label=none）。引用块挪不够 D（move 余量小）时就靠这个。外框照旧记在容器上给消息时间让开 | 中高（按 diag 坐标：对方长引用 narrow 后 tip=101、x=58、span 36 ≥ 28 → inline；自己短引用挪 36 后同样够） |
+| 2 「回复位置」设置 | 键 `WCGlowQuoteArrowLabelPos`（`kWCGKeyQuoteArrowLabelPos`）；`WCGQuoteArrowLabelPos()`（WCG.h）；src/Settings.xm「聊天页」组引用「回复」箭头下面一行 nav「回复位置」→ `wcgShowQuoteArrowLabelPosPicker`（线中间 / 箭头内侧），71 关着变灰 | 0 线中间（默认）：横线中间、竖直居中，两边断线 3pt（─ 回复 →）。1 箭头内侧（照 IMG_2910）：竖线内侧 3pt、横线上方 2pt（maxY = y1 − 2），不碰气泡 / 引用块 / 头像、远边 ≤ 箭头根 − 1，横线不断、带箭头；放不下先伸竖线，再不行不显示。自己的消息镜像。签名带设置值，改了立刻重画 | 高（几何） |
+| 3 音乐卡片看得清 + 圆角 | src/CardGlass.xm `WCGTingFitApply` / `WCGTingFitRestore`、`WCGTingCardRadius`、`WCGTingIvarView`、`WCGTingPlayButton`；`WCGTingTintApply` 末尾调；`WCGTingRestore` 先调 Restore；`WCGTingGlassPlace` / 钩子里玻璃半径改用 `WCGTingCardRadius` | 开关 69 开着：歌名 labelColor、歌手 secondaryLabelColor；播放键（类名含 PlayButton）tintColor = labelColor，UIButton 的 normal / 单独设过的 selected 图（有图才）换模板图，里面其它 UIImageView 有图才换模板；卡片 layer.cornerRadius = min(气泡圆角, 高/2)（连续曲线）+ masksToBounds，玻璃同半径；封面 cornerRadius = max(卡片半径 − 封面到卡片边最近距离, 4)（≤ 边长/2）+ masksToBounds；`_chatBubbleView` / `_arrowView` alpha 0（被钉隐身的跳过）。原值（视图弱引用 → 原值；按钮 / 图片记微信最近给的原图）记在 TingSharedAudioView 上，关掉 / 换 cell 全换回 | 字色 / 圆角 / 封面：高（ivar dump 证实，UIKit API）；播放键：中（类型没 dump，若它自己用 layer 画图标，tintColor 不起作用——看 `music fit play=` 的 btn/view 和 imgN） |
+
+### 0.1-2r 诊断前缀（同样内容只记一次）
+- `quote shift side= mode=narrow|move|none d=<D 或实际挪的 pt> ok=1 fixed= n= texts=<类:种类:核对> fits= nat= wx=kept|reappliedN orig= set= refer=`；`quote shift fallback side= why=fits|narrow<80|loop|recheckFailed|<类>:thumbText<40|tooNarrow|stillWide|noRoom|… shift= room= limit= d= nat=`。
+- `quote reflow side= w=<新文字宽> fit=<sizeThatFits 宽> lines=<估的行数> ok=`（后面 fitH= tr= as=attr|text|none cls= h=）；`quote reflow wx side= reset= ok=`；`quote reflow loop side= n= [fresh=1]`；`quote shift recheck failed side= why=`。
+- `quote thumb side= thumb=<缩略图新 frame（引用块坐标）> text=<主文字宽> mode=`（后面 why= textFrame=）。
+- `quote arrow side= ok=1 label=inline|inside|none pos=0|1 col= refer= bubble=(via) quote= avatar= x= edge= tip= ys= y1= span= req= stub=0|1 lf=`；`ok=0 why=nobubble|overlap|noroom`。
+- `music fit title=label|- sub=secondaryLabel|- play=<类>:btn|view:img<n>|- r= coverR=`（后面 card= cover=）。
+
+### 0.1-2r 风险 / 要真机看的
+- RichTextView 若完全按自己缓存的排版画（不看 bounds）：narrow 后文字仍按原宽画、被 clips 切——`quote reflow ok=1` 但截图被切 → 下一轮回传截图 + 诊断，再考虑改成默认 move（代码里保留了 move 路径，只要让 narrow 失败即可）。
+- 「内容放得下」靠 RichTextView 的 sizeThatFits；如果它返回的总是 bounds 宽（不是自然宽），所有引用都会判成放得下 → 有余量就挪、没余量才收（`fits= nat=` 看得出）。
+- 竖线往外伸进头像列时起点降到头像下面，「[」上面那段横线会贴着头像下沿过；消息时间（头像下方）会照外框让开。
+- 卡片 masksToBounds 后，伸出卡片外的东西（评审角标 `_reviewBadgeView` 若在外面）会被切。
