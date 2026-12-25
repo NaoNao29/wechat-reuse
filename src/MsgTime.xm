@@ -222,10 +222,72 @@ static void WCGSysTimeRemoveDump(void) {
     }
     WCGDiagLog(ms);
 }
+// 0.1-2q：移除（模式 2）= 时间条行高收起。设备 dump（WCGlow-0.1-2-diag-726cef0e5aa7）证实：
+//   -[ChatTimeViewModel measure:]  {CGSize=dd}32@0:8{CGSize=dd}16（ChatTimeViewModel 自己的）
+//   -[BaseChatViewModel rowHeight] d16@0:8（ChatTimeViewModel 继承来的）
+// 钩法（WCGHookOwnOrAdd，先核对类存在 + 类型编码）：measure: 是 ChatTimeViewModel 自己的 → MSHookMessageEx；rowHeight 是继承的 → 只给 ChatTimeViewModel
+//   class_addMethod（父类 BaseChatViewModel 和别的消息 vm 不受影响），实现里再核对 isKindOfClass:ChatTimeViewModel。
+// 模式 2 时 measure: 返回 (原宽, 0.01)、rowHeight 返回 0.01（不用 0：避免「0 = 还没量」被反复重量）；别的模式调原实现。
+// 微信会缓存行高 → 改模式后重进聊天生效。隐藏子视图那条路照旧（行高收起后时间条也不会露出来）。
+// 量高可能在后台线程跑：钩子里只做算术 + 读缓存偏好，诊断丢回主线程（WCGDiagOnChange 不是线程安全的），每次模式变化各记一次。
+static const CGFloat kWCGSysTimeRemovedH = 0.01;
+static IMP gWCGSTOrigMeasure = NULL, gWCGSTOrigRowHeight = NULL;
+static Class gWCGSTVMClass = Nil;
+static void WCGSysTimeDiagAsync(NSString *via, double h, NSInteger mode) {
+    static int64_t lastGen[2] = {-1, -1};
+    int idx = [via isEqualToString:@"measure"] ? 0 : 1;
+    int64_t g = __atomic_load_n(&gWCGPrefGen, __ATOMIC_ACQUIRE);   // 偏好代号变了（改过模式）才再记
+    if (__atomic_load_n(&lastGen[idx], __ATOMIC_ACQUIRE) == g) return;
+    __atomic_store_n(&lastGen[idx], g, __ATOMIC_RELEASE);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WCGDiagOnChange([NSString stringWithFormat:@"sys time remove via=%@ mode=%ld", via, (long)mode],
+                        [NSString stringWithFormat:@"sys time remove via=%@ mode=%ld h=%.2f->%.2f", via, (long)mode, h, mode == 2 ? kWCGSysTimeRemovedH : h]);
+    });
+}
+static CGSize WCGSTHookMeasure(id self, SEL _cmd, CGSize arg) {
+    CGSize r = gWCGSTOrigMeasure ? ((CGSize (*)(id, SEL, CGSize))gWCGSTOrigMeasure)(self, _cmd, arg) : arg;
+    NSInteger mode = WCGSysTimeMode();
+    if (mode == 2) { WCGSysTimeDiagAsync(@"measure", r.height, mode); return CGSizeMake(arg.width, kWCGSysTimeRemovedH); }
+    return r;
+}
+static double WCGSTHookRowHeight(id self, SEL _cmd) {
+    double h = gWCGSTOrigRowHeight ? ((double (*)(id, SEL))gWCGSTOrigRowHeight)(self, _cmd) : 0;
+    NSInteger mode = WCGSysTimeMode();
+    if (mode == 2 && gWCGSTVMClass && [self isKindOfClass:gWCGSTVMClass]) { WCGSysTimeDiagAsync(@"rowHeight", h, mode); return kWCGSysTimeRemovedH; }
+    return h;
+}
+void WCGSysTimeHooksInstall(void) {
+    static BOOL done = NO;
+    if (done) return;
+    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ WCGSysTimeHooksInstall(); }); return; }
+    done = YES;
+    Class c = objc_getClass("ChatTimeViewModel");
+    if (!c) { WCGDiagLog(@"sys time remove hooks: no ChatTimeViewModel class"); return; }
+    gWCGSTVMClass = c;
+    NSMutableString *ms = [NSMutableString stringWithString:@"sys time remove hooks:"];
+    SEL sm = NSSelectorFromString(@"measure:"), sr = NSSelectorFromString(@"rowHeight");
+    Method mm = class_getInstanceMethod(c, sm), mr = class_getInstanceMethod(c, sr);
+    const char *em = mm ? method_getTypeEncoding(mm) : NULL, *er = mr ? method_getTypeEncoding(mr) : NULL;
+    NSString *how = nil;
+    if (em && strncmp(em, "{CGSize=dd}", 11) == 0 && method_getNumberOfArguments(mm) == 3) {
+        char a2[32] = {0};
+        method_getArgumentType(mm, 2, a2, sizeof(a2));
+        if (strncmp(a2, "{CGSize=dd}", 11) == 0) {
+            gWCGSTOrigMeasure = WCGHookOwnOrAdd(c, sm, (IMP)WCGSTHookMeasure, &how);
+            [ms appendFormat:@" measure:=%@", how];
+        } else [ms appendFormat:@" measure:=badarg(%s)", a2];
+    } else [ms appendFormat:@" measure:=%@", em ? [NSString stringWithFormat:@"badenc(%s)", em] : @"missing"];
+    if (er && er[0] == 'd' && method_getNumberOfArguments(mr) == 2) {
+        how = nil;
+        gWCGSTOrigRowHeight = WCGHookOwnOrAdd(c, sr, (IMP)WCGSTHookRowHeight, &how);
+        [ms appendFormat:@" rowHeight=%@", how];
+    } else [ms appendFormat:@" rowHeight=%@", er ? [NSString stringWithFormat:@"badenc(%s)", er] : @"missing"];
+    WCGDiagLog(ms);
+}
 void WCGSysTimeApply(UIView *tv) {
     NSInteger mode = WCGSysTimeMode();
     if (mode == 0) { WCGSysTimeRestore(tv); return; }
-    if (mode == 2) WCGSysTimeRemoveDump();
+    if (mode == 2) { WCGSysTimeRemoveDump(); WCGSysTimeHooksInstall(); }   // 0.1-2q：钩子在这里兜底装（启动时 WCGLazyHooksCheck、设置页选「移除」也装）
     NSMapTable *m = objc_getAssociatedObject(tv, &kWCGSTMapKey);
     if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(tv, &kWCGSTMapKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     NSUInteger n = 0, pinned = 0;
@@ -239,6 +301,6 @@ void WCGSysTimeApply(UIView *tv) {
         if (WCGPinInvisible(x, YES)) { [m setObject:@"pin" forKey:x]; pinned++; }
         else { [m setObject:@(x.alpha) forKey:x]; x.alpha = 0; }
     }
-    WCGDiagOnChange([NSString stringWithFormat:@"sys time mode=%ld via=%@ ok=%d", (long)mode, mode == 2 ? @"hide(no proven height path)" : @"hide", n > 0],
-                    [NSString stringWithFormat:@"sys time mode=%ld via=%@ ok=%d subviews=%lu pinned=%lu cls=%@ frame=%@", (long)mode, mode == 2 ? @"hide(no proven height path)" : @"hide", n > 0, (unsigned long)n, (unsigned long)pinned, NSStringFromClass([tv class]), NSStringFromCGRect(tv.frame)]);
+    WCGDiagOnChange([NSString stringWithFormat:@"sys time mode=%ld via=%@ ok=%d", (long)mode, mode == 2 ? (gWCGSTOrigMeasure || gWCGSTOrigRowHeight ? @"hide+height" : @"hide(no height hook)") : @"hide", n > 0],
+                    [NSString stringWithFormat:@"sys time mode=%ld via=%@ ok=%d subviews=%lu pinned=%lu cls=%@ frame=%@", (long)mode, mode == 2 ? (gWCGSTOrigMeasure || gWCGSTOrigRowHeight ? @"hide+height" : @"hide(no height hook)") : @"hide", n > 0, (unsigned long)n, (unsigned long)pinned, NSStringFromClass([tv class]), NSStringFromCGRect(tv.frame)]);
 }

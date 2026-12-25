@@ -17,6 +17,7 @@
 // 0.1-2p：音乐再认（apptype 92、音乐专有 XML 标签、按样子：来源行含「音乐」+ 封面色整片底）、兜底放法 fill:、`cell seen` / `music looks` / `card glass dump kind=music-cand` 诊断，见下面「音乐卡片再认一次」一节。
 
 #import "WCG.h"
+#import <substrate.h>
 
 static BOOL WCGFwdGlassRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyFwdGlass]; }
 BOOL WCGFwdGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGFwdGlassRead()); }
@@ -81,6 +82,27 @@ void WCGDiagViewDump(NSString *title, UIView *root, UIView *rel) {
 }
 // ---- 0.1-2p：wrap 来源（表情 cell 设备上 vm.messageWrap 拿不到：`msg time … why=nowrap cls=AppEmoticonMessageCellView`）----
 // 只读 respondsToSelector 过的 getter 和 ivar（object_getIvar），不盲调。结果都核对是 CMessageWrap。
+// 0.1-2q：钩一个实例方法——类自己有这个方法 → MSHookMessageEx；是继承来的 → 只在这个类上 class_addMethod（orig = 父类当时的实现），
+//   不碰父类（别的子类不受影响）。how = hook | add | missing | fail；返回 orig（NULL = 没装上）。调用方先核对类型编码。
+IMP WCGHookOwnOrAdd(Class c, SEL s, IMP repl, NSString **how) {
+    Method m = c ? class_getInstanceMethod(c, s) : NULL;
+    if (!m) { if (how) *how = @"missing"; return NULL; }
+    BOOL own = NO;
+    unsigned int n = 0;
+    Method *ml = class_copyMethodList(c, &n);
+    for (unsigned int i = 0; i < n; i++) if (method_getName(ml[i]) == s) { own = YES; break; }
+    if (ml) free(ml);
+    IMP orig = NULL;
+    if (own) {
+        @try { MSHookMessageEx(c, s, repl, &orig); } @catch (__unused NSException *e) { orig = NULL; }
+        if (how) *how = orig ? @"hook" : @"fail";
+        return orig;
+    }
+    IMP sup = method_getImplementation(m);
+    if (class_addMethod(c, s, repl, method_getTypeEncoding(m))) { if (how) *how = @"add"; return sup; }
+    if (how) *how = @"fail";
+    return NULL;
+}
 static BOOL WCGIsWrap(id w) {
     static Class wc = nil;
     if (!wc) wc = NSClassFromString(@"CMessageWrap");
@@ -532,7 +554,9 @@ static BOOL WCGCardLooksMusic(UIView *cell, id wrap, NSInteger at) {
 // ================= 放玻璃 / 换回 =================
 static char kWCGCardMapKey;     // cell 上：NSMapTable 视图(weak) → @"pin" | @"bg" | UIColor/NSNull（直接清过的底色原值）
 static char kWCGCardGlassKey;   // cell 上：我们的玻璃
+static void WCGCardTingRestoreOfCell(UIView *cell);   // 0.1-2q（下面音乐卡片那节）
 static void WCGCardRestore(UIView *cell) {
+    WCGCardTingRestoreOfCell(cell);
     UIView *g = objc_getAssociatedObject(cell, &kWCGCardGlassKey);
     if (g) { [g removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGCardGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     NSMapTable *m = objc_getAssociatedObject(cell, &kWCGCardMapKey);
@@ -555,6 +579,179 @@ static void WCGCardClearBg(NSMapTable *m, UIView *x) {
     id orig = x.backgroundColor ?: [NSNull null];
     if (WCGPinClearBg(x, YES)) [m setObject:@"bg" forKey:x];
     else { [m setObject:orig forKey:x]; x.backgroundColor = [UIColor clearColor]; }   // 钉不了（KVO 过）：直接清，记原值
+}
+// ================= 0.1-2q：音乐卡片（TingSharedAudioView）去棕色底 =================
+// 设备 dump（WCGlow-0.1-2-diag-726cef0e5aa7）：AppTingMessageCellView(type 49 / apptype 76) > UIView{{65,18},{275,88}} > TingSharedAudioView（同区）>
+//   [UIImageView、UIView bg=998264/1.00（棕色底，dump 时还没排版 = 0 大小）、UIImageView a=0]；cell ivar _audioContentView = TingSharedAudioView。
+//   0.1-2p 的 fill 兜底玻璃加上了但底色还在（用户：没变化）——TingSharedAudioView 自己排版时会再给子视图上色 / 排位。
+// 现在：开关 69 开着时钩 -[TingSharedAudioView layoutSubviews]（objc_getClass 核对；自己有 → MSHookMessageEx，继承的 → 只给它 class_addMethod），
+//   orig 之后：直接子视图里「纯 UIView（类正好是 UIView）、底色看得见、盖住 ≥ 80% bounds」→ 底色锁透明；
+//   「UIImageView、盖住 ≥ 80%、不是封面（封面 = 左边小方图：宽高比 ≈ 1 且高 < bounds 高）」→ 钉隐身（alpha 0）；
+//   自己的底色看得见 → 锁透明；没设 backgroundColor 但 layer.backgroundColor 不透明 → 清掉（原值记着）。原值都记在 TingSharedAudioView 上，开关关掉换回。
+//   玻璃（tag 9493）放在 TingSharedAudioView 最底下（index 0），区 = 它的 bounds（卡片区），圆角 = 它 / 父视图的 layer.cornerRadius，没有 = 气泡圆角（≤ 高/2）；
+//   这张卡片没有气泡底图（m_bgImageView = nil），没有尖角，不用去 5.5pt。
+// 诊断：`music tint cleared n= views=`（变了记）；排版后一个都没清到 → 一次 `music tint dump`（子视图 3 层 + 自己的 sublayers）。
+static char kWCGTingMapKey;    // TingSharedAudioView 上：NSMapTable 视图(weak) → @"pin" | @"bg" | UIColor/NSNull
+static char kWCGTingLayerKey;  // TingSharedAudioView 上：UIColor（清掉的 layer.backgroundColor 原值）
+static char kWCGCardTingKey;   // cell 上：WCGWeakBox（我们动过的 TingSharedAudioView）
+static Class WCGTingClass(void) {
+    static Class c = Nil;
+    static BOOL looked = NO;
+    if (!looked) { looked = YES; c = objc_getClass("TingSharedAudioView"); }
+    return c;
+}
+static void WCGTingRestore(UIView *ting) {
+    NSMapTable *m = objc_getAssociatedObject(ting, &kWCGTingMapKey);
+    for (UIView *x in [[m keyEnumerator] allObjects]) {
+        id how = [m objectForKey:x];
+        if ([how isEqual:@"pin"]) WCGPinInvisible(x, NO);
+        else if ([how isEqual:@"bg"]) WCGPinClearBg(x, NO);
+        else if ([how isKindOfClass:[NSDictionary class]]) x.alpha = [how[@"a"] doubleValue];
+        else x.backgroundColor = [how isKindOfClass:[UIColor class]] ? how : nil;
+    }
+    UIColor *lc = objc_getAssociatedObject(ting, &kWCGTingLayerKey);
+    if (lc && !ting.layer.backgroundColor) ting.layer.backgroundColor = lc.CGColor;
+    objc_setAssociatedObject(ting, &kWCGTingMapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(ting, &kWCGTingLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void WCGTingDumpOnce(UIView *ting) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    WCGDiagViewDump(@"music tint dump (nothing cleared after layout)", ting, ting);
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"music tint dump layers: self.bg=%@ layer.bg=%@", WCGColorHexString(ting.backgroundColor) ?: @"-",
+                           ting.layer.backgroundColor ? (WCGColorHexString([UIColor colorWithCGColor:ting.layer.backgroundColor]) ?: @"?") : @"-"];
+    int n = 0;
+    for (CALayer *l in ting.layer.sublayers) {
+        if (n++ >= 12) break;
+        [ms appendFormat:@" [%@ %@%@%@%@]", NSStringFromClass([l class]), NSStringFromCGRect(l.frame), l.backgroundColor ? @" bg" : @"", l.contents ? @" contents" : @"", l.delegate ? @"" : @" nodelegate"];
+    }
+    WCGDiagLog(ms);
+}
+// 开 / 关；返回动过的个数（含以前动过的），views = 种类清单
+static NSUInteger WCGTingTintApply(UIView *ting, BOOL on, NSString **views) {
+    if (!on) { if (objc_getAssociatedObject(ting, &kWCGTingMapKey) || objc_getAssociatedObject(ting, &kWCGTingLayerKey)) WCGTingRestore(ting); return 0; }
+    CGRect B = ting.bounds;
+    if (B.size.width < 40 || B.size.height < 30) return 0;
+    NSMapTable *m = objc_getAssociatedObject(ting, &kWCGTingMapKey);
+    if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(ting, &kWCGTingMapKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    NSMutableString *vs = [NSMutableString string];
+    NSUInteger n = 0;
+    if ([m objectForKey:ting] || (WCGColorVisible(ting.backgroundColor) && !WCGPinIsClearBg(ting))) { WCGCardClearBg(m, ting); n++; [vs appendString:@"self:bg"]; }
+    else if (!ting.backgroundColor && ting.layer.backgroundColor && CGColorGetAlpha(ting.layer.backgroundColor) > 0.01) {
+        if (!objc_getAssociatedObject(ting, &kWCGTingLayerKey)) objc_setAssociatedObject(ting, &kWCGTingLayerKey, [UIColor colorWithCGColor:ting.layer.backgroundColor], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ting.layer.backgroundColor = NULL;
+    }
+    if (objc_getAssociatedObject(ting, &kWCGTingLayerKey)) { n++; [vs appendFormat:@"%@self:layer", vs.length ? @"," : @""]; }
+    CGFloat need = B.size.width * B.size.height * 0.8;
+    for (UIView *x in ting.subviews) {
+        if (x.tag >= 9400 && x.tag < 9600) continue;
+        if ([m objectForKey:x]) { n++; [vs appendFormat:@"%@%@:had", vs.length ? @"," : @"", NSStringFromClass([x class])]; continue; }
+        CGRect in = CGRectIntersection(x.frame, B);
+        if (CGRectIsNull(in) || in.size.width * in.size.height < need) continue;
+        if ([x class] == [UIView class]) {
+            if (WCGColorVisible(x.backgroundColor) && !WCGPinIsClearBg(x)) { WCGCardClearBg(m, x); n++; [vs appendFormat:@"%@UIView:bg", vs.length ? @"," : @""]; }
+        } else if ([x isKindOfClass:[UIImageView class]]) {
+            CGSize z = x.frame.size;
+            BOOL coverLike = z.height > 0 && fabs(z.width / z.height - 1.0) < 0.15 && z.height < B.size.height - 0.5;
+            if (!coverLike && !x.hidden && x.alpha > 0.01 && !WCGPinIsInvisible(x)) {
+                if (WCGPinInvisible(x, YES)) [m setObject:@"pin" forKey:x];
+                else { [m setObject:@{@"a": @(x.alpha)} forKey:x]; x.alpha = 0; }   // 钉不了（KVO 过）：alpha 0，记原值
+                n++; [vs appendFormat:@"%@%@:img", vs.length ? @"," : @"", NSStringFromClass([x class])];
+            }
+        }
+    }
+    if (views) *views = vs;
+    return n;
+}
+// 玻璃放进 TingSharedAudioView 最底下，区 = bounds
+static void WCGTingGlassPlace(UIView *cell, UIView *ting) {
+    UIVisualEffectView *g = objc_getAssociatedObject(cell, &kWCGCardGlassKey);
+    if (g && (g.superview != ting || g.tag != kWCGTagMusicGlass)) { [g removeFromSuperview]; g = nil; }
+    if (!g) {
+        UIVisualEffect *eff = WCGLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+        g = [[UIVisualEffectView alloc] initWithEffect:eff];
+        g.tag = kWCGTagMusicGlass;
+        g.userInteractionEnabled = NO;
+        g.clipsToBounds = YES;
+        g.layer.cornerCurve = kCACornerCurveContinuous;
+        [ting insertSubview:g atIndex:0];
+        objc_setAssociatedObject(cell, &kWCGCardGlassKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (ting.subviews.firstObject != g) [ting insertSubview:g atIndex:0];
+    WCGSetFrameIfNeeded(g, ting.bounds);
+    CGFloat rad = ting.layer.cornerRadius > 0.5 ? ting.layer.cornerRadius : (ting.superview.layer.cornerRadius > 0.5 ? ting.superview.layer.cornerRadius : MIN(WCGBubbleCornerRadius(), ting.bounds.size.height / 2.0));
+    if (fabs(g.layer.cornerRadius - rad) > 0.01) g.layer.cornerRadius = rad;
+}
+static void WCGTingDiag(UIView *ting, NSUInteger n, NSString *views) {
+    WCGDiagOnChange([NSString stringWithFormat:@"music tint cleared n=%lu views=%@", (unsigned long)n, views.length ? views : @"-"],
+                    [NSString stringWithFormat:@"music tint cleared n=%lu views=%@ frame=%@", (unsigned long)n, views.length ? views : @"-", NSStringFromCGRect(ting.frame)]);
+    if (!n && ting.window && ting.bounds.size.width >= 40) WCGTingDumpOnce(ting);
+}
+static IMP gWCGTingOrigLayout = NULL;
+static void WCGTingHookLayout(UIView *self, SEL _cmd) {
+    if (gWCGTingOrigLayout) ((void (*)(id, SEL))gWCGTingOrigLayout)(self, _cmd);
+    @try {
+        BOOL on = WCGMusicGlassEnabled();
+        if (!on && !objc_getAssociatedObject(self, &kWCGTingMapKey) && !objc_getAssociatedObject(self, &kWCGTingLayerKey)) return;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        NSString *views = nil;
+        NSUInteger n = WCGTingTintApply(self, on, &views);
+        if (on) {
+            for (UIView *x in self.subviews) if (x.tag == kWCGTagMusicGlass) { if (self.subviews.firstObject != x) [self insertSubview:x atIndex:0]; WCGSetFrameIfNeeded(x, self.bounds); break; }
+        }
+        [CATransaction commit];
+        if (on && self.window) WCGTingDiag(self, n, views);
+    } @catch (__unused NSException *e) {}
+}
+static void WCGTingHookInstall(void) {
+    static BOOL done = NO;
+    if (done || ![NSThread isMainThread]) return;
+    done = YES;
+    Class c = WCGTingClass();
+    if (!c) return;
+    Method m = class_getInstanceMethod(c, @selector(layoutSubviews));
+    const char *e = m ? method_getTypeEncoding(m) : NULL;
+    NSString *how = nil;
+    if (e && e[0] == 'v' && method_getNumberOfArguments(m) == 2) gWCGTingOrigLayout = WCGHookOwnOrAdd(c, @selector(layoutSubviews), (IMP)WCGTingHookLayout, &how);
+    WCGDiagLog([NSString stringWithFormat:@"music tint hook TingSharedAudioView layoutSubviews=%@", how ?: (e ? [NSString stringWithFormat:@"badenc(%s)", e] : @"missing")]);
+}
+// cell 里的 TingSharedAudioView：ivar _audioContentView（dump 证实）→ 视图树 4 层按类找
+static UIView *WCGTingOfCell(UIView *cell) {
+    Class tc = WCGTingClass();
+    if (!tc) return nil;
+    id v = WCGIvarNamed(cell, @[@"_audioContentView"], NULL);
+    if ([v isKindOfClass:tc] && [(UIView *)v isDescendantOfView:cell]) return v;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[cell, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 120) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != cell && [x isKindOfClass:tc]) return x;
+        if (d < 4) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    return nil;
+}
+static NSString *WCGCardGlassPlaceTing(UIView *cell, CGRect *outR, NSUInteger *outFills) {
+    UIView *ting = WCGTingOfCell(cell);
+    if (!ting || ting.hidden || ting.bounds.size.width < 60 || ting.bounds.size.height < 30) return nil;
+    WCGTingHookInstall();
+    WCGWeakBox *box = objc_getAssociatedObject(cell, &kWCGCardTingKey);
+    if (box.view && box.view != ting) WCGTingRestore(box.view);
+    if (!box) { box = [WCGWeakBox new]; objc_setAssociatedObject(cell, &kWCGCardTingKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    box.view = ting;
+    NSString *views = nil;
+    NSUInteger n = WCGTingTintApply(ting, YES, &views);
+    WCGTingGlassPlace(cell, ting);
+    WCGTingDiag(ting, n, views);
+    if (outFills) *outFills = n;
+    if (outR) *outR = [ting convertRect:ting.bounds toView:cell];
+    return [NSString stringWithFormat:@"ting:%@", NSStringFromClass([ting class])];
+}
+static void WCGCardTingRestoreOfCell(UIView *cell) {
+    WCGWeakBox *box = objc_getAssociatedObject(cell, &kWCGCardTingKey);
+    if (box.view) WCGTingRestore(box.view);
+    box.view = nil;
 }
 // 找卡片、藏底、放玻璃。成功返回 via，r = 玻璃区（cell 坐标）；找不到返回 nil，什么都不动
 static NSString *WCGCardGlassPlace(UIView *cell, NSInteger kind, BOOL isSender, NSInteger glassTag, CGRect *outR, NSUInteger *outFills) {
@@ -734,7 +931,8 @@ void WCGCardGlassApply(UIView *cell) {
     NSString *via = nil;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    @try { via = WCGCardGlassPlace(cell, kind, isSender, kind == WCGCardMusic ? kWCGTagMusicGlass : kWCGTagFwdGlass, &r, &fills); } @catch (__unused NSException *e) { via = nil; }
+    if (kind == WCGCardMusic) { @try { via = WCGCardGlassPlaceTing(cell, &r, &fills); } @catch (__unused NSException *e) { via = nil; } }   // 0.1-2q：TingSharedAudioView 卡片
+    if (!via) { @try { via = WCGCardGlassPlace(cell, kind, isSender, kind == WCGCardMusic ? kWCGTagMusicGlass : kWCGTagFwdGlass, &r, &fills); } @catch (__unused NSException *e) { via = nil; } }
     if (!via && kind == WCGCardMusic) { @try { via = WCGCardGlassPlaceFill(cell, isSender, kWCGTagMusicGlass, &r); } @catch (__unused NSException *e) { via = nil; } }   // 0.1-2p
     [CATransaction commit];
     if (!via) WCGCardRestore(cell);   // fail-safe：找不到卡片就什么都不留

@@ -1199,6 +1199,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     for (NSUInteger i = 0; i < names.count; i++) {
         [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WCGSetPref(kWCGKeySysTimeMode, i ? @(i) : nil);
+            if (i == 2) WCGSysTimeHooksInstall();   // 0.1-2q：重进聊天生效
             [weakSelf.tableView reloadData];
             WCGMsgCellsRelayoutVisible();
         }]];

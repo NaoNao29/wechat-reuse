@@ -50,6 +50,7 @@ void WCGLazyHooksCheck(void) {
     if (WCGNoScreenshotAIEnabled()) WCGShotAIInstall();   // 0.1-0：截图通知 + 认到的「AI处理」浮窗类
     WCGRichColorInstallIfNeeded();   // 0.1-2g：设过气泡文字 / 退群提示颜色才装（RichTextView 排版入口 + CoreText）
     if (WCGChatGlassEnabled()) WCGChatGlassInstall();   // 0.1-0：聊天页液态玻璃的聊天页钩子
+    if (WCGSysTimeMode() == 2) WCGSysTimeHooksInstall();   // 0.1-2q：系统时间「移除」= ChatTimeViewModel measure: / rowHeight
 }
 void WCGPrefsSetup(void) {
     static dispatch_once_t once;

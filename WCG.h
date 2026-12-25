@@ -602,6 +602,7 @@ BOOL WCGGRFireTargets(UIGestureRecognizer *g);
 // src/CardGlass.xm：共用小工具 + 卡片玻璃
 void WCGDiagOnChange(NSString *key, NSString *line);   // 同一个 key 只记一次（最多记住 200 个，按先后淘汰）
 void WCGDiagViewDump(NSString *title, UIView *root, UIView *rel);   // 一次性：类 + 子视图树 3 层 + 候选 ivar（≤ 3500 字）
+IMP WCGHookOwnOrAdd(Class c, SEL s, IMP repl, NSString **how);   // 0.1-2q：类自己有 → MSHookMessageEx；继承来的 → 只在这个类 class_addMethod（orig = 父类实现）
 id WCGMsgCellWrap(UIView *cell);   // = WCGMsgCellWrapEx(cell, NULL)
 id WCGMsgCellWrapEx(UIView *cell, NSString **src);   // 0.1-2p：vm.messageWrap → cell getCurrentMessageWrap → cell / vm 里 CMessageWrap 类型的 ivar → vm 名字 msgWrap 的 ivar / getter；src = 哪条路
 id WCGMsgCellViewModel(UIView *cell);   // cell.viewModel（respondsToSelector），没有就 cell 里 BaseMessageViewModel 类型的 ivar
@@ -625,5 +626,6 @@ NSString *WCGMsgTimeFormat(void);   // 空 = HH:mm
 UIColor *WCGMsgTimeColor(void);   // nil = 自动
 CGFloat WCGMsgTimeFontSize(void);   // 9–16，默认 11
 void WCGMsgTimeApply(UIView *cell);
-NSInteger WCGSysTimeMode(void);   // 0.1-2p：0 不改 / 1 隐藏 / 2 移除（目前 = 隐藏 + dump）
+NSInteger WCGSysTimeMode(void);   // 0.1-2p：0 不改 / 1 隐藏 / 2 移除（0.1-2q：移除 = ChatTimeViewModel measure: / rowHeight 返回 0.01 + 隐藏，重进聊天生效）
+void WCGSysTimeHooksInstall(void);   // 0.1-2q：装一次 measure: / rowHeight 钩子（主线程；钩子里按模式决定）
 void WCGSysTimeApply(UIView *timeCellView);   // ChatTimeCellView layoutSubviews 里调
