@@ -392,9 +392,9 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
     static int logN = 0;
     if (logLine && logN++ < 300) WCGDiagLog(logLine);
     if (dirty) WCGLeaveStoreSaveSoon();
-    if (newL.count) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    if (newL.count) for (NSNumber *d in @[@0.5, @2.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIViewController *svc = gWCGLeaveChatVC;
-        if (svc) { gWCGLeaveChatVC = nil; @try { WCGLeaveNoteTitleCount(svc); } @catch (__unused NSException *e) {} }
+        if (svc && svc.view.window) { @try { WCGLeaveNoteTitleCount(svc); } @catch (__unused NSException *e) {} }
     });
     if (leavers.count) {
         NSString *g = group;
@@ -410,17 +410,7 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
 //   不看「隐藏原群名」开关。只取 ≥15pt、以「(数字)」结尾的字；读到不止一个不同的数 = 不确定，不用。诊断 `leave title room= n=`（变了才记）。
 void WCGLeaveNoteTitleCount(UIViewController *vc) {
     if (!WCGLeaveMonitorEnabled() || !vc.view.window) return;
-    if (gWCGLeaveChatVC != vc) {   // 在聊天页期间每 3 秒重读标题人数：人退群时标题会变，只在进页读会漏
-        gWCGLeaveChatVC = vc;
-        __weak UIViewController *wvc = vc;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UIViewController *svc = wvc;
-            if (svc && svc.view.window && svc.navigationController.topViewController == svc) {
-                gWCGLeaveChatVC = nil;
-                @try { WCGLeaveNoteTitleCount(svc); } @catch (__unused NSException *e) {}
-            } else if (gWCGLeaveChatVC == svc) gWCGLeaveChatVC = nil;
-        });
-    }
+    gWCGLeaveChatVC = vc;
     if (vc.navigationController.topViewController != vc) return;
     NSString *g = nil;
     @try { g = WCGSortChatNameForVC(vc); } @catch (__unused NSException *e) { g = nil; }
