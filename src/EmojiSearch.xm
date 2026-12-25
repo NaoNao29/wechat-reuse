@@ -1373,6 +1373,11 @@ void WCGEmojiAIHooksInstallLearned(void) {
 //     再调输入框 delegate 的 textViewDidChange:（响应才调）+ 发 UITextViewTextDidChangeNotification，让输入框长高；轻触感。
 //   • 只用 UIKit 公开 API。装手势幂等（记号 kWCGEmojiNLMarkKey，有就不再加；换了按钮先拿掉旧的）。
 // 诊断：`emoji swipe nl install via= cls=`（变了才记）；`emoji swipe nl ok= len= sel=`（前 6 次，之后 3 秒最多一行）。
+// ================= 0.1-2t 第 4 项：下滑换行从表情按钮挪到右下角加号（开关改名「加号下滑换行」，放进「手势」；键 WCGlowEmojiSwipeNewline / tag 73 不变）=================
+// 加号 = WCGPlusFind（设备 `plus find via=a cls=MMUIButton`，钉成 WCGPin_MMUIButton），上面已经有微信的点按（UITapGR）+ 我们的长按 / 左滑清空（kWCGPlusR21MarkKey）。
+//   我们的向下 UISwipe 另一个记号（kWCGEmojiNLMarkKey），WCGPlusInstallOn / WCGPlusRemoveOurs 只认自己的记号，互不拿掉；和我们的长按 / 左滑可以同时跟踪；
+//   点按照常打开「+」面板（下滑认出来才 cancelsTouchesInView）。表情按钮上以前装的下滑每次核对都拿掉。换行逻辑不变。
+// 诊断：`plus swipe nl install via= cls=`（变了才记）；`plus swipe nl ok= len= sel= why=`（前 6 次，之后 3 秒最多一行）。
 static char kWCGEmojiNLMarkKey;   // 手势上：我们的下滑
 static char kWCGEmojiNLRefKey;    // 输入栏上：挂着下滑的表情按钮（弱引用盒子）
 static char kWCGEmojiNLTimeKey;   // 输入栏上：上次核对时间
@@ -1386,7 +1391,7 @@ static void WCGEmojiNLLog(BOOL ok, NSString *why, NSUInteger len, NSRange sel) {
     CFTimeInterval now = CACurrentMediaTime();
     if (!(n < 6 || now - last > 3)) return;
     n++; last = now;
-    WCGDiagLog([NSString stringWithFormat:@"emoji swipe nl ok=%d len=%lu sel=%lu,%lu why=%@", ok, (unsigned long)len, (unsigned long)sel.location, (unsigned long)sel.length, why ?: @"-"]);
+    WCGDiagLog([NSString stringWithFormat:@"plus swipe nl ok=%d len=%lu sel=%lu,%lu why=%@", ok, (unsigned long)len, (unsigned long)sel.location, (unsigned long)sel.length, why ?: @"-"]);
 }
 static BOOL WCGEmojiNLHasOurs(UIView *v) {
     for (UIGestureRecognizer *g in v.gestureRecognizers) if (objc_getAssociatedObject(g, &kWCGEmojiNLMarkKey)) { if (!g.enabled) g.enabled = YES; return YES; }
@@ -1395,7 +1400,7 @@ static BOOL WCGEmojiNLHasOurs(UIView *v) {
 static void WCGEmojiNLRemoveOurs(UIView *v) {
     for (UIGestureRecognizer *g in [v.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kWCGEmojiNLMarkKey)) [v removeGestureRecognizer:g];
 }
-void WCGEmojiSwipeNLEnsure(UIView *tool, BOOL force) {
+void WCGPlusSwipeNLEnsure(UIView *tool, BOOL force) {
     if (!tool || !tool.window) return;
     WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGEmojiNLRefKey);
     UIView *cur = box.view;
@@ -1409,7 +1414,9 @@ void WCGEmojiSwipeNLEnsure(UIView *tool, BOOL force) {
     if (!force && last && now - last.doubleValue < (ok ? 1.0 : 0.2)) return;
     objc_setAssociatedObject(tool, &kWCGEmojiNLTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *via = nil;
-    UIView *found = WCGEmojiFind(tool, &via);
+    UIView *emoji = WCGEmojiFind(tool, NULL);   // 0.1-2t：表情按钮上不再有下滑
+    UIView *found = WCGPlusFind(tool, &via);
+    if (emoji && emoji != found) WCGEmojiNLRemoveOurs(emoji);
     if (!found) return;
     if (found == cur && ok) return;
     if (cur && cur != found) WCGEmojiNLRemoveOurs(cur);
@@ -1424,13 +1431,14 @@ void WCGEmojiSwipeNLEnsure(UIView *tool, BOOL force) {
     WCGWeakBox *nb = [WCGWeakBox new];
     nb.view = found; nb.via = via;
     objc_setAssociatedObject(tool, &kWCGEmojiNLRefKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    WCGDiagOnChange([NSString stringWithFormat:@"emoji swipe nl install via=%@ cls=%@", via ?: @"?", NSStringFromClass([found class])], nil);
+    WCGDiagOnChange([NSString stringWithFormat:@"plus swipe nl install via=%@ cls=%@", via ?: @"?", NSStringFromClass([found class])], nil);
 }
 @implementation WCGEmojiSwipeNLHandler
 + (instancetype)shared { static WCGEmojiSwipeNLHandler *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGEmojiSwipeNLHandler new]; }); return s; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return WCGEmojiSwipeNewlineEnabled(); }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o {
-    return objc_getAssociatedObject(o, &kWCGEmojiLPMarkKey) != nil;   // 只和我们自己的长按并存
+    // 0.1-2t：加号上只和我们自己的长按 / 左滑清空并存（微信的点按不并存：下滑认出来就取消这次点按）
+    return [o isKindOfClass:[UILongPressGestureRecognizer class]] || ([o isKindOfClass:[UISwipeGestureRecognizer class]] && ((UISwipeGestureRecognizer *)o).direction != UISwipeGestureRecognizerDirectionDown);
 }
 - (void)onSwipe:(UISwipeGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateRecognized) return;

@@ -503,7 +503,6 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"笔记原生显示", @"i": @"note.text", @"c": teal, @"tag": @54, @"key": kWCGKeySearchNoteNative, @"on": ^BOOL { return WCGNoteNativeEnabled(); },
               @"dep": ^BOOL { return WCGChatSearchButtonEnabled() && [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchPanel]; }},
             @{@"k": @"sw", @"t": @"长按表情按钮搜表情", @"i": @"face.smiling.inverse", @"c": teal, @"tag": @58, @"key": kWCGKeyEmojiLongPressSearch, @"on": ^BOOL { return WCGEmojiLongPressSearchEnabled(); }},   // 0.0-9，默认关
-            @{@"k": @"sw", @"t": @"表情按钮下滑换行", @"i": @"arrow.turn.down.left", @"c": teal, @"tag": @73, @"key": kWCGKeyEmojiSwipeNewline, @"on": ^BOOL { return WCGEmojiSwipeNewlineEnabled(); }},   // 0.1-2s，默认关：在表情按钮上往下滑 = 输入框光标处插一个换行（不发送）
             @{@"k": @"sw", @"t": @"隐藏AI找表情", @"i": @"face.dashed", @"c": teal, @"tag": @60, @"key": kWCGKeyHideAIEmoji, @"on": ^BOOL { return WCGHideAIEmojiEnabled(); }},   // 0.1-0，默认关：表情搜索页底部「AI找表情」那条
         ]},
         @{@"h": @"群聊工具", @"f": @"退群监控：有人退出群聊时在聊天里插一条本地提示（不会发到群里）。", @"rows": @[
@@ -532,7 +531,7 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sl", @"t": @"小丑弹窗透明度", @"i": @"circle.lefthalf.filled", @"c": orange, @"key": kWCGKeyClownPopupOpacity, @"min": @0.2, @"max": @1.0,
               @"get": ^CGFloat { return WCGClownPopupOpacity(); }, @"fmt": pct, @"dep": clownOn},
         ]},
-        @{@"h": @"手势", @"f": @"左右滑消息执行的动作在这里选。左滑加号一键清空；输入框里右滑粘贴、左滑清空；右边缘左滑返回上一级；双指长按任意处打开本设置面板。", @"rows": @[
+        @{@"h": @"手势", @"f": @"左右滑消息执行的动作在这里选。左滑加号一键清空，加号下滑在光标处换行；输入框里右滑粘贴、左滑清空；右边缘左滑返回上一级；双指长按任意处打开本设置面板。", @"rows": @[
             @{@"k": @"nav", @"t": @"右滑消息", @"i": @"arrow.right", @"c": teal, @"sel": @"wcgShowSwipeRightPicker",
               @"detail": ^NSString * { return WCGSwipeActionName(NO); }},
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"wcgShowSwipeLeftPicker",
@@ -540,6 +539,7 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"长按加号进设置", @"i": @"plus.circle", @"c": green, @"tag": @1, @"key": kWCGKeyPlusLongPressEnabled, @"on": ^BOOL { return WCGPlusLongPressEnabled(); }},
             @{@"k": @"sw", @"t": @"双指长按打开设置", @"i": @"hand.point.up.left.and.text", @"c": green, @"tag": @67, @"key": kWCGKeyTwoFingerPanel, @"on": ^BOOL { return WCGTwoFingerPanelEnabled(); }},   // 0.1-2k 第 6 项，默认关
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
+            @{@"k": @"sw", @"t": @"加号下滑换行", @"i": @"arrow.turn.down.left", @"c": green, @"tag": @73, @"key": kWCGKeyEmojiSwipeNewline, @"on": ^BOOL { return WCGEmojiSwipeNewlineEnabled(); }},   // 0.1-2s 表情按钮下滑换行 → 0.1-2t 挪到加号、挪进「手势」（键 / tag 不变，已开的照旧开），默认关：在加号上往下滑 = 输入框光标处插一个换行（不发送）
             @{@"k": @"sw", @"t": @"输入框右滑粘贴/左滑清空", @"i": @"hand.draw", @"c": teal, @"tag": @47, @"key": kWCGKeyInputSwipe, @"on": ^BOOL { return WCGInputSwipeEnabled(); }},
             @{@"k": @"sw", @"t": @"右边缘左滑返回", @"i": @"arrow.backward", @"c": teal, @"tag": @48, @"key": kWCGKeyEdgeBack, @"on": ^BOOL { return WCGEdgeBackEnabled(); }},
             // r26：右边缘返回改由系统原生跟手过渡驱动（底栏原生处理），默认关

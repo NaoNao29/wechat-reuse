@@ -688,7 +688,7 @@ static void WCGInputBarHeal(UIView *tool, NSString *from) {
     @try { WCGPlusEnsure(tool, from); } @catch (__unused NSException *e) {}
     @try { WCGInstallInputSwipe(tool); } @catch (__unused NSException *e) {}
     @try { WCGEmojiSearchEnsure(tool, YES); } @catch (__unused NSException *e) {}   // 0.0-9
-    @try { WCGEmojiSwipeNLEnsure(tool, YES); } @catch (__unused NSException *e) {}   // 0.1-2s：表情按钮下滑换行
+    @try { WCGPlusSwipeNLEnsure(tool, YES); } @catch (__unused NSException *e) {}   // 0.1-2t：加号下滑换行
     objc_setAssociatedObject(tool, &kWCGPlusR21TimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 // r27：聊天页里看得见的输入栏（先问聊天页自己，再按层找；要在窗口里）
@@ -822,7 +822,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     @try { WCGChatInputGlassHook(self); } @catch (__unused NSException *e) {}   // 0.0-8 A8；r25：只在套进卡片的聊天页（里面自己判断）；r27：先于「+」自愈，玻璃不会再挡住它；0.1-0：聊天页液态玻璃开着的普通聊天页也做
     if (gWCGChatGlassTouchedN || WCGChatGlassEnabled()) { @try { WCGChatGlassBarHook(self); } @catch (__unused NSException *e) {} }   // 0.1-0：聊天页液态玻璃：输入栏灰底（关掉时换回）
     @try { WCGEmojiSearchEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.0-9：表情按钮长按（开关关着时只拿掉我们的手势）
-    @try { WCGEmojiSwipeNLEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.1-2s：表情按钮下滑换行（开关关着时只拿掉我们的手势）
+    @try { WCGPlusSwipeNLEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.1-2t：加号下滑换行（开关关着时只拿掉我们的手势）
     @try { WCGPlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）；r27：手势缺了不受 1 秒节流
     @try {
         // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
@@ -874,11 +874,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     %orig;
     @try { WCGInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
     @try { WCGLeaveRoomAppear(self); } @catch (__unused NSException *e) {}   // 0.1-2i 第 3 项：只记时间 + 一次性列候选，不调没证实的刷新方法
-    __weak typeof(self) weakChat = self;
-    dispatch_async(dispatch_get_main_queue(), ^{   // 0.1-2s 第 3 项：分段长消息整条玻璃补一次（打开聊天时没气泡、滚一下才出来）
-        __strong typeof(weakChat) sc = weakChat;
-        if (sc && sc.view.window) { @try { WCGBubbleGroupRepassChat(sc); } @catch (__unused NSException *e) {} }
-    });
+    __weak typeof(self) weakChat = self;   // 0.1-2t：分段整条玻璃的补一遍已删（每段 cell 自己一块玻璃）
     // r27：输入栏自愈 + 审计（「+」长按 / 左滑、输入框滑动的手势是否在看得见的视图上）
     @try { UIView *t0 = WCGChatToolOf(self); if (t0) WCGInputBarHeal(t0, @"appear0"); } @catch (__unused NSException *e) {}
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

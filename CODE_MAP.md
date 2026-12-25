@@ -890,3 +890,27 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - cell 复用时，微信给新引用块的 frame 若正好等于上一条我们设的 frame，会被当成「已处理」（沿用上次 mode）；概率低。
 - 分段玻璃没到位时原气泡露着、到位后藏——若玻璃一直建不起来，看到的是微信原气泡（不会再一块都没有）。
 - 下滑换行：如果微信的 MMGrowTextView 不靠 textViewDidChange / 通知长高，输入框可能不立刻长高（字在里面，滚动可见）；看 `emoji swipe nl ok=1` 和截图。
+
+## 0.1-2t（修补 + 1 个开关挪位；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2s `1f4d8ca`）
+依据设备诊断 `WCGlow-0.1-2-diag-2526783a546d.txt` + 截图 IMG_2929 / IMG_2930（表格级长消息整条玻璃在 cell 复用后留下一大块过期矩形，横跨不相干的几行；诊断 `bubble glass group key=L133 segs=2/5 …`、`segs=2/3`）、IMG_2931（左边长引用没地方挪 → stub 短箭头，箭头头顶进没挪的引用块）。4 项改动 3 个功能提交 + 本文档提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。没有新的私有 API：只用 UIKit 公开 API + 诊断里证实过的 `CMessageWrap.m_nsContent`（快速定位一直靠它读 `<refermsg>`）、`MMInputMsgReferView._richTextView`、RichTextView `oTextColor`（rich v2 dump 证实）、`TextMessageSubViewModel._parentModel / m_subViewModels / splitPosition`（0.0-4 起在用）。
+
+| 项 | 文件 / 函数 | 改了什么 | 可信度 |
+|---|---|---|---|
+| 1 长消息分段玻璃 | src/Bubble.xm：删 `WCGBubbleGrp*`（键 / 表格记录 / 容器 9490 / 复用池 / z 核对 / 段区 / 藏露 / Update / Leave）、`WCGBubbleGroupTick` / `WCGBubbleGroupRepass` / `WCGBubbleGroupRepassChat`（WCG.h 声明、UIKitHooks.xm UITableView layoutSubviews 调用、InputBar.xm 聊天页 viewDidAppear 补一遍都删）；新 `kWCGSegInfoKey`、`WCGSegParentOf`、`WCGSegNeighbours`、`WCGSegExtend`、`WCGSegLeave`；`WCGBubbleApplyEx` 玻璃分支重写 | 每段 cell 跟普通气泡一样自己一块玻璃（`WCGBubbleGlassPlace`，插在最底下那块原气泡图下面）。角按 `WCGBubbleSplitPos`：first 上两角 / mid 不圆 / last 下两角 / single 四角（`layer.maskedCorners`）；段间竖向伸到 UITableViewCell 上 / 下边。宽 = 看得见的同父消息（`_parentModel` 指针相同）各段「自己气泡宽」最大值：每段 cell 上记 `@{v: viewModel 指针, p: 父消息指针, w: 自己宽, aw: 用了的宽}`，读邻居时核对 v == 它现在的 viewModel（复用后不读旧值，不是跨 cell 的常驻状态，每次布局重算）；邻居 aw 比新最大值窄 → 只对那个邻居重走一次（单调，`inNb` 防递归）。我的向左加宽、对方的向右。位置拿不到（-1）→ `WCGBubbleRestore`（不插玻璃、原气泡不藏）。`kWCGTagBubbleGrpHost` 9490 号保留不复用 | 中高（表格级玻璃整个删了，过期矩形不可能再出现；接缝是否严丝合缝、加宽 / 伸长有没有被裁剪要看 `seg glass … clip=`） |
+| 2 引用块挪 + 收窄 + 自己的字 | src/QuoteDecor.xm：`WCGQuoteShiftApply`（重写）、`WCGQuoteFarLimit`（替 `WCGQuoteMoveRoom`）、`WCGQuoteReferText` / `WCGQuoteUnescape` / `WCGQuoteStripSender` / `WCGQuoteSrcScan`、`WCGQuoteRichOf`、`WCGQuoteThumbOf`、`WCGQuoteNarrowFix`、`WCGQuoteShiftRestore` / `WCGQuotePlaceMode`（状态改字典）；WCGTags.h 新 `kWCGTagQuoteOwnText` 9497 | 永远往远离头像挪 36pt。挪完远边 ≤ 对面边界（镜像气泡最远边）且在 cell 里 → **move**。否则 **narrow**：远边收到对面边界（不出 cell）；RichTextView alpha 0（原值记着）；引用块里加 UILabel（9497）「displayname: content」——`<refermsg>` 取自 vm.messageWrap 等（`WCGMsgCellWrapEx`）的 `m_nsContent`，没有再扫 CMessageWrap 里含 refermsg 的 NSString 实例变量（一次性 `quote src dump`）；refer type 1 文字（剥群消息「wxid:\n」）、3 [图片]、43/62 [视频]、34 [语音]、47 [动画表情]、48 [位置]、42 [名片]、49 按 appmsg 子类型 [文件]标题 / [链接]标题 / [小程序]标题 / [聊天记录] / [转账] / 标题；XML 实体解码；换行变空格。字体 = RichTextView `font`（响应才用）否则 14pt；颜色 = `textColor` / `oTextColor` 否则 secondaryLabelColor；2 行、尾部省略号。缩略图（2 层内 16–60pt 宽 UIImageView）贴右、保留原右边距；字宽 = 内宽 − 缩略图 − 8pt（每次布局 + 一次 dispatch_async 核对，微信自己排了也拉回来）。读不到字 / 没 RichTextView / 字宽 < 30 → **none**：不挪、不收、不画箭头。状态 `@{o, s, m, k}`：k = wrap 指针 + 本地 ID，复用时 frame 碰巧一样也会重算（0.1-2s 的风险）；关箭头 / 换引用块 / 微信重排 → 引用块 frame、RichTextView alpha、缩略图 frame 换回，9497 拿掉 | 中（几何高；字的来源证实；字体 / 颜色是否和微信一致、缩略图是否被微信再排要看截图） |
+| 3 箭头样式 | src/QuoteDecor.xm `WCGQuoteArrowApply`；删 `WCGQuoteTextColor` | 直角「[」没有弧（lineJoin miter）；线宽 1pt 按屏幕像素取整、线中心对齐像素；圆线头；颜色 tertiaryLabelColor（动态，签名含深浅，换模式重画；「回复」字同色）；箭头 = 开口「›」两笔（各 ~5pt、45°，单独两段，不是填充三角）；尖停在引用块边前 4pt；竖线到引用块边空隙 < 14pt 不画；只在 move / narrow 画（none 不画，stub 删掉）；「回复位置」0 线中间 / 1 箭头内侧两个选项照旧（stub 强制内侧的规则没了） | 高 |
+| 4 加号下滑换行 | src/EmojiSearch.xm `WCGPlusSwipeNLEnsure`（原 `WCGEmojiSwipeNLEnsure`，WCG.h / InputBar.xm 两处调用改名）、`WCGEmojiSwipeNLHandler` delegate；src/Settings.xm | 手势装在 `WCGPlusFind` 找到的加号上（设备 `plus find via=a cls=MMUIButton`），自己的记号 `kWCGEmojiNLMarkKey`，和加号上我们的长按 / 左滑清空（`kWCGPlusR21MarkKey`，`WCGPlusInstallOn` / `WCGPlusRemoveOurs` 只认自己的）互不拿掉，可同时识别；微信点按不并存（下滑认出来才 cancelsTouchesInView，点按照常开「+」面板）。每次核对把表情按钮上的我们的下滑拿掉。开关改名「加号下滑换行」，从「搜索面板」挪进「手势」（在「左滑加号清空输入框」下面），手势分组脚注加一句；键 `WCGlowEmojiSwipeNewline` / tag 73 不变（已开的照旧开） | 中高（手势并存逻辑简单；加号 32pt 小，下滑手指会出按钮，UISwipe 照样跟踪） |
+
+### 0.1-2t 诊断前缀（同样内容只记一次 / 限频）
+- `seg glass cls= idx=first|mid|last|single|unknown w= own= nb= ext=up,down n= clip=<裁剪祖先类|-> frame=`；位置拿不到 `seg glass cls= idx=unknown raw= n=`
+- `quote place side=L|R mode=move|narrow|none why=-|noText|noRich|tooNarrow|outOfCellV d= orig= set= limit= inCellV= refer=`
+- `quote own text ok=0|1 len= src=<wrap 来源>.m_nsContent|ivar:<名> w=<字宽> thumb=0|1 rich= why=`；一次性 `quote src dump cls= ivars=`（只在 m_nsContent 没有 `<refermsg>` 时）
+- `quote arrow side= ok=1 place=move|narrow label=inline|inside|none pos=0|1 col=tertiary … gap= lf=`；`ok=0 why=nomove|gap|nobubble|overlap|noroom`
+- `plus swipe nl install via= cls=`；`plus swipe nl ok=0|1 len= sel=loc,len why=-|empty|voice|nofield|storageMismatch|exc:…`
+- 删掉的：`bubble glass group …`（全部）、`emoji swipe nl …`
+
+### 0.1-2t 风险 / 要真机看的
+- 分段玻璃加宽 / 伸到 cell 边：玻璃在气泡宿主视图里，宿主若 clipsToBounds 会被切（`seg glass … clip=` 会写出类名；下一轮可改挂到不裁剪的祖先）。每段各一块玻璃，接缝处玻璃边缘的高光可能还看得出一条细线（0.1-2c 当初改整条的原因）；比过期大矩形安全。
+- narrow 时引用块高度不变（微信定的）：原来一行的引用块，收窄后字要两行可能只放得下一行 + 省略号。
+- 微信若在每次 cell 布局都把引用块 frame 设回原值，narrow 会每次重建 9497 标签（功能对，只是多做事）。
+- 引用块的点按跳转（refer tap）照旧：9497 不接触摸。

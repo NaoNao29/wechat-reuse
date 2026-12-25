@@ -308,9 +308,6 @@ NSString *WCGBubbleColorName(BOOL isSelf, BOOL dark);
 UIColor *WCGBubbleCustomColor(BOOL isSelf, BOOL dark);
 void WCGBubbleApply(UIView *cell);
 void WCGBubbleRefreshVisible(void);
-void WCGBubbleGroupTick(UITableView *tv);   // 0.1-2c：分段长消息的整块玻璃（UITableView layoutSubviews 调）
-void WCGBubbleGroupRepass(UITableView *tv, NSString *why);   // 0.1-2s：可见分段 cell 重新走一遍 + Tick
-void WCGBubbleGroupRepassChat(UIViewController *chatVC);   // 0.1-2s：聊天页 viewDidAppear 调
 void WCGStyleSlider(UISlider *slider, UIColor *color);
 UIVisualEffectView *WCGMakeGlassView(UIBlurEffectStyle fallback);
 // 0.1-2d：单个视图钉住（isa 动态子类；mask 分量换成我们的值 / 隐身 / hidden 变了回调）。KVO 过的对象钉不了返回 NO。mask 0 / NO / nil = 解钉
@@ -526,7 +523,7 @@ void WCGSepHooksInstall(void);
 BOOL WCGEmojiLongPressSearchEnabled(void);
 void WCGEmojiSearchEnsure(UIView *tool, BOOL force);
 BOOL WCGEmojiSwipeNewlineEnabled(void);   // 0.1-2s：tag 73
-void WCGEmojiSwipeNLEnsure(UIView *tool, BOOL force);   // 0.1-2s：表情按钮上的下滑换行手势（开关关着只拿掉）
+void WCGPlusSwipeNLEnsure(UIView *tool, BOOL force);   // 0.1-2s 表情按钮 → 0.1-2t 加号上的下滑换行手势（开关关着只拿掉）
 
 // 0.0-9：图片视频圆角（src/MiscUI.xm；读取在 src/Prefs.xm）
 CGFloat WCGMediaCornerRadius(void);
