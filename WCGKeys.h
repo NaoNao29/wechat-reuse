@@ -93,6 +93,7 @@
 #define kWCGKeyMusicGlass                   @"WCGlowMusicGlass"             // 0.1-2o：tag 69，音乐卡片液态玻璃（封面色底换玻璃），默认关
 #define kWCGKeyGlobalAvatarCorner           @"WCGlowGlobalAvatarCorner"     // 0.1-2w：tag 77，全局头像圆角（MMHeadImageView，用「头像圆角」的值），默认关
 #define kWCGKeyAtMe                         @"WCGlowAtMe"                   // 0.1-2w：tag 78，群聊右下「@xx 艾特你」提示 + 跳转 + 回到原位，默认关
+#define kWCGKeyTitleMenu                    @"WCGlowTitleMenu"              // 0.1-2x：tag 79，长按聊天标题弹玻璃菜单（修改备注 / 群昵称 / 置顶，这版只 toast），默认关
 #define kWCGKeyArticleGlass                 @"WCGlowArticleGlass"           // 0.1-2w：tag 76，公众号文章 / 链接卡片液态玻璃，默认关
 #define kWCGKeyQuoteGlass                   @"WCGlowQuoteGlass"             // 0.1-2o：tag 70，引用块灰底换液态玻璃，默认关
 #define kWCGKeyQuoteArrow                   @"WCGlowQuoteArrow"             // 0.1-2o：tag 71，引用块「回复」L 形箭头，默认关

@@ -120,15 +120,9 @@ static UIColor *WCGImageCenterColor(UIImage *img) {
 static char kWCGBubbleFillKey;
 static char kWCGBubbleHiddenKey;
 static char kWCGBubbleGlassKey;   // 0.1-2b cell 上：我们的气泡玻璃（UIVisualEffectView）
-static char kWCGSegClipKey;   // 0.1-2w cell 上：分段整条拉伸玻璃的裁剪容器（tag 9499）
-static void WCGSegClipRemove(UIView *cell) {
-    UIView *c = objc_getAssociatedObject(cell, &kWCGSegClipKey);
-    if (c) { [c removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGSegClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-}
 static void WCGBubbleGlassRemove(UIView *cell) {
     UIView *g = objc_getAssociatedObject(cell, &kWCGBubbleGlassKey);
     if (g) { [g removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGBubbleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    WCGSegClipRemove(cell);   // 0.1-2w
 }
 static NSHashTable *WCGBubbleHiddenSet(UIView *cell) {
     NSHashTable *t = objc_getAssociatedObject(cell, &kWCGBubbleHiddenKey);
@@ -766,100 +760,7 @@ static id WCGSegParentOf(UIView *cell, id *outVM) {
     if (outVM) *outVM = vm;
     return vm ? WCGIvarObject(vm, "_parentModel") : nil;
 }
-// 这条消息看得见的各段（不含自己）的记录；只要 vm 指针和现在的 viewModel 一致的
-static NSArray<UIView *> *WCGSegNeighbours(UIView *cell, id parent) {
-    NSMutableArray *out = [NSMutableArray array];
-    UITableView *tv = parent ? WCGTableAbove(cell) : nil;
-    if (!tv) return out;
-    for (UITableViewCell *tc in tv.visibleCells) {
-        UIView *mc = WCGBubbleMsgCellIn(tc.contentView);
-        if (!mc || mc == cell || tc.hidden) continue;
-        NSDictionary *e = objc_getAssociatedObject(mc, &kWCGSegInfoKey);
-        if (!e) continue;
-        id vm = nil;
-        id p = WCGSegParentOf(mc, &vm);
-        if (p != parent || [e[@"v"] nonretainedObjectValue] != vm || [e[@"p"] nonretainedObjectValue] != parent) continue;
-        [out addObject:mc];
-    }
-    return out;
-}
 static void WCGSegLeave(UIView *cell) { objc_setAssociatedObject(cell, &kWCGSegInfoKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-// 0.1-2w：0.1-2t 的 WCGSegExtend（每段自己的玻璃伸到行上 / 下边）删掉，换成下面的整条拉伸。
-// ================= 0.1-2w 第 2 项：长消息分段「整条拉伸」（9-slice）=================
-// 设备截图 IMG_2950：0.1-2t 每段一块自己的玻璃 → 段与段之间看得到接缝（每块玻璃自己的上 / 下边高光）、角也混（有的段四角都圆）。
-// 用户批准的新做法（IMG_2958 手绘「从中间拉伸」）：同一条消息的每一段 cell 都算出**整条消息**的气泡框（所有段的并集，换算到这段自己的坐标），
-//   建一块这么大的圆角玻璃（固定圆角，中间拉伸），再放进一个只露出这段自己那一行的裁剪容器（tag 9499，clipsToBounds）：
-//   • 竖向露出范围 = 这段的 UITableViewCell 上下边（表格里相邻行严丝合缝，段与段的露出范围正好对接，没有缝也不重叠）；
-//     第一段从自己气泡上边开始、最后一段到自己气泡下边为止（整条的上 / 下边就在这里，圆角只出现在最上和最下）。
-//   • 整条框：段的分组只用 0.1-2t 起在用的微信自己的数据（TextMessageSubViewModel._parentModel.m_subViewModels 里自己排第几 / 一共几段，
-//     WCGBubbleSplitPos）。同一条消息的段在表格里是连续的行（同一 section，行号 = 自己 − idx … 自己 + n − 1 − idx）；看得见的那几行核对
-//     它们的 _parentModel 是同一个，不对 = 不用行号（via=fallback）；行号放不下时再试「连续的 section、每个 row 0」（via=sections）。每行的位置用 rectForRowAtIndexPath（不在屏幕上的行也有）；
-//     第一段气泡上边 = 第一行上边 + 它记下的上边距（看不见 = 0），最后一段同理；横向宽 = 看得见的各段气泡宽取最大（0.1-2t 的 w / aw 记录照旧）。
-//   • 整条框上 / 下离露出范围超过 600pt 的部分截掉（反正在裁剪外看不见，免得一块几千点高的玻璃）。
-//   • 拿不到表格 / 行号 → via=fallback：整条框 = 自己的气泡，往相连那边伸出露出范围 600pt（同样只有最上 / 最下有圆角，看起来一样连续）。
-//   • 挂在哪：气泡宿主视图（原气泡图的父视图）到 UITableViewCell 之间有 clipsToBounds / masksToBounds 且包不住露出范围的，挂到它上面一层，
-//     插在包含宿主的那个子视图下面；没有就挂宿主、插在最底下那块原气泡图下面（同 0.1-2t）。
-// 诊断（每条消息 n / total 变了才记，一个进程最多 200 行）：`seg stretch n=<段数> total=<整条高> idx=<记这行的段> w= nb= via=rows|sections|fallback host=<挂的类> rad=`。
-static char kWCGSegLogKey;   // 父消息（_parentModel）上：上次记的签名
-static const CGFloat kWCGSegCap = 600;
-static UIView *WCGSegAttachFor(UIView *host, UITableViewCell *tc, CGRect sliceInCell, UIView *cell, UIView **childOut) {
-    UIView *attach = host;
-    for (UIView *x = host; x && x != tc; x = x.superview) {
-        if (!(x.clipsToBounds || x.layer.masksToBounds)) continue;
-        CGRect sr = [cell convertRect:sliceInCell toView:x];
-        if (!CGRectContainsRect(CGRectInset(x.bounds, -0.5, -0.5), sr)) attach = x.superview;
-    }
-    if (!attach) attach = host;
-    UIView *child = nil;
-    if (attach != host) for (UIView *y = host; y && y.superview; y = y.superview) if (y.superview == attach) { child = y; break; }
-    if (childOut) *childOut = child;
-    return attach;
-}
-static void WCGSegStretchPlace(UIView *cell, UIView *host, CALayer *lowest, CGRect whole, CGRect slice, CGFloat rad, BOOL isSender, BOOL dark, UITableViewCell *tc, NSString **attachName) {
-    UIView *child = nil;
-    UIView *attach = tc ? WCGSegAttachFor(host, tc, slice, cell, &child) : host;
-    if (attachName) *attachName = NSStringFromClass([attach class]);
-    UIView *box = objc_getAssociatedObject(cell, &kWCGSegClipKey);
-    NSString *sig = [NSString stringWithFormat:@"%d|%d|%lld", isSender, dark, gWCGPrefGen];
-    UIVisualEffectView *g = (UIVisualEffectView *)box.subviews.firstObject;
-    if (box && (box.superview != attach || ![g isKindOfClass:[UIVisualEffectView class]] || ![g.accessibilityIdentifier isEqualToString:sig])) { [box removeFromSuperview]; box = nil; g = nil; }
-    if (!box) {
-        box = [[UIView alloc] init];
-        box.tag = kWCGTagSegClip;
-        box.userInteractionEnabled = NO;
-        box.clipsToBounds = YES;
-        box.backgroundColor = nil;
-        NSString *via = nil;
-        g = WCGBubbleGlassMake(WCGBubbleGlassTint(isSender, dark), &via);
-        g.accessibilityIdentifier = sig;
-        [box addSubview:g];
-        objc_setAssociatedObject(cell, &kWCGSegClipKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    // z 顺序：挂宿主 = 最底下那块原气泡图下面；挂上层 = 包含宿主的那个子视图下面
-    if (attach == host) {
-        if (box.superview != host) [host insertSubview:box atIndex:0];
-        UIView *lowV = [lowest.delegate isKindOfClass:[UIView class]] ? (UIView *)lowest.delegate : nil;
-        if (lowV.superview == host) {
-            NSUInteger bi = [host.subviews indexOfObject:box], li = [host.subviews indexOfObject:lowV];
-            if (bi != NSNotFound && li != NSNotFound && bi > li) [host insertSubview:box belowSubview:lowV];
-        }
-    } else if (child) {
-        if (box.superview != attach) [attach insertSubview:box belowSubview:child];
-        else {
-            NSUInteger bi = [attach.subviews indexOfObject:box], ci = [attach.subviews indexOfObject:child];
-            if (bi != NSNotFound && ci != NSNotFound && bi > ci) [attach insertSubview:box belowSubview:child];
-        }
-    } else if (box.superview != attach) [attach insertSubview:box atIndex:0];
-    // 同一层里别的 9499 / 宿主里旧的单块 9484 拿掉（一段只有一块）
-    for (UIView *x in [attach.subviews copy]) if (x.tag == kWCGTagSegClip && x != box) [x removeFromSuperview];
-    UIView *old = objc_getAssociatedObject(cell, &kWCGBubbleGlassKey);
-    if (old) { [old removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGBubbleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    WCGSetFrameIfNeeded(box, [cell convertRect:slice toView:attach]);
-    WCGSetFrameIfNeeded(g, CGRectOffset(whole, -slice.origin.x, -slice.origin.y));
-    CACornerMask all = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-    if (fabs(g.layer.cornerRadius - rad) > 0.01) g.layer.cornerRadius = rad;
-    if (g.layer.maskedCorners != all) g.layer.maskedCorners = all;
-}
 // 这段的 UITableViewCell、表格、行号；拿不到 = NO
 static BOOL WCGSegRowOf(UIView *cell, UITableViewCell **tcOut, UITableView **tvOut, NSIndexPath **ipOut) {
     UIView *tc = cell;
@@ -870,6 +771,178 @@ static BOOL WCGSegRowOf(UIView *cell, UITableViewCell **tcOut, UITableView **tvO
     if (tvOut) *tvOut = tv;
     if (ipOut) *ipOut = ip;
     return tc && tv && ip;
+}
+
+// ================= 0.1-2x 第 4 项：长消息「一整块」玻璃（表格级，单一来源）=================
+// 0.1-2w 每段各算整条（诊断 `seg stretch n=5 total=424/436/431/419` 各段不一样）+ 裁剪容器 9499 把字切掉（IMG_2972/2973）→ 全删。
+// 现在：每段 cell 只记 @{v, p, w, ti, bi, i, n, s, x0, x1}（不放玻璃、不动字，原气泡图照旧 alpha 0）；
+//   表格级每条消息（父消息 _parentModel，键 = 指针）只放一块玻璃（tag 9505），挂在 cell 的父视图里、最低那个看得见的 cell 下面（不压 backgroundView）；
+//   框 = rectForRowAtIndexPath(第一段行) ∪ rectForRowAtIndexPath(最后一段行)（同一 section 连续行 = rows；连续 section row 0 = sections），
+//     看得见的第一 / 最后段再减去它记下的上 / 下边距；横向 = 看得见各段气泡宽取最大，我的右对齐 / 对方的左对齐；
+//     行号核对不上（看得见的段不在推出来的行上）→ fallback = 看得见的各段行的并集，圆角只在真正的首 / 尾段看得见时才有。
+//   四角圆角就是整条的上 / 下角（中间没有接缝）；> 2400pt 时截到表格可见区 ± 400，截掉那边不圆。
+//   表格 layoutSubviews（滚动）限频 0.1 秒（带尾巴）重算；段 cell 重排时排一次；这条消息的行全部不在屏幕上 / 段记录失效（复用 / reload）→ 拿掉。
+//   诊断 `seg one n= rows=f-l via= frame=`（每条消息签名变了才记，≤200）。
+static char kWCGSegOneMapKey;   // 表格上：NSMutableDictionary 父消息指针 → 玻璃
+static char kWCGSegOneAtKey;    // 表格上：上次重算时间
+static char kWCGSegOneLogKey;   // 父消息上：上次记的签名
+BOOL gWCGSegOneUsed = NO;
+static void WCGSegOneUpdate(UITableView *tv) {
+    NSMutableDictionary *map = objc_getAssociatedObject(tv, &kWCGSegOneMapKey);
+    if (!map) return;
+    objc_setAssociatedObject(tv, &kWCGSegOneAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableDictionary<NSValue *, NSMutableArray *> *groups = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSValue *, id> *parents = [NSMutableDictionary dictionary];
+    UIView *cellHost = nil;
+    NSUInteger lowIdx = NSNotFound;
+    if (WCGBubbleGlassEnabled() && tv.window) for (UITableViewCell *vc in tv.visibleCells) {
+        if (vc.hidden) continue;
+        if (vc.superview) {
+            if (!cellHost) cellHost = vc.superview;
+            if (vc.superview == cellHost) { NSUInteger k = [cellHost.subviews indexOfObject:vc]; if (k < lowIdx) lowIdx = k; }
+        }
+        UIView *mc = WCGBubbleMsgCellIn(vc.contentView);
+        NSDictionary *e = mc ? objc_getAssociatedObject(mc, &kWCGSegInfoKey) : nil;
+        if (!e[@"n"]) continue;
+        id vm = nil;
+        id p = WCGSegParentOf(mc, &vm);
+        if (!p || [e[@"v"] nonretainedObjectValue] != vm || [e[@"p"] nonretainedObjectValue] != p) continue;
+        NSIndexPath *ip = [tv indexPathForCell:vc];
+        if (!ip) continue;
+        NSValue *k = [NSValue valueWithNonretainedObject:p];
+        parents[k] = p;
+        if (!groups[k]) groups[k] = [NSMutableArray array];
+        [groups[k] addObject:@[mc, ip, e]];
+    }
+    NSMutableSet *placed = [NSMutableSet set];
+    CGRect vis = CGRectInset(tv.bounds, 0, -400);
+    for (NSValue *k in groups) {
+        NSArray *ents = [groups[k] sortedArrayUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [(NSIndexPath *)a[1] compare:b[1]]; }];
+        NSArray *e0 = ents.firstObject;
+        NSDictionary *d0 = e0[2];
+        NSIndexPath *ip0 = e0[1];
+        NSInteger n = [d0[@"n"] integerValue], i0 = [d0[@"i"] integerValue];
+        NSIndexPath *fIP = nil, *lIP = nil;
+        NSString *via = @"fallback";
+        if (n > 1 && i0 >= 0 && i0 < n) {
+            NSInteger first = ip0.row - i0, last = ip0.row + (n - 1 - i0);
+            if (first >= 0 && last < [tv numberOfRowsInSection:ip0.section]) { fIP = [NSIndexPath indexPathForRow:first inSection:ip0.section]; lIP = [NSIndexPath indexPathForRow:last inSection:ip0.section]; via = @"rows"; }
+            else if (ip0.row == 0) {
+                NSInteger fs = ip0.section - i0, ls = ip0.section + (n - 1 - i0);
+                if (fs >= 0 && ls < tv.numberOfSections) { fIP = [NSIndexPath indexPathForRow:0 inSection:fs]; lIP = [NSIndexPath indexPathForRow:0 inSection:ls]; via = @"sections"; }
+            }
+        }
+        // 核对：看得见的每段都在推出来的位置上
+        if (fIP) for (NSArray *en in ents) {
+            NSIndexPath *ip = en[1];
+            NSInteger want = [en[2][@"i"] integerValue];
+            NSInteger got = [via isEqualToString:@"rows"] ? (ip.section == fIP.section ? ip.row - fIP.row : -1) : (ip.row == 0 ? ip.section - fIP.section : -1);
+            if (got != want) { fIP = nil; lIP = nil; via = @"fallback"; break; }
+        }
+        BOOL realTop = YES, realBot = YES;
+        CGFloat top, bot;
+        if (fIP) {
+            top = CGRectGetMinY([tv rectForRowAtIndexPath:fIP]);
+            bot = CGRectGetMaxY([tv rectForRowAtIndexPath:lIP]);
+        } else {
+            top = CGRectGetMinY([tv rectForRowAtIndexPath:ip0]);
+            bot = CGRectGetMaxY([tv rectForRowAtIndexPath:[ents.lastObject objectAtIndex:1]]);
+            realTop = [d0[@"i"] integerValue] == 0;
+            realBot = [[ents.lastObject objectAtIndex:2][@"i"] integerValue] == n - 1;
+        }
+        CGFloat w = 0, xL = CGFLOAT_MAX, xR = -CGFLOAT_MAX;
+        BOOL isSender = [d0[@"s"] boolValue];
+        for (NSArray *en in ents) {
+            NSDictionary *d = en[2];
+            UIView *mc = en[0];
+            NSInteger idx = [d[@"i"] integerValue];
+            if (idx == 0) top += [d[@"ti"] doubleValue];
+            if (idx == n - 1) bot -= [d[@"bi"] doubleValue];
+            w = MAX(w, [d[@"w"] doubleValue]);
+            CGRect xr = [mc convertRect:CGRectMake([d[@"x0"] doubleValue], 0, MAX(1, [d[@"x1"] doubleValue] - [d[@"x0"] doubleValue]), 1) toView:tv];
+            xL = MIN(xL, CGRectGetMinX(xr)); xR = MAX(xR, CGRectGetMaxX(xr));
+        }
+        if (!(w > 4 && isfinite(top) && isfinite(bot) && bot - top > 8 && isfinite(xL) && isfinite(xR))) continue;
+        CGFloat x0 = isSender ? xR - w : xL;
+        CGRect fr = CGRectMake(round(x0), round(top), round(w), round(bot - top));
+        if (fr.size.height > 2400) {   // 太长：截到可见区 ± 400，截掉那边不圆
+            CGFloat t2 = MAX(CGRectGetMinY(fr), CGRectGetMinY(vis)), b2 = MIN(CGRectGetMaxY(fr), CGRectGetMaxY(vis));
+            if (t2 > CGRectGetMinY(fr)) realTop = NO;
+            if (b2 < CGRectGetMaxY(fr)) realBot = NO;
+            if (b2 - t2 < 8) continue;
+            fr.origin.y = t2; fr.size.height = b2 - t2;
+        }
+        UIVisualEffectView *g = map[k];
+        if (![g isKindOfClass:[UIVisualEffectView class]]) {
+            NSString *gv = nil;
+            g = WCGBubbleGlassMake(WCGBubbleGlassTint(isSender, NO), &gv);
+            g.tag = kWCGTagSegOne;
+            g.userInteractionEnabled = NO;
+            map[k] = g;
+        }
+        UIView *host = cellHost ?: tv;
+        if (g.superview != host) { [g removeFromSuperview]; [host insertSubview:g atIndex:(lowIdx != NSNotFound && host == cellHost) ? lowIdx : 0]; }
+        else if (lowIdx != NSNotFound) {
+            NSUInteger gi = [host.subviews indexOfObject:g];
+            if (gi != NSNotFound && gi > lowIdx) [host insertSubview:g atIndex:lowIdx];
+        }
+        CGRect hf = host == tv ? fr : [tv convertRect:fr toView:host];
+        WCGSetFrameIfNeeded(g, hf);
+        CGFloat rad = MIN(WCGBubbleCornerRadius(), fr.size.height / 2.0);
+        CACornerMask cm = 0;
+        if (realTop) cm |= kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        if (realBot) cm |= kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        if (fabs(g.layer.cornerRadius - rad) > 0.01) g.layer.cornerRadius = rad;
+        if (g.layer.maskedCorners != cm) g.layer.maskedCorners = cm;
+        if (!g.clipsToBounds) g.clipsToBounds = YES;
+        [placed addObject:k];
+        id p = parents[k];
+        NSString *rows = fIP ? [NSString stringWithFormat:@"%ld.%ld-%ld.%ld", (long)fIP.section, (long)fIP.row, (long)lIP.section, (long)lIP.row] : @"?";
+        NSString *sig = [NSString stringWithFormat:@"%ld|%@|%@|%.0f|%.0f", (long)n, rows, via, fr.size.width, fr.size.height];
+        if (p && ![objc_getAssociatedObject(p, &kWCGSegOneLogKey) isEqual:sig]) {
+            objc_setAssociatedObject(p, &kWCGSegOneLogKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            static int segOneN = 0;
+            if (segOneN++ < 200) WCGDiagLog([NSString stringWithFormat:@"seg one n=%ld rows=%@ vis=%lu via=%@ frame=%@ cm=%lu", (long)n, rows, (unsigned long)ents.count, via, NSStringFromCGRect(fr), (unsigned long)cm]);
+        }
+    }
+    for (NSValue *k in [map allKeys]) if (![placed containsObject:k]) { [(UIView *)map[k] removeFromSuperview]; [map removeObjectForKey:k]; }
+    // 兜底：同一层里不在表里的 9505 拿掉
+    NSSet *live = [NSSet setWithArray:map.allValues];
+    for (UIView *host in @[tv, cellHost ?: tv]) for (UIView *x in [host.subviews copy]) if (x.tag == kWCGTagSegOne && ![live containsObject:x]) [x removeFromSuperview];
+}
+static void WCGSegOneSoon(UITableView *tv) {
+    if (!tv) return;
+    gWCGSegOneUsed = YES;
+    if (!objc_getAssociatedObject(tv, &kWCGSegOneMapKey)) objc_setAssociatedObject(tv, &kWCGSegOneMapKey, [NSMutableDictionary dictionary], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    static NSHashTable *pend = nil;
+    if (!pend) pend = [NSHashTable weakObjectsHashTable];
+    if ([pend containsObject:tv]) return;
+    [pend addObject:tv];
+    __weak UITableView *wt = tv;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UITableView *t = wt;
+        if (!t) return;
+        [pend removeObject:t];
+        @try { WCGSegOneUpdate(t); } @catch (__unused NSException *e) {}
+    });
+}
+// UITableView layoutSubviews 调（gWCGSegOneUsed 才调）：限频 0.1 秒，带尾巴
+void WCGSegOneTableTick(UITableView *tv) {
+    if (!objc_getAssociatedObject(tv, &kWCGSegOneMapKey)) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval last = [objc_getAssociatedObject(tv, &kWCGSegOneAtKey) doubleValue];
+    if (now - last >= 0.1) { @try { WCGSegOneUpdate(tv); } @catch (__unused NSException *e) {} return; }
+    static NSHashTable *tail = nil;
+    if (!tail) tail = [NSHashTable weakObjectsHashTable];
+    if ([tail containsObject:tv]) return;
+    [tail addObject:tv];
+    __weak UITableView *wt = tv;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UITableView *t = wt;
+        if (!t) return;
+        [tail removeObject:t];
+        @try { WCGSegOneUpdate(t); } @catch (__unused NSException *e) {}
+    });
 }
 
 // ================= 0.1-2c 第 8 项：文件消息卡片也换液态玻璃（同一个开关 tag 63）=================
@@ -1150,106 +1223,33 @@ static void WCGBubbleApplyEx(UIView *cell, __unused BOOL propagate) {
             WCGDiagOnChange([NSString stringWithFormat:@"seg glass cls=%@ idx=unknown raw=%ld n=%ld", NSStringFromClass([cell class]), (long)sRaw, (long)sCount], nil);
             return;
         }
-        CGFloat own = r.size.width, w = own;
-        NSUInteger nb = 0;
-        NSArray<UIView *> *nbs = nil;
         if (pos == 0) {   // 整条（没拆）：照旧一块玻璃
             objc_setAssociatedObject(cell, &kWCGSegInfoKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            WCGSegClipRemove(cell);
             CGFloat segRad = MIN(WCGBubbleCornerRadius(), r.size.height / 2.0);
             @try { WCGBubbleGlassPlace(cell, host, low, r, segRad, corners, isSender, dark); } @catch (__unused NSException *e) {}
             [CATransaction commit];
         } else {
-            // 0.1-2w 第 2 项：整条拉伸（见上面 WCGSegStretchPlace 一节）
+            // 0.1-2x 第 4 项：段 cell 只记位置，玻璃由表格级一整块负责（WCGSegOneUpdate）；这里不放玻璃、不动字
+            UIView *old = objc_getAssociatedObject(cell, &kWCGBubbleGlassKey);
+            if (old) { [old removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGBubbleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
             id vm = nil;
             id parent = WCGSegParentOf(cell, &vm);
-            nbs = WCGSegNeighbours(cell, parent);
-            nb = nbs.count;
-            for (UIView *mc in nbs) w = MAX(w, [objc_getAssociatedObject(mc, &kWCGSegInfoKey)[@"w"] doubleValue]);
             UITableViewCell *tc = nil; UITableView *tv = nil; NSIndexPath *ip = nil;
             BOOL haveRow = WCGSegRowOf(cell, &tc, &tv, &ip);
-            CGRect rowC = haveRow ? [tc convertRect:tc.bounds toView:cell] : CGRectNull;   // 这段自己那一行（cell 坐标）
+            CGRect rowC = haveRow ? [tc convertRect:tc.bounds toView:cell] : CGRectNull;
             if (haveRow && !(isfinite(rowC.origin.y) && isfinite(rowC.size.height) && rowC.size.height >= 1)) haveRow = NO;
-            CGFloat ti = haveRow ? CGRectGetMinY(r) - CGRectGetMinY(rowC) : 0, bi = haveRow ? CGRectGetMaxY(rowC) - CGRectGetMaxY(r) : 0;
-            objc_setAssociatedObject(cell, &kWCGSegInfoKey, @{@"v": [NSValue valueWithNonretainedObject:vm], @"p": [NSValue valueWithNonretainedObject:parent], @"w": @(own), @"aw": @(w),
-                                                               @"ti": @(ti), @"bi": @(bi)}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            CGFloat x0 = isSender ? CGRectGetMaxX(r) - w : CGRectGetMinX(r);   // 我的：右边贴头像，向左加宽；对方的：左边不动，向右加宽
-            NSString *via = @"fallback";
-            CGFloat top = 0, bot = 0, total = 0;
-            CGRect slice;
-            if (haveRow) {
-                slice = CGRectMake(x0, joinUp ? CGRectGetMinY(rowC) : CGRectGetMinY(r), w, 0);
-                slice.size.height = (joinDown ? CGRectGetMaxY(rowC) : CGRectGetMaxY(r)) - slice.origin.y;
-            } else {
-                slice = CGRectMake(x0, CGRectGetMinY(r) - (joinUp ? 1 : 0), w, r.size.height + (joinUp ? 1 : 0) + (joinDown ? 1 : 0));
-            }
-            // 同一条消息的段：A = 同一 section 里连续的行；B = 连续的 section、每个 row 0（微信消息表格「每条一个 section」，诊断 quote find via=sections）
-            NSIndexPath *fIP = nil, *lIP = nil;
-            if (haveRow && sIdx >= 0 && sCount > 1) {
-                NSInteger first = ip.row - sIdx, last = ip.row + (sCount - 1 - sIdx);
-                if (first >= 0 && last < [tv numberOfRowsInSection:ip.section]) { fIP = [NSIndexPath indexPathForRow:first inSection:ip.section]; lIP = [NSIndexPath indexPathForRow:last inSection:ip.section]; via = @"rows"; }
-                else if (ip.row == 0) {
-                    NSInteger fs = ip.section - sIdx, ls = ip.section + (sCount - 1 - sIdx);
-                    if (fs >= 0 && ls < tv.numberOfSections) { fIP = [NSIndexPath indexPathForRow:0 inSection:fs]; lIP = [NSIndexPath indexPathForRow:0 inSection:ls]; via = @"sections"; }
-                }
-            }
-            BOOL rowsOK = fIP && lIP;
-            if (rowsOK) {   // 看得见的那几行核对是同一条消息；顺便拿第一 / 最后一段记下的上 / 下边距
-                CGFloat fti = 0, lbi = 0;
-                for (UITableViewCell *vc in tv.visibleCells) {
-                    NSIndexPath *vip = [tv indexPathForCell:vc];
-                    if (!vip || [vip isEqual:ip] || [vip compare:fIP] == NSOrderedAscending || [vip compare:lIP] == NSOrderedDescending) continue;
-                    UIView *mc = WCGBubbleMsgCellIn(vc.contentView);
-                    id vvm = nil;
-                    id p2 = mc ? WCGSegParentOf(mc, &vvm) : nil;
-                    if (p2 != parent) { rowsOK = NO; break; }
-                    NSDictionary *e = objc_getAssociatedObject(mc, &kWCGSegInfoKey);
-                    if (e && [e[@"v"] nonretainedObjectValue] == vvm) {
-                        if ([vip isEqual:fIP]) fti = [e[@"ti"] doubleValue];
-                        if ([vip isEqual:lIP]) lbi = [e[@"bi"] doubleValue];
-                    }
-                }
-                if (rowsOK) {
-                    CGRect fr = [tv convertRect:[tv rectForRowAtIndexPath:fIP] toView:cell];
-                    CGRect lr = [tv convertRect:[tv rectForRowAtIndexPath:lIP] toView:cell];
-                    top = (pos == 1) ? CGRectGetMinY(r) : CGRectGetMinY(fr) + fti;
-                    bot = (pos == 3) ? CGRectGetMaxY(r) : CGRectGetMaxY(lr) - lbi;
-                    if (!(isfinite(top) && isfinite(bot) && bot - top >= slice.size.height - 0.5)) rowsOK = NO;
-                }
-            }
-            if (!rowsOK) via = @"fallback";
-            if (!rowsOK) {   // 不知道别的段在哪：往相连那边伸出露出范围
-                top = joinUp ? CGRectGetMinY(slice) - kWCGSegCap : CGRectGetMinY(r);
-                bot = joinDown ? CGRectGetMaxY(slice) + kWCGSegCap : CGRectGetMaxY(r);
-            }
-            total = bot - top;
-            CGFloat rad = MIN(WCGBubbleCornerRadius(), MAX(total, r.size.height) / 2.0);   // 固定圆角（每段同一个值，中间拉伸）
-            CGRect whole = CGRectMake(x0, MAX(top, CGRectGetMinY(slice) - kWCGSegCap), w, 0);
-            whole.size.height = MIN(bot, CGRectGetMaxY(slice) + kWCGSegCap) - whole.origin.y;
-            NSString *attachName = @"-";
-            @try { WCGSegStretchPlace(cell, host, low, whole, slice, rad, isSender, dark, haveRow ? tc : nil, &attachName); } @catch (__unused NSException *e) {}
+            CGFloat ti = haveRow ? MAX(0, CGRectGetMinY(r) - CGRectGetMinY(rowC)) : 0, bi = haveRow ? MAX(0, CGRectGetMaxY(rowC) - CGRectGetMaxY(r)) : 0;
+            objc_setAssociatedObject(cell, &kWCGSegInfoKey, @{@"v": [NSValue valueWithNonretainedObject:vm], @"p": [NSValue valueWithNonretainedObject:parent], @"w": @(r.size.width),
+                                                               @"ti": @(ti), @"bi": @(bi), @"i": @(sIdx), @"n": @(sCount), @"s": @(isSender),
+                                                               @"x0": @(CGRectGetMinX(r)), @"x1": @(CGRectGetMaxX(r))}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [CATransaction commit];
-            if (parent) {
-                NSString *lsig = [NSString stringWithFormat:@"%ld|%.0f|%@", (long)sCount, total, via];
-                if (![objc_getAssociatedObject(parent, &kWCGSegLogKey) isEqual:lsig]) {
-                    objc_setAssociatedObject(parent, &kWCGSegLogKey, lsig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    static int segLogN = 0;
-                    if (segLogN++ < 200) WCGDiagLog([NSString stringWithFormat:@"seg stretch n=%ld total=%.0f idx=%ld w=%.0f nb=%lu via=%@ host=%@ rad=%.0f", (long)sCount, total, (long)sIdx, w, (unsigned long)nb, via, attachName, rad]);
-                }
-            }
+            if (haveRow && parent) WCGSegOneSoon(tv);
         }
         NSHashTable *hid = WCGBubbleHiddenSet(cell);
         for (UIView *v in hid.allObjects) if (![pieces containsObject:(UIImageView *)v]) v.alpha = 1;
         [hid removeAllObjects];
         for (UIImageView *p in pieces) { if (p.alpha > 0.001) p.alpha = 0; [hid addObject:p]; }
         (void)idxName;
-        // 邻居用的宽比现在的最大值窄 → 只对它重走一次（单调变宽）
-        static BOOL inNb = NO;
-        if (!inNb && nbs.count) {
-            inNb = YES;
-            for (UIView *mc in nbs) if ([objc_getAssociatedObject(mc, &kWCGSegInfoKey)[@"aw"] doubleValue] < w - 0.5) { @try { WCGBubbleApplyEx(mc, NO); } @catch (__unused NSException *e) {} }
-            inNb = NO;
-        }
         return;
     }
     WCGBubbleGlassRemove(cell);   // 0.1-2b：只开圆角气泡

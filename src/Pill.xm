@@ -34,6 +34,69 @@ static UIView *WCGPillHost(UIView *textView) {
     }
     return nil;
 }
+// 0.1-2x 第 3 项：胶囊文字 + 箭头从微信绿换成 labelColor（和 @我胶囊一样）。原值记在 saved[@"tint"]，关开关换回。
+//   UIButton：普通态标题色 / 带属性标题的前景色、按钮图标改模板图 + tintColor；胶囊里（≤2 层）的 UILabel 文字色、小图标（≤24pt）改模板图 + tintColor。
+static void WCGPillTintRestore(UIView *pill, NSDictionary *sv) {
+    NSMapTable *m = sv[@"tint"];
+    if (![m isKindOfClass:[NSMapTable class]]) return;
+    for (UIView *x in [[m keyEnumerator] allObjects]) {
+        NSDictionary *d = [m objectForKey:x];
+        if ([x isKindOfClass:[UIButton class]]) {
+            UIButton *b = (UIButton *)x;
+            if ([d[@"tc"] isKindOfClass:[UIColor class]]) [b setTitleColor:d[@"tc"] forState:UIControlStateNormal];
+            if ([d[@"at"] isKindOfClass:[NSAttributedString class]]) [b setAttributedTitle:d[@"at"] forState:UIControlStateNormal];
+            if ([d[@"im"] isKindOfClass:[UIImage class]]) [b setImage:d[@"im"] forState:UIControlStateNormal];
+        } else if ([x isKindOfClass:[UILabel class]]) {
+            if ([d[@"tc"] isKindOfClass:[UIColor class]]) ((UILabel *)x).textColor = d[@"tc"];
+        } else if ([x isKindOfClass:[UIImageView class]]) {
+            if ([d[@"im"] isKindOfClass:[UIImage class]]) ((UIImageView *)x).image = d[@"im"];
+        }
+        if ([d[@"tint"] isKindOfClass:[UIColor class]]) x.tintColor = d[@"tint"];
+    }
+    (void)pill;
+}
+static void WCGPillTint(UIView *pill, NSMutableDictionary *saved) {
+    NSMapTable *m = saved[@"tint"];
+    if (![m isKindOfClass:[NSMapTable class]]) { m = [NSMapTable weakToStrongObjectsMapTable]; saved[@"tint"] = m; }
+    UIColor *lc = [UIColor labelColor];
+    NSMutableArray *views = [NSMutableArray arrayWithObject:pill];
+    for (UIView *c in pill.subviews) { [views addObject:c]; [views addObjectsFromArray:c.subviews]; }
+    for (UIView *x in views) {
+        if (x.tag == kWCGTagPillGlass || [x isKindOfClass:[UIVisualEffectView class]] || x.hidden) continue;
+        if ([x isKindOfClass:[UIButton class]]) {
+            UIButton *b = (UIButton *)x;
+            if (![m objectForKey:b]) {
+                NSMutableDictionary *d = [NSMutableDictionary dictionary];
+                UIColor *tc = [b titleColorForState:UIControlStateNormal]; if (tc) d[@"tc"] = tc;
+                NSAttributedString *at = [b attributedTitleForState:UIControlStateNormal]; if (at) d[@"at"] = at;
+                UIImage *im = [b imageForState:UIControlStateNormal]; if (im) d[@"im"] = im;
+                if (b.tintColor) d[@"tint"] = b.tintColor;
+                [m setObject:d forKey:b];
+            }
+            if (![[b titleColorForState:UIControlStateNormal] isEqual:lc]) [b setTitleColor:lc forState:UIControlStateNormal];
+            NSAttributedString *at = [b attributedTitleForState:UIControlStateNormal];
+            if (at.length) {
+                UIColor *fc = [at attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+                if (![fc isEqual:lc]) { NSMutableAttributedString *ma = [at mutableCopy]; [ma addAttribute:NSForegroundColorAttributeName value:lc range:NSMakeRange(0, ma.length)]; [b setAttributedTitle:ma forState:UIControlStateNormal]; }
+            }
+            UIImage *im = [b imageForState:UIControlStateNormal];
+            if (im && im.renderingMode != UIImageRenderingModeAlwaysTemplate) [b setImage:[im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+            if (![b.tintColor isEqual:lc]) b.tintColor = lc;
+        } else if ([x isKindOfClass:[UILabel class]]) {
+            UILabel *l = (UILabel *)x;
+            if ([l.superview isKindOfClass:[UIButton class]] && l == ((UIButton *)l.superview).titleLabel) continue;   // 按钮的标题走上面
+            if (![m objectForKey:l]) { NSMutableDictionary *d = [NSMutableDictionary dictionary]; if (l.textColor) d[@"tc"] = l.textColor; [m setObject:d forKey:l]; }
+            if (![l.textColor isEqual:lc]) l.textColor = lc;
+        } else if ([x isKindOfClass:[UIImageView class]]) {
+            UIImageView *iv = (UIImageView *)x;
+            if (!iv.image || iv.bounds.size.width > 24 || iv.bounds.size.height > 24) continue;   // 只管小箭头，底图（已藏）不管
+            if ([iv.superview isKindOfClass:[UIButton class]] && iv == ((UIButton *)iv.superview).imageView) continue;
+            if (![m objectForKey:iv]) { NSMutableDictionary *d = [NSMutableDictionary dictionary]; d[@"im"] = iv.image; if (iv.tintColor) d[@"tint"] = iv.tintColor; [m setObject:d forKey:iv]; }
+            if (iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            if (![iv.tintColor isEqual:lc]) iv.tintColor = lc;
+        }
+    }
+}
 static void WCGPillRestore(UIView *pill) {
     NSDictionary *sv = objc_getAssociatedObject(pill, &kWCGPillSavedKey);
     if (!sv) return;
@@ -42,6 +105,7 @@ static void WCGPillRestore(UIView *pill) {
     id im = sv[@"img"];
     if ([pill isKindOfClass:[UIButton class]] && [im isKindOfClass:[UIImage class]]) [(UIButton *)pill setBackgroundImage:im forState:UIControlStateNormal];
     for (UIView *h in sv[@"hid"] ?: @[]) h.hidden = NO;
+    WCGPillTintRestore(pill, sv);   // 0.1-2x
     objc_setAssociatedObject(pill, &kWCGPillSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void WCGPillStyle(UIView *textView) {
@@ -83,6 +147,7 @@ static void WCGPillStyle(UIView *textView) {
         created = YES;
     } else if (pill.subviews.firstObject != gv) [pill sendSubviewToBack:gv];
     WCGSetFrameIfNeeded(gv, pill.bounds);
+    @try { WCGPillTint(pill, saved); } @catch (__unused NSException *e) {}   // 0.1-2x
     CGFloat r = z.height / 2.0;
     if (fabs(gv.layer.cornerRadius - r) > 0.1) gv.layer.cornerRadius = r;
     if (fabs(pill.layer.cornerRadius - r) > 0.1 && pill.layer.cornerRadius > 0) pill.layer.cornerRadius = r;

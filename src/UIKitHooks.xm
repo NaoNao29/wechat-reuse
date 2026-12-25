@@ -365,6 +365,8 @@ static void WCGResTableChanged(UITableView *tv) {
     @try { if (WCGNoSeparatorEnabled() && self.separatorStyle != UITableViewCellSeparatorStyleNone) self.separatorStyle = UITableViewCellSeparatorStyleNone; } @catch (__unused NSException *e) {}
     if (gWCGChatGlassTouchedN || WCGChatGlassEnabled()) { @try { WCGChatGlassTableTick(self); } @catch (__unused NSException *e) {} }
     if (WCGJumpLatestEnabled() || WCGAtMeEnabled()) { @try { WCGJumpTableTick(self); } @catch (__unused NSException *e) {} }   // 0.1-2w：@我提示同一套   // 0.1-2u：回到最新消息按钮（滚动每帧；只管记过号的聊天页消息表格）
+    if (WCGGlobalAvatarEnabled()) { @try { WCGMeTabDumpTick(self); } @catch (__unused NSException *e) {} }   // 0.1-2x：「我」页头像 dump（一次）
+    if (gWCGSegOneUsed) { @try { WCGSegOneTableTick(self); } @catch (__unused NSException *e) {} }   // 0.1-2x：长消息一整块玻璃
     // 0.1-2t：分段长消息表格级整条玻璃已删（每段 cell 自己一块），这里不再 Tick   // 0.1-0：聊天页液态玻璃：消息表格上下伸（只管记过号的表格）
     // r24：主面板结果列表：每次布局（新行就是这时加进来的）马上做
     if (gWCGSearchSheetVC && WCGSearchResultTable(self)) {

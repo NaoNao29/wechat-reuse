@@ -146,3 +146,61 @@ void WCGShotAIInstall(void) {
     });
     WCGShotAIInstallMoveHook([[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyScreenshotAIClass]);
 }
+
+// ================= 0.1-2x 第 9 项：截图后留下一层像阴影的东西（IMG_2977）—— 先看清楚是什么 =================
+// 不分开关（只读、只记）：收到 UIApplicationUserDidTakeScreenshotNotification 时给所有窗口（≤6 层、≤800 个视图）拍一份视图指针快照，
+// 0.3 / 1 / 3 秒后再扫一遍，快照里没有的视图（新窗口整个算新）记 `shot overlay t= n= | 类{frame 窗口坐标} a= win=<窗口类>`（每次 ≤12 个、≤1200 字），
+// 每个进程只跟前 3 次截图。不移除任何东西。
+static NSHashTable *WCGShotSnap(void) {
+    NSHashTable *s = [NSHashTable weakObjectsHashTable];
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:@[w, @0]];
+        NSUInteger i = 0;
+        while (i < q.count && i < 800) {
+            NSArray *e = q[i++];
+            UIView *x = e[0]; int d = [e[1] intValue];
+            [s addObject:x];
+            if (d < 6) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+        }
+    }
+    return s;
+}
+static void WCGShotOverlayDiff(NSHashTable *before, double t) {
+    NSMutableString *ms = [NSMutableString string];
+    int n = 0, shown = 0;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:@[w, @0]];
+        NSUInteger i = 0;
+        while (i < q.count && i < 800) {
+            NSArray *e = q[i++];
+            UIView *x = e[0]; int d = [e[1] intValue];
+            if (![before containsObject:x]) {
+                n++;
+                if (shown < 12 && ms.length < 1200 && !x.hidden) {
+                    shown++;
+                    [ms appendFormat:@" | %@%@ a=%.2f win=%@", NSStringFromClass([x class]), NSStringFromCGRect([x convertRect:x.bounds toView:nil]), x.alpha, NSStringFromClass([w class])];
+                }
+                continue;   // 新视图的子树不再展开（只记最上面那个）
+            }
+            if (d < 6) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+        }
+    }
+    WCGDiagLog([NSString stringWithFormat:@"shot overlay t=%.1f n=%d%@", t, n, ms.length ? ms : @" none"]);
+}
+__attribute__((constructor)) static void WCGShotOverlayInit(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationUserDidTakeScreenshotNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+            static int shots = 0;
+            if (shots >= 3) return;
+            shots++;
+            NSHashTable *before = nil;
+            @try { before = WCGShotSnap(); } @catch (__unused NSException *e) { return; }
+            for (NSNumber *dt in @[@0.3, @1.0, @3.0]) {
+                double t = dt.doubleValue;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    @try { WCGShotOverlayDiff(before, t); } @catch (__unused NSException *e) {}
+                });
+            }
+        }];
+    });
+}

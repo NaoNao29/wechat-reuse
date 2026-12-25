@@ -222,6 +222,8 @@ static void WCGMediaXApply(UIView *cellView, UIView *thumb, CGFloat r) {
     CGRect tf = [thumb convertRect:thumb.bounds toView:cellView];
     if (tf.size.width < 1 || tf.size.height < 1) return;
     if (!gWCGMediaXTreeLogged) { gWCGMediaXTreeLogged = YES; WCGMediaXTreeDump(cellView, thumb); }
+    static BOOL videoDumped = NO;   // 0.1-2x：视频 cell 另记一次
+    if (!videoDumped && WCGClassNameHas([cellView class], @"VideoMessageCellView", 0)) { videoDumped = YES; WCGDiagViewDump(@"media video tree", cellView, cellView); }
     int chain = 0, sib = 0, masks = 0, pfix = 0;
     // 3) 缩略图自己的遮罩
     masks += WCGMediaXMask(cellView, thumb.layer, thumb.layer.bounds, r);
@@ -294,6 +296,9 @@ void WCGMediaCornerApply(UIView *cellView) {
     WCGWeakBox *box = objc_getAssociatedObject(cellView, &kWCGMediaThumbKey);
     UIImageView *thumb = (UIImageView *)box.view;
     BOOL isImage = WCGClassNameHas([cellView class], @"ImageMessageCellView", 0);   // 0.1-2：只有图片 cell 处理白角
+    // 0.1-2x 第 7 项：视频缩略图四角露出灰 / 白底（IMG_2975/2976）→ 视频 cell 也走同一套「白角」处理（父视图链 / 兄弟 / 遮罩同圆角 + 剪裁、清底色、去描边），
+    //   同一个开关（图片视频圆角滑杆）；第一次记一次 `media video tree`（视频 cell 的视图树）。
+    if (!isImage && WCGClassNameHas([cellView class], @"VideoMessageCellView", 0)) isImage = YES;
     if (r <= 0 && !thumb) { if (isImage) WCGMediaXRestore(cellView); return; }   // 没改过、也不用改（0.1-2：缩略图没了也把周围换回）
     if (!thumb || ![thumb isDescendantOfView:cellView] || thumb.hidden) {
         UIImageView *found = WCGMediaFindThumb(cellView);
@@ -826,4 +831,47 @@ void WCGHideHairlinesIn(UIView *root, int depth) {
         }
         WCGHideHairlinesIn(v, depth - 1);
     }
+}
+
+// ================= 0.1-2x 第 6 项：「我」页顶上头像没变圆（IMG_2974）—— 先一次性看清楚 =================
+// `avatar global` 只在别的页面碰到 MMHeadImageView，「我」页没有 → 它的头像不是 MMHeadImageView。这一版只记：
+//   UITableView layoutSubviews（全局钩子已在）里，全局头像圆角开着、还没记过、1 秒最多看一次：表格所在 VC 是 tabBarController 最后一个 tab 的根 VC
+//   （「我」，只用 UIKit 公开关系判断）→ `me avatar dump vc= …`：表格上面 420pt 里的视图（≤6 层，≤50 个）类名 / 窗口坐标，
+//   UIImageView 标 img=宽x高，40–90pt 近方形的标 *cand；不改任何东西（没证实的类 / 位置不动）。
+void WCGMeTabDumpTick(UITableView *tv) {
+    static BOOL done = NO;
+    static CFTimeInterval at = 0;
+    if (done || !WCGGlobalAvatarEnabled() || !tv.window) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - at < 1.0) return;
+    at = now;
+    UIResponder *r = tv;
+    while (r && ![r isKindOfClass:[UIViewController class]]) r = r.nextResponder;
+    UIViewController *vc = (UIViewController *)r;
+    UITabBarController *tab = vc.tabBarController;
+    UIViewController *lastTab = tab.viewControllers.lastObject;
+    UINavigationController *nav = [lastTab isKindOfClass:[UINavigationController class]] ? (UINavigationController *)lastTab : nil;
+    if (!vc || !tab || !(vc == lastTab || (nav && nav.viewControllers.firstObject == vc))) return;
+    done = YES;
+    UIWindow *w = tv.window;
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"me avatar dump vc=%@ tv=%@%@ hdr=%@:", NSStringFromClass([vc class]), NSStringFromClass([tv class]),
+                           NSStringFromCGRect([tv convertRect:tv.bounds toView:w]), tv.tableHeaderView ? NSStringFromClass([tv.tableHeaderView class]) : @"-"];
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[vc.view, @0]];
+    NSUInteger i = 0; int n = 0, cands = 0;
+    while (i < q.count && i < 600 && n < 50 && ms.length < 3000) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        CGRect f = [x convertRect:x.bounds toView:w];
+        if (x != vc.view && CGRectGetMinY(f) < 420 && !x.hidden && f.size.width > 1) {
+            n++;
+            BOOL img = [x isKindOfClass:[UIImageView class]];
+            BOOL cand = img && f.size.width >= 40 && f.size.width <= 90 && fabs(f.size.width - f.size.height) <= 6;
+            if (cand) cands++;
+            [ms appendFormat:@"\n %d %@%@%@%@", d, NSStringFromClass([x class]), NSStringFromCGRect(f),
+                img ? [NSString stringWithFormat:@" img=%.0fx%.0f r=%.0f", ((UIImageView *)x).image.size.width, ((UIImageView *)x).image.size.height, x.layer.cornerRadius] : @"", cand ? @" *cand" : @""];
+        }
+        if (d < 6 && CGRectGetMinY(f) < 420) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    [ms appendFormat:@"\n cands=%d", cands];
+    WCGDiagLog(ms);
 }

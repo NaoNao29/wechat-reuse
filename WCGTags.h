@@ -73,6 +73,8 @@ enum {
     kWCGTagArticleGlass       = 9502,   // 0.1-2w：公众号文章 / 链接卡片后面的玻璃（tag 76）
     kWCGTagAtMeBtn            = 9503,   // 0.1-2w：「@xx 艾特你」玻璃胶囊按钮（tag 78，加在聊天页视图上）
     kWCGTagAtMeBack           = 9504,   // 0.1-2w：「回到原位」玻璃胶囊按钮（@我提示跳转后，加在聊天页视图上）
+    kWCGTagSegOne             = 9505,   // 0.1-2x：长消息表格级「一整块」玻璃（每条消息一块，挂在 cell 父视图里、cell 下面）
+    kWCGTagTitleMenu          = 9506,   // 0.1-2x：长按标题菜单（tag 79）玻璃面板
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

@@ -533,6 +533,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"回到最新消息按钮", @"i": @"chevron.down.circle", @"c": red, @"tag": @74, @"key": kWCGKeyJumpLatest, @"on": ^BOOL { return WCGJumpLatestEnabled(); }},
             // 0.1-2w：群聊右下「@昵称 艾特你」玻璃胶囊，点了跳到最新一条没看的 @我（再点下一条更早的），跳过后「回到原位」，默认关
             @{@"k": @"sw", @"t": @"@我提示", @"i": @"at.circle", @"c": red, @"tag": @78, @"key": kWCGKeyAtMe, @"on": ^BOOL { return WCGAtMeEnabled(); }},
+            // 0.1-2x：长按聊天页标题胶囊弹玻璃菜单（修改备注 / 修改我的群昵称 / 置顶聊天；这版点了只提示「下个版本接入」），默认关
+            @{@"k": @"sw", @"t": @"长按标题菜单", @"i": @"list.bullet.rectangle", @"c": red, @"tag": @79, @"key": kWCGKeyTitleMenu, @"on": ^BOOL { return WCGTitleMenuEnabled(); }},
             @{@"k": @"sw", @"t": @"防撤回", @"i": @"arrow.uturn.backward", @"c": red, @"tag": @19, @"key": kWCGKeyAntiRecallEnabled, @"on": ^BOOL { return WCGAntiRecallEnabled(); }},
             @{@"k": @"sl", @"t": @"撤回标签字号", @"i": @"textformat.size", @"c": red, @"key": kWCGKeyAntiRecallLabelFontSize, @"min": @10, @"max": @24,
               @"get": ^CGFloat { return WCGAntiRecallLabelFontSize(); }, @"fmt": num, @"dep": antiOn, @"after": antiRefresh},

@@ -956,6 +956,7 @@ static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     [pill addSubview:tl];
     ov.nameClip = clip; ov.nameLabel = nm; ov.tailLabel = tl;
     ov.titlePill = pill; ov.titleGlass = g; ov.titleLabel = t; ov.subLabel = s2;
+    @try { WCGTitleMenuAttach(pill, vc); } @catch (__unused NSException *e) {}   // 0.1-2x：长按标题菜单（tag 79）
     // 0.1-2c：右边一个玻璃胶囊装 🔍 和 …（两个按钮自己的玻璃藏掉）
     UIView *cap = [UIView new];
     cap.tag = kWCGTagChatOverlay;

@@ -984,3 +984,36 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 全局头像圆角：微信若在头像里用自己的圆形遮罩图，我们的圆角叠在上面；关掉开关只换回我们记过原值的视图。
 - @我：m_nsMsgSource 若不在 CMessageWrap 上（或叫别的名字），功能整个静默，靠 `atme dump` 下一轮改；「已处理」只在进程内记（重启微信后屏幕外的旧 @我 会再出现）；@所有人不算。
 - 0.1-2v 退群监控的其它规则不变；标题人数只在打开那个群时读。
+
+## 0.1-2x（修补 + 1 个新开关；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2w `c659008`）
+依据设备诊断 `WCGlow-0.1-2-diag-efaba8d99b2f.txt`（0.1-2w，全部开关开）+ 截图 IMG_2967（回到最新按钮）、IMG_2968（文章卡片 +「1条新消息」）、IMG_2971（@ 胶囊 vs 新消息胶囊）、IMG_2972/2973（长消息被切）、IMG_2974（「我」页头像方）、IMG_2975/2976（视频四角）、IMG_2977（截图阴影）；19:19 小群拉人后退群没提示。
+
+| 项 | 文件 / 函数 | 改了什么 | 依据 | 可信度 |
+|---|---|---|---|---|
+| 1 回到最新按钮居中 | src/JumpLatest.xm `WCGJumpUpdate` | 按钮水平居中，输入栏上边（`WCGJumpBarTop`）往上 10；右侧一列从下往上：微信胶囊 → @我 → 回到原位 | IMG_2967 | 高 |
+| 2 文章卡片（76） | src/CardGlass.xm `WCGCardGlassApply`、新 `WCGArtStyle` / `WCGArtStyleRestore` | 去掉 0.1-2w 的类名过滤；apptype 5 一次性 `article dump chain= bg=`；玻璃仍走 tag 68 已证实放法（找不到底 = 不动）；标题 → labelColor、其它字 → secondaryLabelColor、缩略图圆角 8；白底由原 fills 清 | 诊断没有 article 行（环形缓冲可能被 seg stretch 冲掉，不确定） | 中：若文章 cell 不是 CommonMessageCellView 子类，layoutSubviews 钩子根本到不了，下一份诊断看 `article dump` 有没有 |
+| 3 微信「N条新消息」胶囊 | src/JumpLatest.xm 新 `WCGJumpPillPlace` / `WCGJumpPillUnmove`、`WCGJumpPillRect`（只认下半屏）；src/Pill.xm 新 `WCGPillTint` / `WCGPillTintRestore`；src/AtMe.xm 胶囊高 40 圆角 20 | transform 平移到右边对齐加号、底边 = 输入栏上 10（微信自己 transform 非单位 = 不动）；字 / 箭头 labelColor（tag 55 管，原值换回）；@我胶囊叠在它上面 8pt | 诊断 `chat new msg pill glass cls=UIButton {{325,770.4},{115,40}}` | 中高 |
+| 4 长消息 | src/Bubble.xm 新 `WCGSegOneUpdate` / `WCGSegOneSoon` / `WCGSegOneTableTick`；删 `WCGSegStretchPlace` / `WCGSegAttachFor` / `WCGSegNeighbours` / `WCGSegClipRemove`（9499）；src/UIKitHooks.xm UITableView layoutSubviews | 每条消息（键 = `_parentModel` 指针）表格里一块玻璃（tag 9505），挂 cell 父视图里最低 cell 下面；框 = 首段行 ∪ 末段行（`rectForRowAtIndexPath`）减首 / 末段记下的上 / 下边距，宽 = 看得见各段最大；只有整条上下角圆；>2400pt 截到可见 ±400；限频 0.1s 带尾巴；看不见 / reload 拿掉；字不再被裁 | 诊断 `seg stretch total=424/436/431/419` 各段不一 | 中高（cell 若有不透明底色会盖住玻璃） |
+| 5 退群监控 | src/LeaveMonitor.xm `WCGLeaveCheck` 重写；新 `WCGLeaveNumIvars` / `WCGLeaveContactSeen` / `WCGLeaveCountFieldCheck` | 参考人数 = 标题人数，没有就用存下的 c；后台列表 ⊂ m、缺 == c − 列表、1–3 个 → 待确认 p（存 plist）；标题人数少了且 p ≤ 少的数 → 马上报；列表还旧 → stale 不动 c；人数涨 p 清；每群每进程第一次必记；CContact ivar 一次性 dump + 等于标题人数的字段候选（不用） | 诊断 `why=nocount`、小群拉人后退群无提示 | 中 |
+| 6 「我」页头像 | src/MiscUI.xm 新 `WCGMeTabDumpTick`；UIKitHooks UITableView layoutSubviews | 77 开着时认出最后一个 tab 的根 VC → 一次性 `me avatar dump`；不改 | `avatar global` 只在别的 VC 命中 | 只诊断 |
+| 7 视频四角 | src/MiscUI.xm `WCGMediaCornerApply` / `WCGMediaXApply` | 视频 cell 也走图片「白角」处理（同开关）；一次性 `media video tree` | IMG_2975/2976 | 中 |
+| 8 长按标题菜单（新开关 79） | 新 src/TitleMenu.xm；src/ChatGlass.xm 建标题胶囊时 `WCGTitleMenuAttach`；Settings 消息组 @我提示下面；WCGKeys `kWCGKeyTitleMenu` | 长按 0.45s → 玻璃菜单（9506）修改备注 / 修改我的群昵称（群）/ 置顶聊天；点 = 记 + toast「下个版本接入」；一次性 `title menu api` | 新需求 | UI 高；接入待下一轮 |
+| 9 截图阴影 | src/ScreenshotAI.xm 新 `WCGShotSnap` / `WCGShotOverlayDiff` / constructor | 截图通知时快照，0.3/1/3s 记新视图；不移除 | IMG_2977 | 只诊断 |
+
+### 0.1-2x 诊断前缀（同样内容只记一次 / 限频）
+- `seg one n= rows=s.r-s.r|? vis= via=rows|sections|fallback frame= cm=`（每条消息签名变了才记，≤200）；删 `seg stretch`
+- `pill stack dx= dy= h=`（≤30）、`pill stack skip why=anim`（一次）
+- `article dump chain= bg=` + 视图树（一次）、`article glass cls= via= fills= apptype= ok= labels= thumbs=`
+- `leave check room= count= src= list= m= complete= missing= report= why=baseline|baseline-count|nocount|nocount-c|same-c|pending|nocount-partial|nocount-new|nocount-more|rose|same|report|report-pending|stale|partial|nolist|already|nomiss`（每群每进程第一次 + 变了，≤300）
+- `leave pending room= n= c= list=`（≤60）、`leave contact dump cls= room= ivars=`（一次）、`leave count field cand room= n= ivars=`（≤20）
+- `me avatar dump vc= tv= hdr= … cands=`（一次）
+- `media video tree`（一次）
+- `title menu api cls= super= sels=`（每类一次）、`title menu show room= items=`（≤20）、`title menu tap= room=`（≤30）
+- `shot overlay t= n= | 类{frame} a= win=`（每进程前 3 次截图 × 3）
+
+### 0.1-2x 风险 / 要真机看的
+- 长消息玻璃在 cell 下面：微信 cell / contentView 若有不透明底色会把玻璃盖住（看 `seg one` 有而屏幕上没玻璃 = 这个原因）；段 cell 复用 / reload 时下一次表格布局才拿掉旧玻璃（≤0.12s）。
+- 微信胶囊用 transform 平移：微信若自己用 transform 做出现动画，动画期间不挪（`pill stack skip`），动画后归位；关掉 74 / 78 时换回。
+- 胶囊改字色：微信每次 setTitle 后我们再改一次，可能闪一下绿。
+- 退群 p 只在列表 ⊂ m 且数对得上时记；c 是旧值时（离线期间进出多次）可能不记 / 误记，上限 3 人；已报过的人不重复报。
+- 截图诊断不看开关，每个进程最多扫 3 次。

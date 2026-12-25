@@ -558,8 +558,61 @@ static BOOL WCGCardLooksMusic(UIView *cell, id wrap, NSInteger at) {
 static char kWCGCardMapKey;     // cell 上：NSMapTable 视图(weak) → @"pin" | @"bg" | UIColor/NSNull（直接清过的底色原值）
 static char kWCGCardGlassKey;   // cell 上：我们的玻璃
 static void WCGCardTingRestoreOfCell(UIView *cell);   // 0.1-2q（下面音乐卡片那节）
+// ================= 0.1-2x 第 2 项：文章卡片字色 / 缩略图圆角（tag 76）=================
+// 玻璃放好（r = 卡片区，cell 坐标）后：卡片区里的 UILabel —— 字号最大的（标题）→ labelColor，其它（摘要 / 来源「艾橙互动」）→ secondaryLabelColor；
+//   卡片区里没子视图、有图、40–140pt、近方形、不是已藏的底图的 UIImageView（缩略图）→ cornerRadius 8 + masksToBounds。原值记在 cell 上，WCGCardRestore 换回。
+static char kWCGArtStyleKey;   // cell 上：NSMapTable 视图 → @{tc | r, m}
+static void WCGArtStyleRestore(UIView *cell) {
+    NSMapTable *m = objc_getAssociatedObject(cell, &kWCGArtStyleKey);
+    if (!m) return;
+    for (UIView *x in [[m keyEnumerator] allObjects]) {
+        NSDictionary *d = [m objectForKey:x];
+        if ([x isKindOfClass:[UILabel class]] && [d[@"tc"] isKindOfClass:[UIColor class]]) ((UILabel *)x).textColor = d[@"tc"];
+        if (d[@"r"]) { x.layer.cornerRadius = [d[@"r"] doubleValue]; x.layer.masksToBounds = [d[@"m"] boolValue]; }
+    }
+    objc_setAssociatedObject(cell, &kWCGArtStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static NSString *WCGArtStyle(UIView *cell, CGRect r) {
+    NSMapTable *m = objc_getAssociatedObject(cell, &kWCGArtStyleKey);
+    if (!m) { m = [NSMapTable weakToStrongObjectsMapTable]; objc_setAssociatedObject(cell, &kWCGArtStyleKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray<UIImageView *> *thumbs = [NSMutableArray array];
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[cell, @0]];
+    NSUInteger i = 0;
+    CGRect lim = CGRectInset(r, -2, -2);
+    while (i < q.count && i < 300) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x.tag == kWCGTagArticleGlass || [x isKindOfClass:[UIVisualEffectView class]]) continue;
+        if (x != cell && !x.hidden && x.alpha > 0.01) {
+            CGRect f = [x convertRect:x.bounds toView:cell];
+            if (CGRectContainsRect(lim, f)) {
+                if ([x isKindOfClass:[UILabel class]] && ((UILabel *)x).text.length) [labels addObject:(UILabel *)x];
+                else if ([x isKindOfClass:[UIImageView class]] && !x.subviews.count && ((UIImageView *)x).image) {
+                    CGSize z = f.size;
+                    if (z.width >= 40 && z.width <= 140 && z.height >= 40 && z.height <= 140 && fabs(z.width - z.height) <= z.width * 0.25) [thumbs addObject:(UIImageView *)x];
+                }
+            }
+        }
+        if (d < 7) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    UILabel *title = nil;
+    for (UILabel *l in labels) if (!title || l.font.pointSize > title.font.pointSize) title = l;
+    for (UILabel *l in labels) {
+        if (![m objectForKey:l]) [m setObject:@{@"tc": l.textColor ?: [NSNull null]} forKey:l];
+        UIColor *want = l == title ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+        if (![l.textColor isEqual:want]) l.textColor = want;
+    }
+    for (UIImageView *t in thumbs) {
+        if (![m objectForKey:t]) [m setObject:@{@"r": @(t.layer.cornerRadius), @"m": @(t.layer.masksToBounds)} forKey:t];
+        if (fabs(t.layer.cornerRadius - 8) > 0.01) t.layer.cornerRadius = 8;
+        if (!t.layer.masksToBounds) t.layer.masksToBounds = YES;
+    }
+    return [NSString stringWithFormat:@"labels=%lu thumbs=%lu", (unsigned long)labels.count, (unsigned long)thumbs.count];
+}
 static void WCGCardRestore(UIView *cell) {
     WCGCardTingRestoreOfCell(cell);
+    WCGArtStyleRestore(cell);   // 0.1-2x
     UIView *g = objc_getAssociatedObject(cell, &kWCGCardGlassKey);
     if (g) { [g removeFromSuperview]; objc_setAssociatedObject(cell, &kWCGCardGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     NSMapTable *m = objc_getAssociatedObject(cell, &kWCGCardMapKey);
@@ -1075,18 +1128,25 @@ void WCGCardGlassApply(UIView *cell) {
     // 0.1-2w 第 6 项：文章卡片只在已知的消息 cell 基类上做（CommonMessageCellView 子类、有 getBgImageView），文字 / 图片 / 表情 / 文件 / 聊天记录 / 音乐 cell 不算；
     //   类名还没在设备上见过（以前的诊断里没有 apptype=5 的 cell seen）→ 第一次记一次视图树 `card glass dump kind=article`，玻璃走和聊天记录卡片
     //   同一条已证实的路（内容视图 + 兄弟底图 / getBgImageView，两样都没有 = 什么都不动）。
-    if (kind == WCGCardArticle) {
-        Class cmc = NSClassFromString(@"CommonMessageCellView");
-        Class cc = [cell class];
-        BOOL okCls = cmc && [cell isKindOfClass:cmc] && [cell respondsToSelector:@selector(getBgImageView)];
-        for (NSString *bad in @[@"Text", @"Image", @"Emoticon", @"AppFile", @"Record", @"Ting", @"Music", @"Video", @"Voice"]) if (WCGClassNameHas(cc, bad, 0)) okCls = NO;
-        if (!okCls) { WCGDiagOnChange([NSString stringWithFormat:@"article glass cls=%@ ok=0 why=cls", NSStringFromClass(cc)], nil); kind = WCGCardNone; }
+    // 0.1-2x 第 2 项：0.1-2w 的类名过滤去掉（设备诊断一条 article glass 都没有）。apptype 5 的 cell 不管什么类，第一次先记
+    //   `article dump cls= chain= bg=` + 视图树（一次）；能放玻璃的条件 = 和聊天记录卡片（tag 68）同一条已证实的放法找得到底（内容视图 + 兄弟底图 / getBgImageView），找不到 = 不动。
+    if (kind == WCGCardArticle && artOn && cell.window) {
+        static BOOL artDumped = NO;
+        if (!artDumped) {
+            artDumped = YES;
+            NSMutableString *chain = [NSMutableString string];
+            int ci = 0;
+            for (Class c = [cell class]; c && ci < 6; c = class_getSuperclass(c), ci++) [chain appendFormat:@"%@%@", ci ? @">" : @"", NSStringFromClass(c)];
+            UIView *bg = nil;
+            @try { if ([cell respondsToSelector:@selector(getBgImageView)]) bg = [(CommonMessageCellView *)cell getBgImageView]; } @catch (__unused NSException *e) { bg = nil; }
+            WCGDiagViewDump([NSString stringWithFormat:@"article dump chain=%@ bg=%@%@", chain, bg ? NSStringFromClass([bg class]) : @"-", bg ? NSStringFromCGRect([bg convertRect:bg.bounds toView:cell]) : @""], cell, cell);
+        }
     }
     BOOL on = (kind == WCGCardFwd && fwdOn) || (kind == WCGCardMusic && musOn) || (kind == WCGCardArticle && artOn);
     if (!on) { if (had) WCGCardRestore(cell); return; }
     if (!cell.window || cell.bounds.size.height < 20) return;
     static BOOL dumped[4];
-    if (!dumped[kind]) { dumped[kind] = YES; WCGDiagViewDump([NSString stringWithFormat:@"card glass dump kind=%@ apptype=%ld", kind == WCGCardFwd ? @"fwd" : kind == WCGCardArticle ? @"article" : @"music", (long)at], cell, cell); }
+    if (!dumped[kind] && kind != WCGCardArticle) { dumped[kind] = YES; WCGDiagViewDump([NSString stringWithFormat:@"card glass dump kind=%@ apptype=%ld", kind == WCGCardFwd ? @"fwd" : kind == WCGCardArticle ? @"article" : @"music", (long)at], cell, cell); }
     BOOL isSender = WCGMsgCellIsSender(cell);
     CGRect r = CGRectNull;
     NSUInteger fills = 0;
@@ -1098,9 +1158,11 @@ void WCGCardGlassApply(UIView *cell) {
     if (!via && kind == WCGCardMusic) { @try { via = WCGCardGlassPlaceFill(cell, isSender, kWCGTagMusicGlass, &r); } @catch (__unused NSException *e) { via = nil; } }   // 0.1-2p
     [CATransaction commit];
     if (!via) WCGCardRestore(cell);   // fail-safe：找不到卡片就什么都不留
+    NSString *artSt = nil;
+    if (via && kind == WCGCardArticle) { @try { artSt = WCGArtStyle(cell, r); } @catch (__unused NSException *e) { artSt = nil; } }   // 0.1-2x
     NSString *cls = NSStringFromClass([cell class]);
     NSString *key = kind == WCGCardFwd ? [NSString stringWithFormat:@"fwd glass cls=%@ via=%@ apptype=%ld ok=%d", cls, via ?: @"-", (long)at, via != nil]
-                  : kind == WCGCardArticle ? [NSString stringWithFormat:@"article glass cls=%@ via=%@ fills=%lu apptype=%ld ok=%d", cls, via ?: @"-", (unsigned long)fills, (long)at, via != nil]
+                  : kind == WCGCardArticle ? [NSString stringWithFormat:@"article glass cls=%@ via=%@ fills=%lu apptype=%ld ok=%d %@", cls, via ?: @"-", (unsigned long)fills, (long)at, via != nil, artSt ?: @""]
                                        : [NSString stringWithFormat:@"music glass cls=%@ bg=%@ fills=%lu apptype=%ld ok=%d", cls, via ?: @"-", (unsigned long)fills, (long)at, via != nil];
     WCGDiagOnChange(key, [key stringByAppendingFormat:@" self=%d frame=%@", isSender, NSStringFromCGRect(r)]);
 }

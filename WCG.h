@@ -620,6 +620,8 @@ BOOL WCGGlobalAvatarEnabled(void);   // 0.1-2w：tag 77 全局头像圆角（src
 void WCGGlobalAvatarRefresh(void);   // 0.1-2w：装钩子 + 窗口里的头像重排 / 换回
 // 0.1-2w 第 9 项：@我提示（src/AtMe.xm，tag 78）+ 借用的已证实路径
 BOOL WCGAtMeEnabled(void);
+BOOL WCGTitleMenuEnabled(void);   // 0.1-2x：tag 79（src/TitleMenu.xm）
+void WCGTitleMenuAttach(UIView *pill, UIViewController *vc);   // ChatGlass 建标题胶囊时调
 void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFloat right);   // JumpLatest.xm 每次定位时调：@我胶囊底边放在 bottomY、右边对齐 right
 void WCGAtMeRemove(UIViewController *vc);
 NSIndexPath *WCGChatRowForSvrId(UIViewController *chatVC, UITableView *tv, long long svrId);   // src/QuoteLocate.xm（快速定位同一套）
@@ -637,7 +639,10 @@ NSInteger WCGQuoteMaxLines(void);    // 0.1-2u：引用最多行数 1 / 2（默�
 BOOL WCGJumpLatestEnabled(void);     // 0.1-2u：tag 74 回到最新消息按钮
 void WCGJumpLatestAppear(UIViewController *vc);   // src/JumpLatest.xm：聊天页 viewDidAppear
 void WCGJumpLatestRefresh(void);     // 拨开关
-void WCGJumpTableTick(UITableView *tv);   // UITableView layoutSubviews（只管记过号的聊天页消息表格）
+void WCGJumpTableTick(UITableView *tv);
+extern BOOL gWCGSegOneUsed;   // 0.1-2x Bubble.xm：用过长消息一整块玻璃才调下面的 Tick
+void WCGSegOneTableTick(UITableView *tv);
+void WCGMeTabDumpTick(UITableView *tv);   // 0.1-2x MiscUI.xm：「我」页头像一次性 dump（全局头像圆角开着）   // UITableView layoutSubviews（限频 0.1 秒）   // UITableView layoutSubviews（只管记过号的聊天页消息表格）
 void WCGJumpToolTick(UIView *tool);       // MMInputToolView layoutSubviews
 UIView *WCGChatToolOf(UIViewController *vc);   // src/InputBar.xm（0.1-2u 起不再 static）
 void WCGQuoteDecorApply(UIView *cell);

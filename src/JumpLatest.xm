@@ -90,7 +90,10 @@ static CGRect WCGJumpPillRect(UIViewController *vc, WCGJumpButton *b) {
             NSString *t = nil;
             if ([x isKindOfClass:[UILabel class]]) t = ((UILabel *)x).text;
             else if ([x isKindOfClass:[UIButton class]]) t = [(UIButton *)x titleForState:UIControlStateNormal] ?: ((UIButton *)x).titleLabel.text;
-            if (WCGJumpPillText(t)) { found = x; break; }
+            if (WCGJumpPillText(t)) {   // 0.1-2x：只要下半屏那个（上面那个「N条新消息」是跳到第一条未读的，不动）
+                CGRect fr = [x convertRect:x.bounds toView:iv];
+                if (CGRectGetMidY(fr) > iv.bounds.size.height * 0.5) { found = x; break; }
+            }
             if (d >= 9 || [x isKindOfClass:[UIScrollView class]]) continue;   // 消息表格里的「以下为新消息」不算
             for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
         }
@@ -112,6 +115,39 @@ static CGRect WCGJumpPillRect(UIViewController *vc, WCGJumpButton *b) {
     UIView *p = b.wcgPill;
     if (!p || ![p isDescendantOfView:iv] || !WCGJumpVisibleIn(p, iv)) return CGRectNull;
     return [p convertRect:p.bounds toView:iv];
+}
+
+// 0.1-2x 第 3 项：微信下方「N条新消息」胶囊（诊断 cls=UIButton {{325,770},{115,40}}）挪进右侧一列：右边对齐 right、底边 = bottom。
+//   只用 transform 平移（微信布局改的是 center / bounds，不会把我们的平移冲掉）；它自己的 transform 不是单位也不是我们设的（在做动画）= 这次不动。
+//   功能关掉 / 拿掉按钮时把我们设的平移换回单位。诊断 `pill stack dx= dy= h=`（变了才记，≤30）、`pill stack skip why=anim`（一次）。
+static char kWCGPillMovedKey;   // 胶囊上：我们设的 transform（NSValue）
+static void WCGJumpPillUnmove(UIView *p) {
+    NSValue *v = p ? objc_getAssociatedObject(p, &kWCGPillMovedKey) : nil;
+    if (!v) return;
+    if (CGAffineTransformEqualToTransform(p.transform, v.CGAffineTransformValue)) p.transform = CGAffineTransformIdentity;
+    objc_setAssociatedObject(p, &kWCGPillMovedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, CGFloat bottom) {
+    UIView *iv = vc.view, *sup = p.superview;
+    if (!sup) return CGRectNull;
+    NSValue *mine = objc_getAssociatedObject(p, &kWCGPillMovedKey);
+    if (!CGAffineTransformIsIdentity(p.transform) && !(mine && CGAffineTransformEqualToTransform(p.transform, mine.CGAffineTransformValue))) {
+        WCGDiagOnChange(@"pill stack skip", @"pill stack skip why=anim");
+        return [p convertRect:p.bounds toView:iv];
+    }
+    CGSize z = p.bounds.size;
+    CGPoint ap = p.layer.anchorPoint;
+    CGRect base = CGRectMake(p.center.x - z.width * ap.x, p.center.y - z.height * ap.y, z.width, z.height);
+    CGRect bi = [sup convertRect:base toView:iv];
+    CGFloat dx = round(right - CGRectGetMaxX(bi)), dy = round(bottom - CGRectGetMaxY(bi));
+    CGAffineTransform t = CGAffineTransformMakeTranslation(dx, dy);
+    if (!CGAffineTransformEqualToTransform(p.transform, t)) {
+        p.transform = t;
+        objc_setAssociatedObject(p, &kWCGPillMovedKey, [NSValue valueWithCGAffineTransform:t], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        static int pn = 0;
+        if (pn < 30) { pn++; WCGDiagOnChange([NSString stringWithFormat:@"pill stack %.0f %.0f %.0f", dx, dy, z.height], [NSString stringWithFormat:@"pill stack dx=%.0f dy=%.0f h=%.0f", dx, dy, z.height]); }
+    }
+    return CGRectOffset(bi, dx, dy);
 }
 
 // 0.1-2w 第 5 项：设备诊断 `chat new msg pill cands | … | WCGJumpButton{{378, -54}, {44, 44}} h=1`：按钮 y = −54 → 算出来的输入栏上边 = 0。
@@ -167,6 +203,7 @@ static void WCGJumpRemove(UIViewController *vc) {
     WCGAtMeRemove(vc);   // 0.1-2w
     WCGJumpButton *b = objc_getAssociatedObject(vc, &kWCGJumpBtnKey);
     if (!b) return;
+    WCGJumpPillUnmove(b.wcgPill);   // 0.1-2x
     [b removeFromSuperview];
     objc_setAssociatedObject(vc, &kWCGJumpBtnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -241,17 +278,18 @@ static void WCGJumpUpdate(UIViewController *vc) {
     NSString *anchorVia = nil;
     CGFloat barTop = WCGJumpBarTop(vc, b, &anchorVia);
     if (plus && plus.window && !plus.hidden) right = CGRectGetMaxX([plus convertRect:plus.bounds toView:iv]);
-    CGRect r = CGRectMake(round(right - S), round(barTop - 10 - S), S, S);
-    CGRect pr = (want || atOn) ? WCGJumpPillRect(vc, b) : CGRectNull;
-    if (want) {
-        if (!CGRectIsNull(pr) && CGRectIntersectsRect(pr, CGRectInset(r, -6, -6))) r.origin.y = round(CGRectGetMinY(pr) - 8 - S);
+    // 0.1-2x 第 1 项：按钮水平居中、输入栏上边往上 10；右侧一列（从下往上）= 微信「N条新消息」胶囊 → @我胶囊 → 回到原位
+    CGRect r = CGRectMake(round(W / 2.0 - S / 2.0), round(barTop - 10 - S), S, S);
+    CGFloat stackBottom = round(barTop - 10);
+    CGRect pr = WCGJumpPillRect(vc, b);
+    if (!CGRectIsNull(pr) && b.wcgPill) {
+        pr = WCGJumpPillPlace(vc, b.wcgPill, right, stackBottom);
+        if (!CGRectIsNull(pr)) stackBottom = round(CGRectGetMinY(pr) - 8);
     }
+    if (want && !CGRectIsNull(pr) && CGRectIntersectsRect(pr, CGRectInset(r, -6, -6))) r.origin.y = round(CGRectGetMinY(pr) - 8 - S);   // 窄屏兜底
     if (r.origin.y < iv.safeAreaInsets.top) want = NO;   // 输入栏顶到最上面（不会真发生）：不显示
-    if (atOn) {   // 0.1-2w 第 9 项：@我胶囊放在回到最新按钮上面（按钮不显示 = 输入栏上边往上 10），碰到微信「N条新消息」胶囊再往上让
-        CGFloat atBottom = want ? CGRectGetMinY(r) - 8 : round(barTop - 10);
-        if (!CGRectIsNull(pr) && CGRectGetMaxY(pr) > atBottom - 46 && CGRectGetMinY(pr) < atBottom && CGRectGetMaxX(pr) > right - 240) atBottom = MIN(atBottom, round(CGRectGetMinY(pr) - 8));
-        @try { WCGAtMeLayout(vc, tv, atBottom, right); } @catch (__unused NSException *e) {}
-    } else WCGAtMeRemove(vc);
+    if (atOn) { @try { WCGAtMeLayout(vc, tv, stackBottom, right); } @catch (__unused NSException *e) {} }
+    else WCGAtMeRemove(vc);
     if (!CGRectEqualToRect(b.frame, r)) {
         if (b.alpha < 0.01) { [UIView performWithoutAnimation:^{ b.frame = r; }]; }
         else b.frame = r;

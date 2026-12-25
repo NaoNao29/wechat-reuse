@@ -282,7 +282,8 @@ static void WCGLeaveStoreLoadLocked(void) {
         NSDictionary *e = d[g];
         if (![g isKindOfClass:[NSString class]] || ![e isKindOfClass:[NSDictionary class]]) continue;
         NSArray *m = [e[@"m"] isKindOfClass:[NSArray class]] ? e[@"m"] : @[], *r = [e[@"r"] isKindOfClass:[NSArray class]] ? e[@"r"] : @[];
-        gWCGLeaveStore[g] = [@{@"m": [NSMutableSet setWithArray:m], @"r": [NSMutableSet setWithArray:r], @"c": [e[@"c"] isKindOfClass:[NSNumber class]] ? e[@"c"] : @0,
+        NSArray *pa = [e[@"p"] isKindOfClass:[NSArray class]] ? e[@"p"] : @[];   // 0.1-2x：待确认
+        gWCGLeaveStore[g] = [@{@"m": [NSMutableSet setWithArray:m], @"r": [NSMutableSet setWithArray:r], @"p": [NSMutableSet setWithArray:pa], @"c": [e[@"c"] isKindOfClass:[NSNumber class]] ? e[@"c"] : @0,
                                @"t0": [e[@"t0"] isKindOfClass:[NSNumber class]] ? e[@"t0"] : @0} mutableCopy];
     }
 }
@@ -298,7 +299,7 @@ static void WCGLeaveStoreSaveSoon(void) {
         os_unfair_lock_lock(&gWCGLeaveLock);
         for (NSString *g in gWCGLeaveStore) {
             NSDictionary *e = gWCGLeaveStore[g];
-            snap[g] = @{@"m": [(NSSet *)e[@"m"] allObjects], @"r": [(NSSet *)e[@"r"] allObjects], @"c": e[@"c"] ?: @0, @"t0": e[@"t0"] ?: @0};
+            snap[g] = @{@"m": [(NSSet *)e[@"m"] allObjects], @"r": [(NSSet *)e[@"r"] allObjects], @"p": [(NSSet *)e[@"p"] allObjects] ?: @[], @"c": e[@"c"] ?: @0, @"t0": e[@"t0"] ?: @0};
         }
         gWCGLeaveStoreSaving = NO;
         os_unfair_lock_unlock(&gWCGLeaveLock);
@@ -322,61 +323,103 @@ void WCGLeaveResetRecord(void) {
     WCGLeaveStoreSaveSoon();
     WCGDiagLog([NSString stringWithFormat:@"leave record reset groups=%lu", (unsigned long)n]);
 }
-// 成员回调（newL 非空）或读到标题人数（newL = nil）时调；按上面 1–5 判断
+// 0.1-2x 第 5 项（+ 19:19 小群补充）：
+//   • 记下的人数 c / 成员 m / 已报 r 本来就存 leave_members.plist、启动读回（不再清，只有「重新开始记录」清）；新加 p = 待确认的退群的人，也存。
+//   • 「完整列表」= 列表人数（不含自己时 +1）== 参考人数；参考人数 = 这次进程读到的标题人数，没读到就用记下的 c（所以后台回调也能换 m，
+//     小群拉人后人数涨了、后来的列表人数 = c 就把新人记进 m）。
+//   • 后台回调、没有新标题人数（tc = 0）、c > 0：列表 ⊂ m 且 缺的人数 == c − 列表人数 且 1…3 个 → 这些人记成 p（why=pending，记 `leave pending room= n=`）。
+//   • 标题人数比 c 少（drop = N）：p 非空且 ≤ N → 马上报 p 里没报过的（why=report-pending）；否则照旧按列表比；列表还是旧的（列表人数 ≠ 标题人数、也没缺人）
+//     → why=stale，c 不动，等下一份列表再比（以前这里把 c 改成新数，后到的列表就被当完整静默吞掉）。
+//   • 人数涨了：照旧 rose，完整列表换 m（否则并进 m），p 清掉。
+//   • 每群每个进程第一次一定记 `leave check`（签名里带 m 数），以后变了才记。
 static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *newL) {
     if (!group.length) return;
     if (!WCGLeaveScopeAllows(group)) return;   // 0.1-2b：只给监控范围里的群记基线
     NSString *me = WCGLeaveSelfName();   // 锁外读（会调微信）
     NSArray *leavers = nil;
-    NSString *logLine = nil;
+    NSString *logLine = nil, *pendLine = nil;
     BOOL dirty = NO;
     os_unfair_lock_lock(&gWCGLeaveLock);
     WCGLeaveStoreLoadLocked();
-    if (newL.count) {
-        gWCGLeaveLast[group] = [NSSet setWithArray:newL];
-    }
+    BOOL fresh = newL.count > 0;
+    if (fresh) gWCGLeaveLast[group] = [NSSet setWithArray:newL];
     NSSet *last = gWCGLeaveLast[group];
     NSUInteger tc = gWCGLeaveTitleN[group].unsignedIntegerValue;   // 0 = 这次进程里还没读到标题人数
     NSMutableDictionary *e = gWCGLeaveStore[group];
-    // 标题人数含自己：完整 = 列表人数 == 标题人数；列表里确定没有自己时 = 列表 + 1 == 标题人数
-    BOOL complete = last && tc && (last.count == tc || (me && ![last containsObject:me] && last.count + 1 == tc));
+    NSUInteger listN = last ? last.count + ((me && ![last containsObject:me]) ? 1 : 0) : 0;   // 列表折成含自己的人数
     NSString *why = nil;
     NSUInteger oldC = 0, missN = 0, repN = 0;
+    BOOL complete = NO;
     if (!e) {
         if (last || tc) {
-            gWCGLeaveStore[group] = [@{@"m": last ? [last mutableCopy] : [NSMutableSet set], @"r": [NSMutableSet set], @"c": @(tc), @"t0": @([[NSDate date] timeIntervalSince1970])} mutableCopy];
+            gWCGLeaveStore[group] = [@{@"m": last ? [last mutableCopy] : [NSMutableSet set], @"r": [NSMutableSet set], @"p": [NSMutableSet set], @"c": @(tc), @"t0": @([[NSDate date] timeIntervalSince1970])} mutableCopy];
             dirty = YES; why = @"baseline";
+            complete = last && tc && listN == tc;
         }
     } else {
-        NSMutableSet *m = e[@"m"], *r = e[@"r"];
+        NSMutableSet *m = e[@"m"], *r = e[@"r"], *p = e[@"p"];
+        if (!p) { p = [NSMutableSet set]; e[@"p"] = p; }
         oldC = [e[@"c"] unsignedIntegerValue];
+        NSUInteger ref = tc ?: oldC;
+        complete = last && ref && listN == ref;
         if (!m.count && last) { [m setSet:last]; dirty = YES; }   // 先读到标题、后来才有列表：补基线
-        if (!tc) why = @"nocount";
+        if (!tc) {
+            if (!oldC) why = @"nocount";
+            else if (!fresh || !last) why = @"nocount-c";
+            else if (complete) { if (![m isEqualToSet:last]) { [m setSet:last]; dirty = YES; } why = @"same-c"; }
+            else if (listN < oldC) {
+                NSMutableSet *miss = [m mutableCopy];
+                [miss minusSet:last];
+                if (me) [miss removeObject:me];
+                [miss minusSet:r];
+                missN = miss.count;
+                BOOL subset = [last isSubsetOfSet:[m setByAddingObject:me ?: @""]];
+                if (subset && missN >= 1 && missN <= 3 && missN == oldC - listN) {
+                    if (![p isEqualToSet:miss]) { [p setSet:miss]; dirty = YES; pendLine = [NSString stringWithFormat:@"leave pending room=%@ n=%lu c=%lu list=%lu", group, (unsigned long)missN, (unsigned long)oldC, (unsigned long)listN]; }
+                    why = @"pending";
+                } else why = subset ? @"nocount-partial" : @"nocount-new";
+            } else why = @"nocount-more";   // 列表比 c 多：没有标题人数不动 c
+        }
         else if (!oldC) { e[@"c"] = @(tc); if (complete) [m setSet:last]; dirty = YES; why = @"baseline-count"; }
         else if (tc > oldC) {   // 人数涨了：在最新列表里的已报的人 = 真回来了
             NSUInteger back = 0;
             for (NSString *u in [r allObjects]) if ([last containsObject:u]) { [r removeObject:u]; back++; }
             if (last) { if (complete) [m setSet:last]; else [m unionSet:last]; }
+            [p removeAllObjects];
             e[@"c"] = @(tc); dirty = YES;
             why = back ? [NSString stringWithFormat:@"rose rejoin=%lu", (unsigned long)back] : @"rose";
         } else if (tc == oldC) {
             if (complete && ![m isEqualToSet:last]) { [m setSet:last]; dirty = YES; }
+            if (p.count && complete) { [p removeAllObjects]; dirty = YES; }   // 人数没少：待确认的作废
             why = @"same";
         } else {   // 人数少了
             NSUInteger N = oldC - tc;
-            if (!last) why = @"nolist";
+            NSMutableSet *pp = [p mutableCopy];
+            [pp minusSet:r];
+            if (pp.count && p.count <= N) {   // 后台列表早就看到少了谁：直接报
+                missN = p.count; repN = pp.count;
+                [r unionSet:pp];
+                leavers = [pp.allObjects sortedArrayUsingSelector:@selector(compare:)];
+                [m minusSet:p];
+                if (complete) [m setSet:last];
+                [p removeAllObjects];
+                e[@"c"] = @(tc); dirty = YES;
+                why = @"report-pending";
+            } else if (!last) why = @"nolist";
             else {
                 NSMutableSet *miss = [m mutableCopy];
                 [miss minusSet:last];
                 if (me) [miss removeObject:me];
                 missN = miss.count;
                 if (missN > N) why = @"partial";   // 半份列表：不报，等下一份，c / m 不动
+                else if (!missN && !complete) why = @"stale";   // 列表还是少之前的：c 不动，等下一份
                 else {
                     [miss minusSet:r];
                     repN = miss.count;
                     [r unionSet:miss];
                     leavers = [miss.allObjects sortedArrayUsingSelector:@selector(compare:)];
                     if (complete) [m setSet:last]; else [m minusSet:miss];
+                    [p removeAllObjects];
                     e[@"c"] = @(tc); dirty = YES;
                     why = repN ? @"report" : (missN ? @"already" : @"nomiss");
                 }
@@ -384,16 +427,19 @@ static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *n
         }
     }
     if (why) {
+        NSUInteger mN = [(NSSet *)gWCGLeaveStore[group][@"m"] count];
         NSString *sig = [NSString stringWithFormat:@"%lu>%lu|%lu|%lu|%@", (unsigned long)oldC, (unsigned long)tc, (unsigned long)missN, (unsigned long)repN, why];
         if (![gWCGLeaveLastLog[group] isEqualToString:sig]) {
             gWCGLeaveLastLog[group] = sig;
-            logLine = [NSString stringWithFormat:@"leave check room=%@ count=%lu→%lu src=%@ list=%lu complete=%d missing=%lu report=%lu why=%@", group, (unsigned long)oldC, (unsigned long)tc,
-                       src, (unsigned long)last.count, complete, (unsigned long)missN, (unsigned long)repN, why];
+            logLine = [NSString stringWithFormat:@"leave check room=%@ count=%lu→%lu src=%@ list=%lu m=%lu complete=%d missing=%lu report=%lu why=%@", group, (unsigned long)oldC, (unsigned long)tc,
+                       src, (unsigned long)last.count, (unsigned long)mN, complete, (unsigned long)missN, (unsigned long)repN, why];
         }
     }
     os_unfair_lock_unlock(&gWCGLeaveLock);
     static int logN = 0;
     if (logLine && logN++ < 300) WCGDiagLog(logLine);
+    static int pendN = 0;
+    if (pendLine && pendN++ < 60) WCGDiagLog(pendLine);
     if (dirty) WCGLeaveStoreSaveSoon();
     if (leavers.count) {
         NSString *g = group;
@@ -412,6 +458,7 @@ static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> 
 //   群 ID = WCGSortChatNameForVC（和 `leave room appear` 同一个来源）。只取 ≥15pt、以「(数字)」/「（数字）」结尾的字，不止一个不同的数 = 不用。
 //   诊断：`leave title room= n=`（每群每个进程第一次 + 数变了）；读不出数 `leave title room= n=0 why=nonum|multi|nogroup`（变了才记）；
 //   栈顶不是这个聊天页时只记一次 `leave title top=<类> vc=<类>`（不再挡）。
+static void WCGLeaveCountFieldCheckSoon(NSString *group, NSUInteger n);
 void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels) {
     if (!WCGLeaveMonitorEnabled() || !vc.isViewLoaded || !vc.view.window) return;
     NSString *g = nil;
@@ -445,6 +492,7 @@ void WCGLeaveTitleFromLabels(UIViewController *vc, NSArray *labels) {
     if (!changed) return;
     WCGDiagLog([NSString stringWithFormat:@"leave title room=%@ n=%lu", g, (unsigned long)n]);
     WCGLeaveCheck(@"title", g, nil);
+    WCGLeaveCountFieldCheckSoon(g, n);   // 0.1-2x
 }
 
 // ================= 0.1-2i 第 3 项：进群聊时请微信刷新成员列表——还没有证实的 API =================
@@ -550,10 +598,95 @@ static NSString *WCGLeaveBefore(id self, id arg, NSArray **oldOut, id *contactOu
     } @catch (__unused NSException *e) {}
     return nil;
 }
+// 0.1-2x 第 5 项：找群人数字段（只记，不用）。第一次成员回调时一次性 `leave contact dump cls= ivars=`：CContact 这条链上所有 ivar 名:类型，
+//   数值型（c C s S i I l L q Q f d B）带值；属性名里含 Count / Num / Member 的列出来。之后每次读到标题人数，把这个群最近一次回调的联系人里
+//   数值 ivar 值 == 标题人数的名字记一次 `leave count field cand room= n= ivars=`（不同的才记，≤20）。
+static NSMapTable<NSString *, id> *gWCGLeaveContactOf = nil;   // 群 → 最近回调的 CContact（weak，锁里用）
+static NSDictionary<NSString *, NSNumber *> *WCGLeaveNumIvars(id obj, NSMutableString *dump) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    for (Class c = object_getClass(obj); c && c != [NSObject class]; c = class_getSuperclass(c)) {
+        unsigned int n = 0;
+        Ivar *ivs = class_copyIvarList(c, &n);
+        for (unsigned int i = 0; i < n; i++) {
+            const char *nm = ivar_getName(ivs[i]), *ty = ivar_getTypeEncoding(ivs[i]);
+            if (!nm || !ty) continue;
+            NSNumber *v = nil;
+            const char *base = (const char *)(__bridge void *)obj + ivar_getOffset(ivs[i]);
+            switch (ty[0]) {
+                case 'c': v = @(*(const signed char *)base); break;
+                case 'C': v = @(*(const unsigned char *)base); break;
+                case 'B': v = @(*(const bool *)base); break;
+                case 's': v = @(*(const short *)base); break;
+                case 'S': v = @(*(const unsigned short *)base); break;
+                case 'i': v = @(*(const int *)base); break;
+                case 'I': v = @(*(const unsigned int *)base); break;
+                case 'l': v = @(*(const long *)base); break;
+                case 'L': v = @(*(const unsigned long *)base); break;
+                case 'q': v = @(*(const long long *)base); break;
+                case 'Q': v = @(*(const unsigned long long *)base); break;
+                case 'f': v = @(*(const float *)base); break;
+                case 'd': v = @(*(const double *)base); break;
+                default: break;
+            }
+            NSString *name = @(nm);
+            if (v) out[name] = v;
+            if (dump && dump.length < 3200) {
+                if (v) [dump appendFormat:@" %@=%@", name, v];
+                else [dump appendFormat:@" %@:%c", name, ty[0] == '@' ? 'o' : ty[0]];
+            }
+        }
+        free(ivs);
+        if (dump && dump.length < 3200) {
+            unsigned int pn = 0;
+            objc_property_t *ps = class_copyPropertyList(c, &pn);
+            for (unsigned int i = 0; i < pn && dump.length < 3200; i++) {
+                NSString *pnm = @(property_getName(ps[i]));
+                if ([pnm rangeOfString:@"count" options:NSCaseInsensitiveSearch].location != NSNotFound || [pnm rangeOfString:@"num" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                    [pnm rangeOfString:@"member" options:NSCaseInsensitiveSearch].location != NSNotFound) [dump appendFormat:@" prop:%@", pnm];
+            }
+            free(ps);
+        }
+    }
+    return out;
+}
+static void WCGLeaveContactSeen(NSString *group, id contact) {
+    if (!group || !contact) return;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    if (!gWCGLeaveContactOf) gWCGLeaveContactOf = [NSMapTable strongToWeakObjectsMapTable];
+    [gWCGLeaveContactOf setObject:contact forKey:group];
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    static BOOL dumped = NO;
+    if (dumped) return;
+    dumped = YES;
+    NSMutableString *ms = [NSMutableString stringWithFormat:@"leave contact dump cls=%@ room=%@ ivars=", NSStringFromClass(object_getClass(contact)), group];
+    @try { WCGLeaveNumIvars(contact, ms); } @catch (__unused NSException *e) { [ms appendString:@" EXC"]; }
+    WCGDiagLog(ms);
+}
+static void WCGLeaveCountFieldCheck(NSString *group, NSUInteger n) {
+    id contact = nil;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    contact = [gWCGLeaveContactOf objectForKey:group];
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    if (!contact) return;
+    NSDictionary *nums = nil;
+    @try { nums = WCGLeaveNumIvars(contact, nil); } @catch (__unused NSException *e) { return; }
+    NSMutableArray *hit = [NSMutableArray array];
+    for (NSString *k in nums) if ([nums[k] longLongValue] == (long long)n) [hit addObject:k];
+    [hit sortUsingSelector:@selector(compare:)];
+    static int cn = 0;
+    if (cn < 20) {
+        NSString *line = [NSString stringWithFormat:@"leave count field cand room=%@ n=%lu ivars=%@", group, (unsigned long)n, hit.count ? [hit componentsJoinedByString:@","] : @"none"];
+        NSString *key = [NSString stringWithFormat:@"leave count field cand %@|%@", group, [hit componentsJoinedByString:@","]];
+        cn++;
+        WCGDiagOnChange(key, line);
+    }
+}
+static void WCGLeaveCountFieldCheckSoon(NSString *group, NSUInteger n) { @try { WCGLeaveCountFieldCheck(group, n); } @catch (__unused NSException *e) {} }
 static void WCGLeaveAfter(id self, SEL _cmd, NSString *group, NSArray *oldL, id contact) {
     if (!group) return;
     @try {
         NSArray *newL = WCGLeaveMembersOfContact(contact);
+        if (newL.count) WCGLeaveContactSeen(group, contact);   // 0.1-2x
         WCGLeaveCompare([NSString stringWithFormat:@"%s.%s", class_getName(object_getClass(self)), sel_getName(_cmd)], group, oldL, newL);
     } @catch (__unused NSException *e) {}
 }

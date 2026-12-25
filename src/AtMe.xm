@@ -101,7 +101,7 @@ static int gWCGAtMeField = 0;   // 0 没查 / 1 有 m_nsMsgSource / -1 没有
 static UIButton *WCGAtMeCapsule(NSInteger tag, NSString *text, UILabel **labelOut, id target, SEL action) {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.tag = tag;
-    b.frame = CGRectMake(0, 0, 120, 38);
+    b.frame = CGRectMake(0, 0, 120, 40);   // 0.1-2x：高 40 / 圆角 20，和微信「N条新消息」胶囊一样
     b.alpha = 0; b.hidden = YES;
     UIVisualEffect *eff = WCGLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
     UIVisualEffectView *g = [[UIVisualEffectView alloc] initWithEffect:eff];
@@ -109,7 +109,7 @@ static UIButton *WCGAtMeCapsule(NSInteger tag, NSString *text, UILabel **labelOu
     g.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     g.userInteractionEnabled = NO;
     g.clipsToBounds = YES;
-    g.layer.cornerRadius = 19;
+    g.layer.cornerRadius = 20;
     g.layer.cornerCurve = kCACornerCurveContinuous;
     [b addSubview:g];
     UILabel *l = [[UILabel alloc] initWithFrame:CGRectInset(b.bounds, 14, 0)];
@@ -329,7 +329,7 @@ void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFlo
         NSString *text = [NSString stringWithFormat:@"@%@ 艾特你", name.length ? name : @"有人"];
         if (![st.pillLabel.text isEqualToString:text]) { st.pillLabel.text = text; st.pill.accessibilityLabel = text; }
         CGFloat w = MIN(240, ceil([text sizeWithAttributes:@{NSFontAttributeName: st.pillLabel.font}].width) + 32);
-        CGRect r = CGRectMake(round(right - w), round(y - 38), w, 38);
+        CGRect r = CGRectMake(round(right - w), round(y - 40), w, 40);
         if (!CGRectEqualToRect(st.pill.frame, r)) { if (st.pill.alpha < 0.01) [UIView performWithoutAnimation:^{ st.pill.frame = r; }]; else st.pill.frame = r; }
         y = CGRectGetMinY(r) - 8;
     }
@@ -341,7 +341,7 @@ void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFlo
     if (st.back) {
         if (st.back.superview != iv) [iv addSubview:st.back];
         CGFloat w = 104;
-        CGRect r = CGRectMake(round(right - w), round(y - 38), w, 38);
+        CGRect r = CGRectMake(round(right - w), round(y - 40), w, 40);
         if (!CGRectEqualToRect(st.back.frame, r)) { if (st.back.alpha < 0.01) [UIView performWithoutAnimation:^{ st.back.frame = r; }]; else st.back.frame = r; }
         WCGAtMeShow(st.back, wantBack && r.origin.y > iv.safeAreaInsets.top + 60, iv);
     }
