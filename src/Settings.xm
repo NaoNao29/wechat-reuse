@@ -361,6 +361,7 @@ static NSString *WCGBubbleTextColorDetail(BOOL dark) {
 static NSArray<NSString *> *WCGMsgTimePosNames(void) { return @[@"消息旁边", @"头像上方", @"头像下方"]; }
 static NSArray<NSString *> *WCGSysTimeModeNames(void) { return @[@"不改", @"隐藏", @"移除"]; }   // 0.1-2p
 static NSArray<NSString *> *WCGQuoteArrowLabelPosNames(void) { return @[@"线中间", @"箭头内侧"]; }   // 0.1-2r
+static NSArray<NSString *> *WCGQuoteMaxLinesNames(void) { return @[@"1 行", @"2 行"]; }   // 0.1-2u
 static NSArray<NSString *> *WCGMsgTimeFormatPresets(void) { return @[@"HH:mm", @"HH:mm:ss", @"M月d日 HH:mm", @"yyyy-MM-dd HH:mm"]; }
 static NSString *WCGMsgTimeColorDetail(void) {
     NSString *hex = [[NSUserDefaults standardUserDefaults] stringForKey:kWCGKeyMsgTimeColor];
@@ -439,6 +440,13 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             // 0.1-2r：「回复」放横线中间（─ 回复 →）或箭头「[」里面（竖线内侧、横线上方）
             @{@"k": @"nav", @"t": @"回复位置", @"i": @"text.alignleft", @"c": teal, @"sel": @"wcgShowQuoteArrowLabelPosPicker",
               @"detail": ^NSString * { return WCGQuoteArrowLabelPosNames()[(NSUInteger)WCGQuoteArrowLabelPos()]; }, @"dep": ^BOOL { return WCGQuoteArrowEnabled(); }},
+            // 0.1-2u：统一引用样式（每个引用块都换成我们自己的字、高度统一成微信一行引用块高），默认关；字号 / 行数也管箭头收窄时的字
+            @{@"k": @"sw", @"t": @"统一引用样式", @"i": @"equal.square", @"c": teal, @"tag": @75, @"key": kWCGKeyQuoteUniform, @"on": ^BOOL { return WCGQuoteUniformEnabled(); }},
+            @{@"k": @"sl", @"t": @"引用字号", @"i": @"textformat.size", @"c": teal, @"key": kWCGKeyQuoteFontSize, @"min": @10, @"max": @14, @"int": @YES,
+              @"get": ^CGFloat { return WCGQuoteFontSize(); }, @"fmt": num, @"dep": ^BOOL { return WCGQuoteUniformEnabled() || WCGQuoteArrowEnabled(); },
+              @"after": ^{ WCGMsgCellsRelayoutVisible(); }},
+            @{@"k": @"nav", @"t": @"引用最多行数", @"i": @"text.justify.left", @"c": teal, @"sel": @"wcgShowQuoteMaxLinesPicker",
+              @"detail": ^NSString * { return WCGQuoteMaxLinesNames()[(NSUInteger)(WCGQuoteMaxLines() - 1)]; }, @"dep": ^BOOL { return WCGQuoteUniformEnabled() || WCGQuoteArrowEnabled(); }},
             // 0.1-2o：每条消息显示发送时间（位置 / 格式 / 颜色 / 字号），默认关；微信居中的时间条不动
             @{@"k": @"sw", @"t": @"消息显示时间", @"i": @"clock", @"c": teal, @"tag": @72, @"key": kWCGKeyMsgTime, @"on": ^BOOL { return WCGMsgTimeEnabled(); }},
             @{@"k": @"nav", @"t": @"消息时间位置", @"i": @"arrow.left.and.right", @"c": teal, @"sel": @"wcgShowMsgTimePosPicker",
@@ -511,7 +519,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"detail": ^NSString * { return WCGLeaveMonitorEnabled() ? @"已开" : @"已关"; }},
             @{@"k": @"sw", @"t": @"隐藏备注下原群名", @"i": @"person.2", @"c": teal, @"tag": @42, @"key": kWCGKeyHideGroupOrigName, @"on": ^BOOL { return WCGHideGroupOrigNameEnabled(); }},
         ]},
-        @{@"h": @"消息功能", @"f": @"对方撤回的消息照常保留，气泡旁标出「已撤回」；点引用可跳到原消息。", @"rows": @[
+        @{@"h": @"消息功能", @"f": @"对方撤回的消息照常保留，气泡旁标出「已撤回」；点引用可跳到原消息。往上翻超过一屏，输入栏右上方出现「回到最新消息」按钮。", @"rows": @[
+            // 0.1-2u：聊天页右下（输入栏上面、和加号右边对齐）圆形玻璃按钮，往上翻超过一屏出现，点了回到最新消息，默认关
+            @{@"k": @"sw", @"t": @"回到最新消息按钮", @"i": @"chevron.down.circle", @"c": red, @"tag": @74, @"key": kWCGKeyJumpLatest, @"on": ^BOOL { return WCGJumpLatestEnabled(); }},
             @{@"k": @"sw", @"t": @"防撤回", @"i": @"arrow.uturn.backward", @"c": red, @"tag": @19, @"key": kWCGKeyAntiRecallEnabled, @"on": ^BOOL { return WCGAntiRecallEnabled(); }},
             @{@"k": @"sl", @"t": @"撤回标签字号", @"i": @"textformat.size", @"c": red, @"key": kWCGKeyAntiRecallLabelFontSize, @"min": @10, @"max": @24,
               @"get": ^CGFloat { return WCGAntiRecallLabelFontSize(); }, @"fmt": num, @"dep": antiOn, @"after": antiRefresh},
@@ -1211,6 +1221,21 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+// 0.1-2u：引用最多行数（1 / 2）
+- (void)wcgShowQuoteMaxLinesPicker {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"引用最多行数" message:@"一行放得下就一行；放不下换到第二行，第二行末尾省略号" preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray *names = WCGQuoteMaxLinesNames();
+    for (NSUInteger i = 0; i < names.count; i++) {
+        [alert addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WCGSetPref(kWCGKeyQuoteMaxLines, i == 0 ? @1 : nil);   // 默认 2：存 nil
+            [weakSelf.tableView reloadData];
+            WCGMsgCellsRelayoutVisible();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 // 0.1-2p：系统时间（微信居中时间条）
 - (void)wcgShowSysTimeModePicker {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"系统时间" message:@"微信居中的时间条" preferredStyle:UIAlertControllerStyleActionSheet];
@@ -1428,7 +1453,8 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
         if (ips.count) [ss.tableView reloadRowsAtIndexPaths:ips withRowAnimation:UITableViewRowAnimationNone];
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
-    if (sw.tag >= 68 && sw.tag <= 72) WCGMsgCellsRelayoutVisible();   // 0.1-2o：卡片 / 引用 / 消息时间，可见消息重排
+    if ((sw.tag >= 68 && sw.tag <= 72) || sw.tag == 75) WCGMsgCellsRelayoutVisible();   // 0.1-2o：卡片 / 引用 / 消息时间，可见消息重排；0.1-2u：75 统一引用样式
+    if (sw.tag == 74) WCGJumpLatestRefresh();   // 0.1-2u：回到最新消息按钮（装 / 拿掉）
     if (sw.tag == 67) WCGTwoFingerRefresh();   // 0.1-2k 第 6 项：双指长按（装 / 拆窗口上的手势）
     if (sw.tag == 65 || sw.tag == 62 || sw.tag == 66) WCGEdgeBlurRefresh();   // 0.1-2i：66「…」换头像也让聊天页重排   // 0.1-2e：渐变模糊
     // 防撤回开关切了立刻刷新可见消息的「已撤回」标签。

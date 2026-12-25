@@ -692,7 +692,7 @@ static void WCGInputBarHeal(UIView *tool, NSString *from) {
     objc_setAssociatedObject(tool, &kWCGPlusR21TimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 // r27：聊天页里看得见的输入栏（先问聊天页自己，再按层找；要在窗口里）
-static UIView *WCGChatToolOf(UIViewController *vc) {
+UIView *WCGChatToolOf(UIViewController *vc) {
     Class tc = WCGClsInputTool();
     if (!tc || !vc.isViewLoaded) return nil;
     for (NSString *k in @[@"inputToolView", @"m_inputToolView", @"toolView", @"m_toolView"]) {
@@ -824,6 +824,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     @try { WCGEmojiSearchEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.0-9：表情按钮长按（开关关着时只拿掉我们的手势）
     @try { WCGPlusSwipeNLEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.1-2t：加号下滑换行（开关关着时只拿掉我们的手势）
     @try { WCGPlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）；r27：手势缺了不受 1 秒节流
+    if (WCGJumpLatestEnabled()) { @try { WCGJumpToolTick(self); } @catch (__unused NSException *e) {} }   // 0.1-2u：回到最新消息按钮跟着输入栏（变高）
     @try {
         // v52：工具栏上还有一层“假背景” _fakeTextBackgroundView，
         // 不知道它在哪个状态下可见，藏它可能破坏那个状态；只同步圆角。
@@ -874,6 +875,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     %orig;
     @try { WCGInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
     @try { WCGLeaveRoomAppear(self); } @catch (__unused NSException *e) {}   // 0.1-2i 第 3 项：只记时间 + 一次性列候选，不调没证实的刷新方法
+    @try { WCGJumpLatestAppear(self); } @catch (__unused NSException *e) {}   // 0.1-2u：回到最新消息按钮（开关关着 = 拿掉）
     __weak typeof(self) weakChat = self;   // 0.1-2t：分段整条玻璃的补一遍已删（每段 cell 自己一块玻璃）
     // r27：输入栏自愈 + 审计（「+」长按 / 左滑、输入框滑动的手势是否在看得见的视图上）
     @try { UIView *t0 = WCGChatToolOf(self); if (t0) WCGInputBarHeal(t0, @"appear0"); } @catch (__unused NSException *e) {}
@@ -891,6 +893,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
             if (!strongChat) return;
             @try { WCGInstallChatSearchButton(strongChat); } @catch (__unused NSException *e) {}
             @try { WCGHideNavSubtitle(strongChat); } @catch (__unused NSException *e) {}
+            @try { WCGLeaveNoteTitleCount(strongChat); } @catch (__unused NSException *e) {}   // 0.1-2v
         });
     }
     if (!gWCGRestoreKeyboard) return;

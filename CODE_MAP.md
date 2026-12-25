@@ -914,3 +914,40 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - narrow 时引用块高度不变（微信定的）：原来一行的引用块，收窄后字要两行可能只放得下一行 + 省略号。
 - 微信若在每次 cell 布局都把引用块 frame 设回原值，narrow 会每次重建 9497 标签（功能对，只是多做事）。
 - 引用块的点按跳转（refer tap）照旧：9497 不接触摸。
+
+## 0.1-2u（修补 + 3 个新设置；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2t `440f1f2`）
+依据截图 IMG_2932 / IMG_2933 / IMG_2934：0.1-2t 里收窄的引用用我们自己的字（9497，字大、1 行 + 「…」），其它引用还是微信 RichTextView（字小），看着不统一；微信一行引用块（带缩略图）高 48（字 y=8 h=17），两行 ~50；IMG_2934 圈出回到最新消息按钮的位置（右下、输入栏上方）。3 个功能提交 + 本文档提交，每个提交本地 Logos + clang19 `-Werror` arm64 编过并链接。没有新的私有 API：只用 UIKit 公开 API + 之前诊断证实过的 `CMessageWrap.m_nsContent`、`MMInputMsgReferView._richTextView`、RichTextView `oTextColor`。新开关 / 键全部默认关 / 默认值不改变现有外观。
+
+| 项 | 文件 / 函数 | 改了什么 | 可信度 |
+|---|---|---|---|
+| 1 箭头样式换回 0.1-2s | src/QuoteDecor.xm `WCGQuoteArrowApply`；`WCGQuoteTextColor`（从 0.1-2s 原样拿回，多跳过 tag 9497） | 线宽 1.2pt（0.1-2t 的「1pt 按像素取整」去掉；线中心对齐像素照旧）；颜色 = 引用块 3 层内第一个有字的 UILabel / UITextView 的 textColor，拿不到 = `secondaryLabelColor`（设备诊断 0.1-2s `col=fallback`，就是 secondaryLabelColor）；「回复」9pt Medium、同色。我们自己的字（9497）不算进颜色，所以和 0.1-2s 一样。几何不动：直角「[」（miter）、开口「›」两笔、尖停引用块前 4pt、空隙 < 14pt 不画、只在 move / narrow 画；回复位置两选项照旧。签名前缀 q5 → q6（换版本后重画一次） | 高 |
+| 2 统一引用样式 + 字号 + 行数 | src/QuoteDecor.xm：`WCGQuoteUniformEnabled` / `WCGQuoteFontSize` / `WCGQuoteMaxLines`、`gWCGQuoteOneLineH`、`WCGQuoteShiftApply`（加 `uniOn` 参数、重写后半）、`WCGQuoteLabelFix`（替 `WCGQuoteNarrowFix`）、`WCGQuoteOwnLabelMake`、`WCGQuoteShiftRestore`（加底色层换回）、`WCGQuotePlaceMode`（多 `keep`）、`WCGQuoteDecorApply`；src/Settings.xm 3 行 + `wcgShowQuoteMaxLinesPicker` / `WCGQuoteMaxLinesNames`；WCGKeys.h 3 键；WCG.h 3 声明 | 设置在引用箭头几行下面：「统一引用样式」开关 **tag 75**（任务没给 tag；所有开关行都要 tag（开关状态串 / 拨开关按 tag 刷新），取下一个空号），键 `WCGlowQuoteUniform` 默认关；「引用字号」滑杆 10–14 键 `WCGlowQuoteFontSize` 默认 12；「引用最多行数」1 行 / 2 行 键 `WCGlowQuoteMaxLines` 默认 2（存 nil）。字号 / 行数两行在统一样式或箭头开着时可用。**统一开着**：每个引用块（箭头开不开都算）读得到 `<refermsg>` 字、有 RichTextView、字宽 ≥ 30 → RichTextView alpha 0（原值记着），加 9497 字（同 0.1-2t 的文字来源 / 占位 / 颜色）；读不到 → 微信原样不碰；箭头关着时引用块不挪（mode=`keep`）。高度：本块 RichTextView 高 < 24（一行）→ 原高；否则 = 这次运行里量到的一行引用块高（没缩略图、RichTextView 一行的那种），还没量到 = 原高 − RichTextView 高 + 17；有缩略图 ≥ 缩略图高 + 2 × max(4, 缩略图上边距)（带缩略图的就是 48）；只往小改（≤ 原高，顶边不动，cell / 行高不动）；铺满引用块、y=0、高 = 原高的直接子视图（底色层）高度跟着改、记着换回，每次布局核对。字竖直居中；缩略图贴右（统一时也竖直居中）、字宽 = 内宽 − 缩略图 − 8。**字号 / 行数**（统一开关开关都管 9497，包括箭头 narrow 的字）：`systemFontOfSize:字号`，`numberOfLines = 设置`、`NSLineBreakByTruncatingTail`（UILabel 多行 + 尾部省略 = 按词 / CJK 按字换行，最后一行尾部省略号）；按设置行数 `sizeThatFits` 量出的高 > 块高 − 4 → 退成一行。12pt 两行 ≈ 29pt，一行文字引用块（~33pt）放得下；14pt 两行 ≈ 34 放不下 → 一行。状态加设置签名 `c`（箭头 / 统一 / 字号 / 行数变了 → 全部换回重算） | 中高（几何 / 换回逻辑高；一行引用块高靠运行中量到的值，第一块就是多行时用估算；底色层若不是直接子视图而是更深的，高度改不到——看 `quote uni … hcut=1` 的截图） |
+| 3 回到最新消息按钮 | 新文件 src/JumpLatest.xm（`WCGJumpButton`、`WCGJumpEnsure` / `WCGJumpUpdate` / `WCGJumpRemove`、`WCGJumpTableOf`、`WCGJumpPillRect`、`WCGJumpTableTick` / `WCGJumpToolTick`、`WCGJumpKeyboardObserve`、`WCGJumpLatestAppear` / `WCGJumpLatestRefresh`）；src/UIKitHooks.xm UITableView layoutSubviews；src/InputBar.xm MMInputToolView layoutSubviews、BaseMsgContentViewController viewDidAppear、`WCGChatToolOf` 去 static；src/Settings.xm「消息功能」组开关 + 拨开关刷新；WCGTags.h `kWCGTagJumpLatest` 9498；WCGKeys.h `kWCGKeyJumpLatest` | 开关「回到最新消息按钮」**tag 74**，键 `WCGlowJumpLatest`，默认关。聊天页视图上 44pt 圆按钮：`UIVisualEffectView(WCGLiquidGlassEffect ?: 系统薄材质)` 圆角 22 + `chevron.down`（17pt semibold，labelColor）+ 淡阴影，`WCGPressAnimAttach` 按压动画。位置：输入栏（`WCGChatToolOf`）上边往上 10pt、右边 = 加号（`WCGPlusFind`）右边（找不到 = 视图宽 − 12）。跟随：消息表格 layoutSubviews（滚动每帧都走；键盘弹起时微信改表格）、输入栏 layoutSubviews（变高）、`UIKeyboardWillChangeFrameNotification`（下一轮按键盘时长 / 曲线一起动画）。**滚动监听用的是已有的 UITableView layoutSubviews 钩子**（滚动时每帧都调，等同 scrollViewDidScroll），没用 KVO：WCGPin 换 isa 的对象和 KVO 冲突、KVO 观察者生命周期（表格先于观察者释放）有崩溃风险；表格 / 输入栏上记聊天页（弱引用），只处理记过号的。显示：dist = contentSize.h − contentOffset.y − bounds.h + adjustedContentInset.bottom，> 聊天页视图高 淡入（0.2s），< 40 淡出，中间保持。点按：轻触觉 + 滚到最后一个有行的 section 的最后一行（Bottom、动画）。避让：显示时最多 0.5 秒扫一次聊天页（不进滚动视图，≤ 600 个），看得见的 UILabel / UIButton 文字含「条新消息」「有人@我」「@了你」→ 胶囊（往上 ≤3 层、高 22–56、宽 40–280）；和按钮区域外扩 6pt 重叠 → 按钮底 = 胶囊顶 − 8。幂等：按钮挂聊天页关联对象，每次只核对；开关关：拨开关时当前聊天页拿掉，别的聊天页下次 viewDidAppear 拿掉。查找面板卡片里的聊天页不装 | 中（逻辑简单；输入栏上边 = MMInputToolView 的 frame 顶，若微信输入栏视图比胶囊高很多，按钮会偏高——看截图；新消息胶囊靠文字识别，设备上底部胶囊是否就是含「条新消息」的 UIButton 要看 `jump btn pill`） |
+
+### 0.1-2u 诊断前缀（同样内容只记一次 / 限频）
+- `quote arrow side= ok=1 … col=label|textview|fallback …`（col 不再是 tertiary）
+- `quote uni fs=<字号> lines=<0|1|2> ok=0|1 why=-|noText|noRich|tooNarrow hcut=0|1`，详细行 `quote uni fs= lines= h=<块高> w=<字宽> ok= why= orig=<原高> one=<量到的一行高> thumb= mode=move|narrow|none|keep src=`
+- `quote place side= mode=move|narrow|none …`（只在箭头开着时记，和 0.1-2t 一样）；`quote own text …`（同 0.1-2t）
+- `jump btn install glass=0|1`（一次）、`jump btn show=0|1 dist= h=`（变了才记，1 秒最多 1 条、一次运行最多 60 条）、`jump btn pill cls= frame=`（每类一次）、`jump btn tap row=section/row`（最多 5 次）
+
+### 0.1-2u 风险 / 要真机看的
+- 统一样式高度只往小改，行高不变：两行引用块收成一行高以后，下面会多出一点空（微信定的行高）。箭头 y1 跟着引用块新中线走。
+- 微信在每次布局把引用块 frame 设回原值时，统一样式会每次重建 9497（功能对，多做事；同 0.1-2t narrow）。
+- 「一行引用块高」是运行中量到的（第一块一行文字引用）；量到之前用「原高 − RichTextView 高 + 17」估算。
+- 回到最新消息按钮在 vc.view 最上层（显示时 bringSubviewToFront 一次），可能盖住微信后加的同区域浮层；表格最后一行下面若有 footer，点完 dist 可能仍 > 0（< 40 会隐藏）。
+
+## 0.1-2v（修补；版本号不变：`kWCGPluginVersion` 仍 0.1-2，control 仍 0.12.0；基于 0.1-2u `6209740`）
+**问题**：470 人群同一个人 00:39–12:55 被报 7 次「退出了群聊」，群人数一直 470。旧 `WCGLeaveCompare` 每次回调把基线换成新列表；半份 / 来回切的列表 → 不见（报）→ 回来 ≥3 秒（`gWCGLeaveBack` 撤销已报）→ 又不见（再报）。
+**改动（src/LeaveMonitor.xm、src/InputBar.xm、WCG.h）**
+- `WCGLeaveNoteTitleCount(vc)`（新，WCG.h 声明）：聊天页 viewDidAppear 后 0.1/0.4/1.0 秒，和 `WCGHideNavSubtitle` 一起调；扫导航栏（+ titleView）里没隐藏、≥15pt、以「(数字)」/「（数字）」结尾的 UILabel，只有一个不同的数才用；要求 vc 在窗口上且是导航栈顶、会话名以 `@chatroom` 结尾、退群监控开着。存进程内 `gWCGLeaveTitleN[群]`，变了就跑一次 `WCGLeaveCheck(src=title)`。**权威人数来源 = 标题「(N)」**（diag `subtitle labels=3 [(441) 17]` 证实的那个字）；代码里没有已证实的 CContact / chatroom 人数属性。
+- `WCGLeaveCheck(src, group, newL)`（新，替换旧比对）：存储 `{m 成员集合, c 记下的人数(0=未知), r 已报, t0}`（plist 加 `c`）。成员回调只更新进程内最新列表 `gWCGLeaveLast`；完整列表 = 列表人数 == 标题人数（或确定不含自己时 +1 ==）。
+  - 没有标题人数 → `why=nocount`，不报；第一次见群 / 第一次有人数 → `baseline` / `baseline-count`，不报。
+  - 标题人数 > c → 已报且在最新列表里的人从 r 拿掉（`rose rejoin=`），c 更新，m = 完整列表或并集。
+  - == c → 不报，完整列表才换 m（`same`）。
+  - < c → N = c − 新人数；缺的人（m − 最新列表 − 自己）> N → `partial`，不报、c/m 不动，等下一份；否则报其中没报过的（`report` / `already` / `nomiss`），记进 r，c = 新人数。没有列表 → `nolist`。
+  - 报的人马上插提示（主线程 `WCGLeaveInsertTip`，原生模板 / 纯文本照旧）。
+- 删除：3 秒挂起 `WCGLeaveFlush`、≥3 秒回来撤销 `gWCGLeaveBack`、瞬时 `gWCGLeaveAdded`、`gWCGLeavePend`、2 秒去重 `gWCGLeaveSeen`、60 秒 settle、旧 partial（>10 且 >50%）判断。`WCGLeaveCompare` 只剩转发。
+- 第一次启动这一版：`WCGlowLeaveV2Reset` 没设 → 删 `leave_members.plist`、设标志（大家从头记基线）。`leave_tips.plist` 不动。「重新开始记录」照旧清全部。
+- 没有已证实的「加入了群聊」系统消息钩子，没加；rejoin 只靠人数涨 + 在列表里。
+**诊断前缀**：`leave check room= count=旧→新 src= list= complete= missing= report= why=`（每群签名变了才记，进程内 ≤300 行）、`leave title room= n=`（变了才记）；`leave tip`、`leave record reset`、`leave members save failed` 照旧。删掉 `leave baseline/replace/skip partial/hit/decide/settle/rejoin/confirm/transient cancelled`。
+**可信度 / 风险**：中。标题「(N)」只在用户打开群聊时读，所以退群提示要等打开那个群才出（人数没读到之前不报，宁漏不错）。标题数含不含自己按微信惯例视为含（完整列表判断两种都接受）。导航转场时可能读到上一页标题 → 要求栈顶 + 只有一个数，仍有小风险。

@@ -538,6 +538,7 @@ BOOL WCGLeaveMonitorEnabled(void);
 NSArray<NSString *> *WCGLeaveWhitelist(void);
 NSInteger WCGLeaveScope(void);
 void WCGLeaveHooksInstall(void);
+void WCGLeaveNoteTitleCount(UIViewController *vc);   // 0.1-2v：读聊天页标题「(N)」= 权威群人数
 void WCGLeaveRoomAppear(UIViewController *chat);   // 0.1-2i：进群聊记时间 + 一次性列刷新成员候选方法（不调用）
 
 // 0.1-0：隐藏「AI找表情」（src/EmojiSearch.xm；开关 tag 60）
@@ -619,6 +620,15 @@ void WCGCardGlassApply(UIView *cell);
 BOOL WCGQuoteGlassEnabled(void);   // tag 70
 BOOL WCGQuoteArrowEnabled(void);   // tag 71
 NSInteger WCGQuoteArrowLabelPos(void);   // 0.1-2r：「回复」位置 0 线中间 / 1 箭头内侧
+BOOL WCGQuoteUniformEnabled(void);   // 0.1-2u：tag 75 统一引用样式
+CGFloat WCGQuoteFontSize(void);      // 0.1-2u：引用字号 10–14（默认 12）
+NSInteger WCGQuoteMaxLines(void);    // 0.1-2u：引用最多行数 1 / 2（默认 2）
+BOOL WCGJumpLatestEnabled(void);     // 0.1-2u：tag 74 回到最新消息按钮
+void WCGJumpLatestAppear(UIViewController *vc);   // src/JumpLatest.xm：聊天页 viewDidAppear
+void WCGJumpLatestRefresh(void);     // 拨开关
+void WCGJumpTableTick(UITableView *tv);   // UITableView layoutSubviews（只管记过号的聊天页消息表格）
+void WCGJumpToolTick(UIView *tool);       // MMInputToolView layoutSubviews
+UIView *WCGChatToolOf(UIViewController *vc);   // src/InputBar.xm（0.1-2u 起不再 static）
 void WCGQuoteDecorApply(UIView *cell);
 CGRect WCGQuoteArrowRectInCell(UIView *cell);   // 0.1-2p：「回复」箭头 + 字的外框（cell 坐标），没画 = CGRectNull（消息时间让开用）
 // src/MsgTime.xm：每条消息的时间

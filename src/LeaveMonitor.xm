@@ -23,7 +23,6 @@
 
 static os_unfair_lock gWCGLeaveLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary<NSString *, NSValue *> *gWCGLeaveOrig = nil;      // 「类名|方法」→ 原 IMP
-static NSMutableDictionary<NSString *, NSNumber *> *gWCGLeaveSeen = nil;     // 去重键 → 时间
 static int gWCGLeaveLogN = 0;
 static __thread int gWCGLeaveDepth = 0;   // 本线程正在我们的钩子里（读成员时触发了别的被钩 setter 就不再处理，防重入）
 
@@ -244,37 +243,43 @@ static void WCGLeaveInsertTip(NSString *group, NSArray<NSString *> *leavers) {
     WCGDiagLog([NSString stringWithFormat:@"leave tip group=%@ n=%lu type=%u via=%@ t=%.2f", group, (unsigned long)leavers.count, type, via ?: @"none(no local insert api)", CACurrentMediaTime()]);   // 0.1-2i：t = 单调钟秒（和 hit / confirm 的 t 相减 = 延迟）
 }
 
-// ---------- 比对（0.1-2b 重写：持久基线 + 已报名单 + 延迟确认）----------
-// 0.1-2 设备诊断：每次启动同样的退群提示又来一遍（471→470、500→498 left=16……），同一批人还重复提示：微信启动时先给缓存里的旧成员列表、
-// 再给服务器的新列表，进程内比对把这当成退群。0.1-2b：
-//   - 每个群的成员基线 + 已报过的退群人持久化在 Library/Caches/WCGlow/leave_members.plist（群 → {m: 用户名, r: 已报, t0: 建基线时间}），
-//     重新注入 / 重签后不再重放旧的退群。
-//   - 第一次见到一个群（装上之后 / 刚进监控范围）：只记基线，不提示；建基线后 60 秒内的减少也只更新基线（启动时缓存列表 → 服务器列表）。
-//   - 只有「在持久基线里、新列表里没有、还没报过」的人才算；一次少 >10 且 >50% 视为半份列表，跳过且不动基线。
-//   - 刚出现（不在基线里）不到 3 秒又不见了 = 瞬时，不算（0.1-2h；以前 60 秒）。已报过的人重新出现满 3 秒（回调时或又不见了的那次回调时判断）
-//     就从已报名单拿掉，再退照报（0.1-2h；以前要在之后某次回调时满 60 秒）。
-//   - 算出来的人先挂起 3 秒（主线程），到时还不在最新列表里才插提示并记进已报名单；期间回来的取消。
-//   - 基线 = 处理完之后的最新列表。设置页「重新开始记录」清空全部基线和已报名单（WCGLeaveResetRecord）。
-static NSMutableDictionary<NSString *, NSMutableDictionary *> *gWCGLeaveStore = nil;   // 群 → {m: NSMutableSet, r: NSMutableSet, t0: NSNumber(epoch)}
-static NSMutableDictionary<NSString *, NSNumber *> *gWCGLeaveAdded = nil;   // 「群|用户」→ 刚加进基线的时间（单调钟）
-static NSMutableDictionary<NSString *, NSNumber *> *gWCGLeaveBack = nil;    // 「群|用户」→ 已报的人重新出现的时间（单调钟）
-static NSMutableDictionary<NSString *, NSMutableSet *> *gWCGLeavePend = nil; // 群 → 挂起待确认的人
+// ---------- 比对（0.1-2v 重写：人数闸门）----------
+// 0.1-2u 设备截图：470 人的群同一个人 00:39–12:55 被报了 7 次「退出了群聊」，群人数一直 470。原因：每次成员回调都把基线换成新列表，
+//   半份 / 来回切的列表让人「不见了」（报）→「回来」≥3 秒（gWCGLeaveBack 撤销已报）→ 又「不见了」（再报）。0.1-2v 规则：
+//   1. 人数闸门：每群存 {m: 成员集合, c: 记下的人数, r: 已报, t0}。权威人数 = 聊天页标题「(N)」（WCGLeaveNoteTitleCount，进群聊 0.1/0.4/1.0 秒读，
+//      和 subtitle 诊断同一批导航栏 UILabel）；成员回调的列表人数不当权威，只在 = 标题人数时当「完整列表」。没有权威人数 = 只记基线、不提示。
+//      只有标题人数 < c 才找退群的人；没少 = 永不提示，只静默更新（完整列表才换 m）。
+//   2. 最多报 N = c − 新人数 个，从「m 里有、最新列表里没有」的人里挑；缺的人 > N（半份列表）= 不报，等下一份（why=partial），c 不动。
+//   3. 报过的人不再报，除非真的回来了：人数涨了而且他在最新列表里（rejoin）。去掉 ≥3 秒「回来」撤销。没有已证实的「加入了群聊」钩子，不加。
+//   4. 第一次见到这个群（或「重新开始记录」后）只记集合 + 人数。这一版第一次启动清一次已存记录（WCGlowLeaveV2Reset）。
+//   5. 诊断 `leave check room= count=old→new src= list= missing= report= why=` 只在结果变了时记（每群），总共 ≤ 300 行。
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *gWCGLeaveStore = nil;   // 群 → {m: NSMutableSet, r: NSMutableSet, c: NSNumber(0=未知), t0}
+static NSMutableDictionary<NSString *, NSSet *> *gWCGLeaveLast = nil;      // 群 → 最近一次成员回调的列表（进程内）
+static NSMutableDictionary<NSString *, NSNumber *> *gWCGLeaveTitleN = nil; // 群 → 最近读到的标题人数（进程内）
+static NSMutableDictionary<NSString *, NSString *> *gWCGLeaveLastLog = nil; // 群 → 上一条 leave check 的签名
 static BOOL gWCGLeaveStoreSaving = NO;
 static NSString *WCGLeaveStorePath(void) { return [[WCGDiagFilePath() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"leave_members.plist"]; }
 // 锁里调
 static void WCGLeaveStoreLoadLocked(void) {
     if (gWCGLeaveStore) return;
     gWCGLeaveStore = [NSMutableDictionary dictionary];
-    gWCGLeaveAdded = [NSMutableDictionary dictionary];
-    gWCGLeaveBack = [NSMutableDictionary dictionary];
-    gWCGLeavePend = [NSMutableDictionary dictionary];
+    gWCGLeaveLast = [NSMutableDictionary dictionary];
+    gWCGLeaveTitleN = [NSMutableDictionary dictionary];
+    gWCGLeaveLastLog = [NSMutableDictionary dictionary];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (![ud boolForKey:@"WCGlowLeaveV2Reset"]) {   // 0.1-2v 第 4 项：第一次启动清一次旧记录
+        [[NSFileManager defaultManager] removeItemAtPath:WCGLeaveStorePath() error:nil];
+        [ud setBool:YES forKey:@"WCGlowLeaveV2Reset"];
+        return;
+    }
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:WCGLeaveStorePath()];
     if (![d isKindOfClass:[NSDictionary class]]) return;
     for (NSString *g in d) {
         NSDictionary *e = d[g];
         if (![g isKindOfClass:[NSString class]] || ![e isKindOfClass:[NSDictionary class]]) continue;
         NSArray *m = [e[@"m"] isKindOfClass:[NSArray class]] ? e[@"m"] : @[], *r = [e[@"r"] isKindOfClass:[NSArray class]] ? e[@"r"] : @[];
-        gWCGLeaveStore[g] = [@{@"m": [NSMutableSet setWithArray:m], @"r": [NSMutableSet setWithArray:r], @"t0": [e[@"t0"] isKindOfClass:[NSNumber class]] ? e[@"t0"] : @0} mutableCopy];
+        gWCGLeaveStore[g] = [@{@"m": [NSMutableSet setWithArray:m], @"r": [NSMutableSet setWithArray:r], @"c": [e[@"c"] isKindOfClass:[NSNumber class]] ? e[@"c"] : @0,
+                               @"t0": [e[@"t0"] isKindOfClass:[NSNumber class]] ? e[@"t0"] : @0} mutableCopy];
     }
 }
 // 脏了 2 秒后写一次（后台队列，快照在锁里拍）
@@ -289,7 +294,7 @@ static void WCGLeaveStoreSaveSoon(void) {
         os_unfair_lock_lock(&gWCGLeaveLock);
         for (NSString *g in gWCGLeaveStore) {
             NSDictionary *e = gWCGLeaveStore[g];
-            snap[g] = @{@"m": [(NSSet *)e[@"m"] allObjects], @"r": [(NSSet *)e[@"r"] allObjects], @"t0": e[@"t0"] ?: @0};
+            snap[g] = @{@"m": [(NSSet *)e[@"m"] allObjects], @"r": [(NSSet *)e[@"r"] allObjects], @"c": e[@"c"] ?: @0, @"t0": e[@"t0"] ?: @0};
         }
         gWCGLeaveStoreSaving = NO;
         os_unfair_lock_unlock(&gWCGLeaveLock);
@@ -305,154 +310,136 @@ void WCGLeaveResetRecord(void) {
     WCGLeaveStoreLoadLocked();
     n = gWCGLeaveStore.count;
     [gWCGLeaveStore removeAllObjects];
-    [gWCGLeaveAdded removeAllObjects];
-    [gWCGLeaveBack removeAllObjects];
-    [gWCGLeavePend removeAllObjects];
+    [gWCGLeaveLast removeAllObjects];
+    [gWCGLeaveLastLog removeAllObjects];
     os_unfair_lock_unlock(&gWCGLeaveLock);
     [[NSFileManager defaultManager] removeItemAtPath:WCGLeaveStorePath() error:nil];
     WCGSetPref(kWCGKeyLeave10002Empty, nil);   // 0.1-2c：重新开始记录也重新试原生系统模板消息
     WCGLeaveStoreSaveSoon();
     WCGDiagLog([NSString stringWithFormat:@"leave record reset groups=%lu", (unsigned long)n]);
 }
-// 挂起 3 秒后（主线程）：还不在最新列表里、没报过的才提示
-static void WCGLeaveFlush(NSString *group) {
-    NSArray *leavers = nil;
-    NSUInteger cancelled = 0;
-    os_unfair_lock_lock(&gWCGLeaveLock);
-    NSMutableSet *pend = gWCGLeavePend[group];
-    [gWCGLeavePend removeObjectForKey:group];
-    NSMutableDictionary *e = gWCGLeaveStore[group];
-    if (pend.count && e) {
-        NSMutableSet *l = [pend mutableCopy];
-        [l minusSet:e[@"m"]];
-        [l minusSet:e[@"r"]];
-        cancelled = pend.count - l.count;
-        [(NSMutableSet *)e[@"r"] unionSet:l];
-        leavers = [l.allObjects sortedArrayUsingSelector:@selector(compare:)];
-    }
-    os_unfair_lock_unlock(&gWCGLeaveLock);
-    if (cancelled) WCGDiagLog([NSString stringWithFormat:@"leave transient cancelled group=%@ n=%lu", group, (unsigned long)cancelled]);
-    if (!leavers.count) return;
-    WCGLeaveStoreSaveSoon();
-    // 进程内 2 秒去重（保留 0.0-9 的保护）
-    NSString *key = [NSString stringWithFormat:@"%@|%@", group, [leavers componentsJoinedByString:@","]];
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL dup = NO;
-    os_unfair_lock_lock(&gWCGLeaveLock);
-    if (!gWCGLeaveSeen) gWCGLeaveSeen = [NSMutableDictionary dictionary];
-    for (NSString *k in [gWCGLeaveSeen allKeys]) if (now - gWCGLeaveSeen[k].doubleValue > 2.0) [gWCGLeaveSeen removeObjectForKey:k];
-    if (gWCGLeaveSeen[key]) dup = YES;
-    else if (gWCGLeaveSeen.count < 64) gWCGLeaveSeen[key] = @(now);
-    os_unfair_lock_unlock(&gWCGLeaveLock);
-    WCGDiagLog([NSString stringWithFormat:@"leave confirm group=%@ n=%lu dup=%d t=%.2f", group, (unsigned long)leavers.count, dup, now]);
-    if (!dup) WCGLeaveInsertTip(group, leavers);
-}
-static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> *oldL, NSArray<NSString *> *newL) {
-    if (!group.length || !newL.count) return;
+// 成员回调（newL 非空）或读到标题人数（newL = nil）时调；按上面 1–5 判断
+static void WCGLeaveCheck(NSString *src, NSString *group, NSArray<NSString *> *newL) {
+    if (!group.length) return;
     if (!WCGLeaveScopeAllows(group)) return;   // 0.1-2b：只给监控范围里的群记基线
-    NSString *me = WCGLeaveSelfName();         // 锁外读（会调微信）
-    NSSet *newSet = [NSSet setWithArray:newL];
-    CFTimeInterval mono = CACurrentMediaTime();
-    NSTimeInterval epoch = [[NSDate date] timeIntervalSince1970];
+    NSString *me = WCGLeaveSelfName();   // 锁外读（会调微信）
+    NSArray *leavers = nil;
     NSString *logLine = nil;
-    BOOL isBaseLog = NO;
-    NSUInteger candN = 0;
-    BOOL immediate = NO;   // 0.1-2i 第 3 项
     BOOL dirty = NO;
     os_unfair_lock_lock(&gWCGLeaveLock);
     WCGLeaveStoreLoadLocked();
+    if (newL.count) {
+        gWCGLeaveLast[group] = [NSSet setWithArray:newL];
+    }
+    NSSet *last = gWCGLeaveLast[group];
+    NSUInteger tc = gWCGLeaveTitleN[group].unsignedIntegerValue;   // 0 = 这次进程里还没读到标题人数
     NSMutableDictionary *e = gWCGLeaveStore[group];
+    // 标题人数含自己：完整 = 列表人数 == 标题人数；列表里确定没有自己时 = 列表 + 1 == 标题人数
+    BOOL complete = last && tc && (last.count == tc || (me && ![last containsObject:me] && last.count + 1 == tc));
+    NSString *why = nil;
+    NSUInteger oldC = 0, missN = 0, repN = 0;
     if (!e) {
-        gWCGLeaveStore[group] = [@{@"m": [newSet mutableCopy], @"r": [NSMutableSet set], @"t0": @(epoch)} mutableCopy];
-        dirty = YES;
-        logLine = [NSString stringWithFormat:@"leave baseline group=%@ n=%lu src=%@", group, (unsigned long)newSet.count, src];
-        isBaseLog = YES;
+        if (last || tc) {
+            gWCGLeaveStore[group] = [@{@"m": last ? [last mutableCopy] : [NSMutableSet set], @"r": [NSMutableSet set], @"c": @(tc), @"t0": @([[NSDate date] timeIntervalSince1970])} mutableCopy];
+            dirty = YES; why = @"baseline";
+        }
     } else {
-        NSMutableSet *base = e[@"m"], *rep = e[@"r"];
-        NSMutableSet *left = [base mutableCopy];
-        [left minusSet:newSet];
-        if (me) [left removeObject:me];
-        // 0.1-2c：0.1-2b 设备诊断：同一个群在两份不同的成员列表之间来回切（354↔361、498↔500），每次都「少了」几个人 → 假的 leave confirm n=14。
-        //   只有新列表是基线的真子集（人数变少、新列表里没有基线以外的人）才算退群；有新增的人 = 换了一份列表，静默换基线、不提示。
-        NSMutableSet *addedNow = [newSet mutableCopy];
-        [addedNow minusSet:base];
-        if (addedNow.count && left.count) {
-            for (NSString *u in addedNow) gWCGLeaveAdded[[NSString stringWithFormat:@"%@|%@", group, u]] = @(mono);
-            [base setSet:newSet];
-            dirty = YES;
-            static int nRep = 0;
-            if (nRep++ < 40) logLine = [NSString stringWithFormat:@"leave replace (not subset) src=%@ group=%@ new=%lu add=%lu miss=%lu", src, group, (unsigned long)newSet.count, (unsigned long)addedNow.count, (unsigned long)left.count];
-        } else if (left.count > 10 && left.count * 2 > base.count) {
-            logLine = [NSString stringWithFormat:@"leave skip partial src=%@ group=%@ base=%lu new=%lu left=%lu", src, group, (unsigned long)base.count, (unsigned long)newSet.count, (unsigned long)left.count];
-        } else {
-            // 0.1-2h 第 4 项：设备诊断：同一个人退了又进、再退，每次都是 `left=1 reported=0 transient=1 pend=0`（群 43103601046），第二次退群永远不提示。
-            //   原因：新加进来的人 60 秒内又不见了一律算瞬时；已报的人要在「之后某次回调」时已经回来满 60 秒才从已报名单拿掉（微信只在列表变时回调，
-            //   下一次回调往往就是他又退了 → 还在已报名单里）。现在都跟 3 秒确认对齐：
-            //   • 新加进来的人在场 < 3 秒又不见了才算瞬时；
-            //   • 已报的人回来了记下时间；这次又不在了、而且回来已经 ≥ 3 秒 → 从已报名单拿掉，当新的退群候选（再挂起 3 秒确认）；回来 < 3 秒又不在 = 瞬时。
-            //   严格子集才算退群（换了一份列表静默换基线）照旧。诊断 `leave hit … rejoin=` 和 `leave decide group= u=… in=秒 -> cand|transient|reported`。
-            NSMutableSet *added = [newSet mutableCopy];
-            [added minusSet:base];
-            for (NSString *u in added) gWCGLeaveAdded[[NSString stringWithFormat:@"%@|%@", group, u]] = @(mono);
-            for (NSString *k in [gWCGLeaveAdded allKeys]) if (mono - gWCGLeaveAdded[k].doubleValue > 600) [gWCGLeaveAdded removeObjectForKey:k];
-            NSMutableArray *decide = [NSMutableArray array];
-            NSString *(^sh)(NSString *) = ^NSString *(NSString *u) { return u.length > 6 ? [[u substringToIndex:6] stringByAppendingString:@"…"] : u; };   // 诊断里只留用户名前 6 位
-            NSUInteger rejoinN = 0;
-            for (NSString *u in [rep allObjects]) {
-                NSString *k = [NSString stringWithFormat:@"%@|%@", group, u];
-                NSNumber *t = gWCGLeaveBack[k];
-                if ([newSet containsObject:u]) {
-                    if (!t) gWCGLeaveBack[k] = @(mono);
-                    else if (mono - t.doubleValue >= 3) { [rep removeObject:u]; [gWCGLeaveBack removeObjectForKey:k]; dirty = YES; rejoinN++; }   // 回来满 3 秒：下次退群照报
-                } else {
-                    if (t && mono - t.doubleValue >= 3) { [rep removeObject:u]; dirty = YES; rejoinN++; if (decide.count < 6) [decide addObject:[NSString stringWithFormat:@"%@ back=%.1fs->unreport", sh(u), mono - t.doubleValue]]; }
-                    [gWCGLeaveBack removeObjectForKey:k];
+        NSMutableSet *m = e[@"m"], *r = e[@"r"];
+        oldC = [e[@"c"] unsignedIntegerValue];
+        if (!m.count && last) { [m setSet:last]; dirty = YES; }   // 先读到标题、后来才有列表：补基线
+        if (!tc) why = @"nocount";
+        else if (!oldC) { e[@"c"] = @(tc); if (complete) [m setSet:last]; dirty = YES; why = @"baseline-count"; }
+        else if (tc > oldC) {   // 人数涨了：在最新列表里的已报的人 = 真回来了
+            NSUInteger back = 0;
+            for (NSString *u in [r allObjects]) if ([last containsObject:u]) { [r removeObject:u]; back++; }
+            if (last) { if (complete) [m setSet:last]; else [m unionSet:last]; }
+            e[@"c"] = @(tc); dirty = YES;
+            why = back ? [NSString stringWithFormat:@"rose rejoin=%lu", (unsigned long)back] : @"rose";
+        } else if (tc == oldC) {
+            if (complete && ![m isEqualToSet:last]) { [m setSet:last]; dirty = YES; }
+            why = @"same";
+        } else {   // 人数少了
+            NSUInteger N = oldC - tc;
+            if (!last) why = @"nolist";
+            else {
+                NSMutableSet *miss = [m mutableCopy];
+                [miss minusSet:last];
+                if (me) [miss removeObject:me];
+                missN = miss.count;
+                if (missN > N) why = @"partial";   // 半份列表：不报，等下一份，c / m 不动
+                else {
+                    [miss minusSet:r];
+                    repN = miss.count;
+                    [r unionSet:miss];
+                    leavers = [miss.allObjects sortedArrayUsingSelector:@selector(compare:)];
+                    if (complete) [m setSet:last]; else [m minusSet:miss];
+                    e[@"c"] = @(tc); dirty = YES;
+                    why = repN ? @"report" : (missN ? @"already" : @"nomiss");
                 }
             }
-            NSMutableSet *cands = [left mutableCopy];
-            [cands minusSet:rep];
-            NSUInteger repN = left.count - cands.count;   // 已报过、这次又不在的
-            NSUInteger transient = 0;
-            for (NSString *u in [cands allObjects]) {
-                NSNumber *t = gWCGLeaveAdded[[NSString stringWithFormat:@"%@|%@", group, u]];
-                double in = t ? mono - t.doubleValue : -1;
-                if (t && in < 3) { [cands removeObject:u]; transient++; }
-                if (decide.count < 6) [decide addObject:[NSString stringWithFormat:@"%@ in=%@->%@", sh(u), t ? [NSString stringWithFormat:@"%.1fs", in] : @"base", (t && in < 3) ? @"transient" : @"cand"]];
-            }
-            for (NSString *u in left) if ([rep containsObject:u] && decide.count < 6) [decide addObject:[NSString stringWithFormat:@"%@ ->reported", sh(u)]];
-            BOOL settle = epoch - [e[@"t0"] doubleValue] < 60;
-            if (![base isEqualToSet:newSet]) { [base setSet:newSet]; dirty = YES; }   // 基线 = 最新列表
-            if (settle && cands.count) {
-                logLine = [NSString stringWithFormat:@"leave settle group=%@ absorbed=%lu (baseline <60s)", group, (unsigned long)cands.count];
-                [cands removeAllObjects];
-            }
-            if (cands.count) {
-                NSMutableSet *pend = gWCGLeavePend[group];
-                if (!pend) { pend = [NSMutableSet set]; gWCGLeavePend[group] = pend; }
-                [pend unionSet:cands];
-                candN = cands.count;
-                // 0.1-2i 第 3 项：干净的严格子集（这一支里没有新增的人；不是 partial）且这次只少了 1–3 人、都不是瞬时 → 马上提示（不等 3 秒），
-                //   去重照旧（WCGLeaveFlush：已报名单 + 2 秒进程内去重）；少得多的照旧 3 秒确认。
-                if (added.count == 0 && left.count >= 1 && left.count <= 3 && !transient && cands.count == left.count) immediate = YES;
-            }
-            if (left.count || transient)
-                logLine = logLine ?: [NSString stringWithFormat:@"leave hit src=%@ group=%@ old=%lu base=%lu new=%lu left=%lu reported=%lu transient=%lu rejoin=%lu pend=%lu imm=%d t=%.2f | leave decide %@", src, group, (unsigned long)oldL.count,
-                    (unsigned long)(base.count - added.count + left.count), (unsigned long)newSet.count, (unsigned long)left.count, (unsigned long)repN, (unsigned long)transient, (unsigned long)rejoinN, (unsigned long)candN,
-                    immediate, mono, [decide componentsJoinedByString:@"; "]];
-            else if (rejoinN) logLine = logLine ?: [NSString stringWithFormat:@"leave rejoin group=%@ n=%lu (unreported after >=3s back)", group, (unsigned long)rejoinN];
+        }
+    }
+    if (why) {
+        NSString *sig = [NSString stringWithFormat:@"%lu>%lu|%lu|%lu|%@", (unsigned long)oldC, (unsigned long)tc, (unsigned long)missN, (unsigned long)repN, why];
+        if (![gWCGLeaveLastLog[group] isEqualToString:sig]) {
+            gWCGLeaveLastLog[group] = sig;
+            logLine = [NSString stringWithFormat:@"leave check room=%@ count=%lu→%lu src=%@ list=%lu complete=%d missing=%lu report=%lu why=%@", group, (unsigned long)oldC, (unsigned long)tc,
+                       src, (unsigned long)last.count, complete, (unsigned long)missN, (unsigned long)repN, why];
         }
     }
     os_unfair_lock_unlock(&gWCGLeaveLock);
-    static int baseLogN = 0, hitLogN = 0;   // 第一次装上时每个群都建基线：只记前 12 个
-    if (logLine && (isBaseLog ? baseLogN++ < 12 : hitLogN++ < 300)) WCGDiagLog(logLine);
+    static int logN = 0;
+    if (logLine && logN++ < 300) WCGDiagLog(logLine);
     if (dirty) WCGLeaveStoreSaveSoon();
-    if (candN && immediate) {
+    if (leavers.count) {
         NSString *g = group;
-        dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGLeaveFlush(g); } @catch (__unused NSException *ex) {} });
-    } else if (candN) {
-        NSString *g = group;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { WCGLeaveFlush(g); } @catch (__unused NSException *ex) {} });
+        dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGLeaveInsertTip(g, leavers); } @catch (__unused NSException *ex) {} });
     }
+}
+static void WCGLeaveCompare(NSString *src, NSString *group, NSArray<NSString *> *oldL, NSArray<NSString *> *newL) {
+    (void)oldL;
+    if (!newL.count) return;
+    WCGLeaveCheck(src, group, newL);
+}
+// 0.1-2v 第 1 项：聊天页标题「群名(N)」的 N = 权威群人数。和 WCGHideNavSubtitle 同一批导航栏 UILabel（诊断 `subtitle labels=3 [(441) 17] …`），
+//   不看「隐藏原群名」开关。只取 ≥15pt、以「(数字)」结尾的字；读到不止一个不同的数 = 不确定，不用。诊断 `leave title room= n=`（变了才记）。
+void WCGLeaveNoteTitleCount(UIViewController *vc) {
+    if (!WCGLeaveMonitorEnabled() || !vc.view.window) return;
+    if (vc.navigationController.topViewController != vc) return;
+    NSString *g = nil;
+    @try { g = WCGSortChatNameForVC(vc); } @catch (__unused NSException *e) { g = nil; }
+    if (![g hasSuffix:@"@chatroom"]) return;
+    UIView *bar = vc.navigationController.navigationBar;
+    if (!bar) return;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:bar];
+    if (vc.navigationItem.titleView) [stack addObject:vc.navigationItem.titleView];
+    NSMutableSet *nums = [NSMutableSet set];
+    static NSRegularExpression *re = nil;
+    if (!re) re = [NSRegularExpression regularExpressionWithPattern:@"[(（](\\d{1,5})[)）]\\s*$" options:0 error:nil];
+    while (stack.count) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        if ([v isKindOfClass:[UILabel class]] && !v.hidden) {
+            UILabel *l = (UILabel *)v;
+            NSString *t = l.text;
+            if (t.length && l.font.pointSize >= 15) {
+                NSTextCheckingResult *mt = [re firstMatchInString:t options:0 range:NSMakeRange(0, t.length)];
+                if (mt) [nums addObject:@([[t substringWithRange:[mt rangeAtIndex:1]] integerValue])];
+            }
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    if (nums.count != 1) return;
+    NSUInteger n = [nums.anyObject unsignedIntegerValue];
+    if (n < 2) return;
+    BOOL changed = NO;
+    os_unfair_lock_lock(&gWCGLeaveLock);
+    WCGLeaveStoreLoadLocked();
+    changed = gWCGLeaveTitleN[g].unsignedIntegerValue != n;
+    gWCGLeaveTitleN[g] = @(n);
+    os_unfair_lock_unlock(&gWCGLeaveLock);
+    if (!changed) return;
+    WCGDiagLog([NSString stringWithFormat:@"leave title room=%@ n=%lu", g, (unsigned long)n]);
+    WCGLeaveCheck(@"title", g, nil);
 }
 
 // ================= 0.1-2i 第 3 项：进群聊时请微信刷新成员列表——还没有证实的 API =================

@@ -68,6 +68,7 @@ enum {
     kWCGTagQuoteArrow         = 9495,   // 0.1-2o：引用块「回复」L 形箭头容器（tag 71，加在消息 cell 上，不接触摸；里面一个 CAShapeLayer + 一个 UILabel）
     kWCGTagMsgTime            = 9496,   // 0.1-2o：每条消息的时间标签（tag 72，加在消息 cell 上，不接触摸）
     kWCGTagQuoteOwnText       = 9497,   // 0.1-2t：引用块收窄后我们自己的字（UILabel，加在引用块里，RichTextView alpha 0）
+    kWCGTagJumpLatest         = 9498,   // 0.1-2u：聊天页「回到最新消息」圆形玻璃按钮（tag 74，加在聊天页视图上）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

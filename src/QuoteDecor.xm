@@ -272,6 +272,30 @@ static UIView *WCGQuoteThumbOf(UIView *refer) {
     }
     return nil;
 }
+// 0.1-2u 第 2 项：统一引用样式（WCGlowQuoteUniform，默认关）+ 引用字号（10–14，默认 12）+ 引用最多行数（1 / 2，默认 2）。
+//   字号 / 行数管我们自己的字（9497）：统一样式开着时每个引用块都用；关着时只有 narrow（收窄）的引用块用。
+//   统一样式开着：每个读得到字的引用块（有 RichTextView、字宽 ≥ 30）都把 RichTextView alpha 0、换成我们的字（不管挪不挪 / 箭头开不开）；
+//     读不到字 → 微信原样不碰。高度统一成微信一行引用块的高：这块自己是一行（RichTextView 高 < 24）→ 原高；
+//     否则 = 这次运行里量到的一行引用块高（没缩略图、RichTextView 一行的那种），还没量到 = 原高 − RichTextView 高 + 17；有缩略图不低于缩略图 + 上下边距；
+//     只往小改（不超原 frame、行高不动），顶边不动；铺满引用块的直接子视图（底色那层）高度跟着改、记着换回。字竖直居中。
+//   行数：先按设置行数排（尾部省略号，CJK 按字换行、西文按词），排出来的高 > 块高 − 4 → 退成一行。
+//   诊断（同样内容只记一次）：`quote uni fs= lines= h= w= ok= why=`。
+static BOOL WCGQuoteUniformRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyQuoteUniform]; }
+BOOL WCGQuoteUniformEnabled(void) { WCG_PREF_CACHED(BOOL, WCGQuoteUniformRead()); }
+static CGFloat WCGQuoteFontSizeRead(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyQuoteFontSize];
+    CGFloat f = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 12;
+    if (isnan(f)) f = 12;
+    return round(MIN(MAX(f, 10), 14));
+}
+CGFloat WCGQuoteFontSize(void) { WCG_PREF_CACHED(CGFloat, WCGQuoteFontSizeRead()); }
+static NSInteger WCGQuoteMaxLinesRead(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyQuoteMaxLines];
+    return ([v respondsToSelector:@selector(integerValue)] && [v integerValue] == 1) ? 1 : 2;
+}
+NSInteger WCGQuoteMaxLines(void) { WCG_PREF_CACHED(NSInteger, WCGQuoteMaxLinesRead()); }
+static CGFloat gWCGQuoteOneLineH = 0;   // 这次运行量到的微信一行引用块高（没缩略图、RichTextView 一行）
+
 static void WCGQuoteShiftRestore(UIView *refer) {
     if (!refer) return;
     NSMutableDictionary *st = objc_getAssociatedObject(refer, &kWCGQSStateKey);
@@ -281,44 +305,88 @@ static void WCGQuoteShiftRestore(UIView *refer) {
     if (rich && st[@"ra"]) rich.alpha = [st[@"ra"] doubleValue];
     UIView *th = [(WCGWeakBox *)st[@"th"] view];
     if (th && st[@"tf"] && st[@"ts"] && WCGRectNear2(th.frame, [st[@"ts"] CGRectValue])) th.frame = [st[@"tf"] CGRectValue];
+    for (NSArray *e in st[@"subs"] ?: @[]) {   // 0.1-2u：高度统一时跟着改的底色层
+        UIView *x = [(WCGWeakBox *)e[0] view];
+        if (x && WCGRectNear2(x.frame, [e[2] CGRectValue])) x.frame = [e[1] CGRectValue];
+    }
     for (UIView *x in [refer.subviews copy]) if (x.tag == kWCGTagQuoteOwnText) [x removeFromSuperview];
     objc_setAssociatedObject(refer, &kWCGQSStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-// 引用块现在的处理方式：@"move" / @"narrow" / @"none"；没处理过 / 被微信改过 = nil
+// 引用块现在的处理方式：@"move" / @"narrow" / @"none" / @"keep"（0.1-2u：箭头关、只统一样式）；没处理过 / 被微信改过 = nil
 static NSString *WCGQuotePlaceMode(UIView *refer) {
     NSDictionary *st = refer ? objc_getAssociatedObject(refer, &kWCGQSStateKey) : nil;
     if (st[@"m"] && WCGRectNear2(refer.frame, [st[@"s"] CGRectValue])) return st[@"m"];
     return nil;
 }
-// narrow：每次布局都核对缩略图贴右、字在它左边（微信自己的 layoutSubviews 可能在我们之后又排了一遍）
-static CGFloat WCGQuoteNarrowFix(UIView *refer, NSMutableDictionary *st) {
+// 我们的字：每次布局都核对（微信自己的 layoutSubviews 可能在我们之后又排了一遍）——RichTextView alpha 0、缩略图贴右（统一时竖直居中）、
+//   底色层高度、字宽 = 右边界 − lx、字号 / 行数按设置、竖直居中。返回字宽；行数写进 st[@"ln"]。
+static CGFloat WCGQuoteLabelFix(UIView *refer, NSMutableDictionary *st) {
     UILabel *lb = nil;
     for (UIView *x in refer.subviews) if (x.tag == kWCGTagQuoteOwnText && [x isKindOfClass:[UILabel class]]) { lb = (UILabel *)x; break; }
     if (!lb) return 0;
-    if (lb.superview.subviews.lastObject != lb) [refer bringSubviewToFront:lb];
+    if (refer.subviews.lastObject != lb) [refer bringSubviewToFront:lb];
     UIView *rich = [(WCGWeakBox *)st[@"rich"] view];
     if (rich && rich.alpha > 0.001) rich.alpha = 0;
-    CGFloat w = refer.bounds.size.width;
+    CGFloat w = refer.bounds.size.width, h = refer.bounds.size.height;
+    BOOL uni = [st[@"uni"] boolValue];
+    if (uni) for (NSArray *e in st[@"subs"] ?: @[]) {
+        UIView *x = [(WCGWeakBox *)e[0] view];
+        CGRect sf = [e[2] CGRectValue];
+        if (x && !WCGRectNear2(x.frame, sf) && fabs(x.frame.size.height - [e[1] CGRectValue].size.height) < 0.5) x.frame = sf;
+    }
     CGFloat lx = [st[@"lx"] doubleValue], pad = [st[@"rp"] doubleValue];
     CGFloat right = w - pad;
     UIView *th = [(WCGWeakBox *)st[@"th"] view];
     if (th && th.superview) {
         CGRect tf = [th.superview convertRect:th.frame toView:refer];
         CGFloat want = w - pad - tf.size.width;
-        if (fabs(tf.origin.x - want) > 0.5) {
-            CGRect nf = th.frame; nf.origin.x += want - tf.origin.x;
+        CGFloat wantY = uni ? round((h - tf.size.height) / 2.0) : tf.origin.y;
+        if (fabs(tf.origin.x - want) > 0.5 || fabs(tf.origin.y - wantY) > 0.5) {
+            CGRect nf = th.frame; nf.origin.x += want - tf.origin.x; nf.origin.y += wantY - tf.origin.y;
             th.frame = nf;
             st[@"ts"] = [NSValue valueWithCGRect:nf];
         }
         right = want - 8;
     }
-    CGRect f = lb.frame;
-    f.origin.x = lx; f.size.width = MAX(0, right - lx);
-    WCGSetFrameIfNeeded(lb, f);
-    return f.size.width;
+    CGFloat lw = MAX(0, right - lx);
+    CGFloat fs = WCGQuoteFontSize();
+    if (fabs(lb.font.pointSize - fs) > 0.01) lb.font = [UIFont systemFontOfSize:fs];
+    if (lb.lineBreakMode != NSLineBreakByTruncatingTail) lb.lineBreakMode = NSLineBreakByTruncatingTail;
+    const CGFloat vpad = 2;
+    NSInteger maxL = WCGQuoteMaxLines();
+    lb.numberOfLines = maxL;
+    CGFloat lh = ceil([lb sizeThatFits:CGSizeMake(lw, CGFLOAT_MAX)].height);
+    if (maxL > 1 && lh > h - 2 * vpad + 0.5) {   // 两行放不下 → 一行
+        lb.numberOfLines = 1;
+        lh = ceil([lb sizeThatFits:CGSizeMake(lw, CGFLOAT_MAX)].height);
+    }
+    lh = MIN(lh, h);
+    st[@"ln"] = @(lb.numberOfLines);
+    WCGSetFrameIfNeeded(lb, CGRectMake(lx, round((h - lh) / 2.0), lw, lh));
+    return lw;
+}
+static UILabel *WCGQuoteOwnLabelMake(UIView *rich, NSString *text) {
+    UILabel *ol = [[UILabel alloc] init];
+    ol.tag = kWCGTagQuoteOwnText;
+    ol.userInteractionEnabled = NO;
+    ol.numberOfLines = WCGQuoteMaxLines();
+    ol.lineBreakMode = NSLineBreakByTruncatingTail;
+    UIColor *col = nil;
+    @try {
+        for (NSString *sn in @[@"textColor", @"oTextColor"]) {
+            SEL sel = NSSelectorFromString(sn);
+            id c = [rich respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(rich, sel) : nil;
+            if ([c isKindOfClass:[UIColor class]]) { col = c; break; }
+        }
+    } @catch (__unused NSException *e) {}
+    ol.font = [UIFont systemFontOfSize:WCGQuoteFontSize()];   // 0.1-2u：字号按设置（不再抄 RichTextView 的字体）
+    ol.textColor = col ?: [UIColor secondaryLabelColor];
+    ol.text = text;
+    return ol;
 }
 static char kWCGQSLastReferKey;   // cell 上：WCGWeakBox（上次处理过的引用块，换了 / 关掉时换回）
-static void WCGQuoteShiftApply(UIView *cell, UIView *refer, BOOL on) {
+static void WCGQuoteShiftApply(UIView *cell, UIView *refer, BOOL arrowOn, BOOL uniOn) {
+    BOOL on = arrowOn || uniOn;
     WCGWeakBox *lb = objc_getAssociatedObject(cell, &kWCGQSLastReferKey);
     if (lb.view && (lb.view != refer || !on)) { WCGQuoteShiftRestore(lb.view); lb.view = nil; }
     if (!on || !refer || !refer.superview) return;
@@ -326,12 +394,13 @@ static void WCGQuoteShiftApply(UIView *cell, UIView *refer, BOOL on) {
     lb.view = refer;
     NSString *src = nil, *key = nil;
     NSString *text = WCGQuoteReferText(cell, &src, &key);
+    NSString *cfg = [NSString stringWithFormat:@"a%d|u%d|f%.0f|l%ld", arrowOn, uniOn, WCGQuoteFontSize(), (long)WCGQuoteMaxLines()];
     NSMutableDictionary *st = objc_getAssociatedObject(refer, &kWCGQSStateKey);
-    if (st && WCGQuotePlaceMode(refer) && [st[@"k"] isEqual:key ?: @"-"]) {   // 已处理（frame 还是我们设的、同一条消息）
-        if ([st[@"m"] isEqual:@"narrow"]) WCGQuoteNarrowFix(refer, st);
+    if (st && WCGQuotePlaceMode(refer) && [st[@"k"] isEqual:key ?: @"-"] && [st[@"c"] isEqual:cfg]) {   // 已处理（frame 还是我们设的、同一条消息、设置没变）
+        if (st[@"lx"]) WCGQuoteLabelFix(refer, st);
         return;
     }
-    if (st) WCGQuoteShiftRestore(refer);   // 微信重排了 / 复用成别的消息：先全部换回，按新的原 frame 重算
+    if (st) WCGQuoteShiftRestore(refer);   // 微信重排了 / 复用成别的消息 / 设置变了：先全部换回，按新的原 frame 重算
     BOOL isSender = WCGMsgCellIsSender(cell);
     NSString *side = isSender ? @"R" : @"L";
     CGRect orig = refer.frame, set = orig;
@@ -342,10 +411,20 @@ static void WCGQuoteShiftApply(UIView *cell, UIView *refer, BOOL on) {
     BOOL inCellV = CGRectGetMinY(oc) >= -0.5 && CGRectGetMaxY(oc) <= ch + 0.5;
     CGRect moved = CGRectOffset(oc, isSender ? -d : d, 0);
     BOOL fits = isSender ? (CGRectGetMinX(moved) >= limit - 0.5 && CGRectGetMinX(moved) >= -0.5) : (CGRectGetMaxX(moved) <= limit + 0.5 && CGRectGetMaxX(moved) <= cw + 0.5);
+    UIView *rich = WCGQuoteRichOf(refer);
+    UIView *th = WCGQuoteThumbOf(refer);
+    CGRect rf = rich ? [rich.superview convertRect:rich.frame toView:refer] : CGRectNull;
+    CGRect tfr = th ? [th.superview convertRect:th.frame toView:refer] : CGRectNull;
+    CGFloat ow = orig.size.width, oh = orig.size.height;
+    CGFloat lx = rich ? CGRectGetMinX(rf) : 12;
+    CGFloat rp = th ? MAX(4, ow - CGRectGetMaxX(tfr)) : lx;   // 右边距：有缩略图 = 它原来的右边距，没有 = 和左边距一样
+    BOOL richOneLine = rich && rf.size.height > 6 && rf.size.height < 24;
+    if (richOneLine && !th && oh >= 20 && oh <= 60) gWCGQuoteOneLineH = oh;   // 量微信一行引用块高
     NSString *mode = nil, *why = @"-";
     CGFloat textW = 0;
     st = [NSMutableDictionary dictionary];
-    if (!inCellV) { mode = @"none"; why = @"outOfCellV"; }
+    if (!arrowOn) mode = @"keep";
+    else if (!inCellV) { mode = @"none"; why = @"outOfCellV"; }
     else if (fits) { mode = @"move"; set.origin.x += isSender ? -d : d; }
     else if (!text.length) { mode = @"none"; why = @"noText"; }
     else {
@@ -353,68 +432,78 @@ static void WCGQuoteShiftApply(UIView *cell, UIView *refer, BOOL on) {
         CGRect nc = moved;
         if (isSender) { CGFloat minX = MAX(limit, 0); nc.size.width = CGRectGetMaxX(moved) - minX; nc.origin.x = minX; }
         else { CGFloat maxX = MIN(limit, cw); nc.size.width = maxX - CGRectGetMinX(moved); }
-        UIView *rich = WCGQuoteRichOf(refer);
-        UIView *th = WCGQuoteThumbOf(refer);
-        CGRect rf = rich ? [rich.superview convertRect:rich.frame toView:refer] : CGRectNull;
-        CGFloat ow = orig.size.width;
-        CGFloat lx = rich ? CGRectGetMinX(rf) : 12;
-        CGRect tfr = th ? [th.superview convertRect:th.frame toView:refer] : CGRectNull;
-        CGFloat rp = th ? MAX(4, ow - CGRectGetMaxX(tfr)) : lx;   // 右边距：有缩略图 = 它原来的右边距，没有 = 和左边距一样
         textW = nc.size.width - rp - (th ? tfr.size.width + 8 : 0) - lx;
         if (!rich || nc.size.width < 40 || textW < 30) { mode = @"none"; why = !rich ? @"noRich" : @"tooNarrow"; }
-        else {
-            mode = @"narrow";
-            set = [cell convertRect:nc toView:refer.superview];
-            refer.frame = set;
-            UILabel *ol = [[UILabel alloc] init];
-            ol.tag = kWCGTagQuoteOwnText;
-            ol.userInteractionEnabled = NO;
-            ol.numberOfLines = 2;
-            ol.lineBreakMode = NSLineBreakByTruncatingTail;
-            UIFont *font = nil; UIColor *col = nil;
-            @try { SEL fs = NSSelectorFromString(@"font"); id f = [rich respondsToSelector:fs] ? ((id (*)(id, SEL))objc_msgSend)(rich, fs) : nil; if ([f isKindOfClass:[UIFont class]]) font = f; } @catch (__unused NSException *e) {}
-            @try {
-                for (NSString *sn in @[@"textColor", @"oTextColor"]) {
-                    SEL sel = NSSelectorFromString(sn);
-                    id c = [rich respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(rich, sel) : nil;
-                    if ([c isKindOfClass:[UIColor class]]) { col = c; break; }
-                }
-            } @catch (__unused NSException *e) {}
-            ol.font = font ?: [UIFont systemFontOfSize:14];
-            ol.textColor = col ?: [UIColor secondaryLabelColor];
-            ol.text = text;
-            CGFloat pad = MIN(CGRectGetMinY(rf), 8);
-            CGFloat lh = MAX(rf.size.height, set.size.height - 2 * MAX(pad, 0));
-            ol.frame = CGRectMake(lx, round((set.size.height - lh) / 2.0), MAX(0, textW), lh);
-            [refer addSubview:ol];
-            st[@"rich"] = [WCGWeakBox new]; [(WCGWeakBox *)st[@"rich"] setView:rich];
-            st[@"ra"] = @(rich.alpha);
-            rich.alpha = 0;
-            if (th) {
-                st[@"th"] = [WCGWeakBox new]; [(WCGWeakBox *)st[@"th"] setView:th];
-                st[@"tf"] = [NSValue valueWithCGRect:th.frame];
-                st[@"ts"] = [NSValue valueWithCGRect:th.frame];
-            }
-            st[@"lx"] = @(lx); st[@"rp"] = @(rp);
-            textW = WCGQuoteNarrowFix(refer, st);
-            __weak UIView *wr = refer;
-            dispatch_async(dispatch_get_main_queue(), ^{   // 微信排完引用块里面以后再核对一次缩略图 / 字
-                UIView *r = wr;
-                NSMutableDictionary *s2 = r ? objc_getAssociatedObject(r, &kWCGQSStateKey) : nil;
-                if (s2 && [s2[@"m"] isEqual:@"narrow"] && WCGRectNear2(r.frame, [s2[@"s"] CGRectValue])) { @try { WCGQuoteNarrowFix(r, s2); } @catch (__unused NSException *e) {} }
-            });
-        }
-        WCGDiagOnChange([NSString stringWithFormat:@"quote own text ok=%d src=%@ why=%@", [mode isEqualToString:@"narrow"], src ?: @"-", why],
-                        [NSString stringWithFormat:@"quote own text ok=%d len=%lu src=%@ w=%.1f thumb=%d rich=%@ why=%@", [mode isEqualToString:@"narrow"], (unsigned long)text.length, src ?: @"-", textW, th != nil, rich ? NSStringFromClass([rich class]) : @"-", why]);
+        else { mode = @"narrow"; set = [cell convertRect:nc toView:refer.superview]; }
     }
-    if ([mode isEqualToString:@"none"] && !text.length && !fits && inCellV)
+    // 要不要我们自己的字：narrow 一定要；统一样式开着时每个读得到字的都要（none 的 outOfCellV 除外：引用块不全在 cell 里，不碰）
+    BOOL narrow = [mode isEqualToString:@"narrow"];
+    BOOL wantLabel = narrow || (uniOn && ![why isEqualToString:@"outOfCellV"]);
+    NSString *uwhy = @"-";
+    if (wantLabel && !narrow) {
+        textW = set.size.width - rp - (th ? tfr.size.width + 8 : 0) - lx;
+        if (!text.length) { wantLabel = NO; uwhy = @"noText"; }
+        else if (!rich) { wantLabel = NO; uwhy = @"noRich"; }
+        else if (textW < 30) { wantLabel = NO; uwhy = @"tooNarrow"; }
+    }
+    BOOL uniH = NO;
+    CGFloat target = oh;
+    if (wantLabel && uniOn) {   // 高度统一成微信一行引用块的高（只往小改，顶边不动）
+        CGFloat one = richOneLine ? oh : (gWCGQuoteOneLineH > 0 ? gWCGQuoteOneLineH : MAX(24, oh - (rich ? rf.size.height : 0) + 17));
+        if (th) one = MAX(one, tfr.size.height + 2 * MAX(4, CGRectGetMinY(tfr)));
+        target = MIN(oh, round(one));
+        if (target < oh - 0.5) { set.size.height = target; uniH = YES; }
+    }
+    if (![mode isEqualToString:@"keep"] || uniH) refer.frame = set;
+    if (wantLabel) {
+        if (uniH) {   // 铺满引用块的直接子视图（底色层）跟着改高
+            NSMutableArray *subs = [NSMutableArray array];
+            for (UIView *x in refer.subviews) {
+                if (x == rich || x == th || (th && [th isDescendantOfView:x]) || (rich && [rich isDescendantOfView:x]) || x.tag == kWCGTagQuoteGlass || x.tag == kWCGTagQuoteOwnText) continue;
+                CGRect f = x.frame;
+                if (fabs(f.origin.y) > 0.5 || fabs(f.size.height - oh) > 0.5) continue;
+                CGRect nf = f; nf.size.height = target;
+                WCGWeakBox *b = [WCGWeakBox new]; b.view = x;
+                [subs addObject:@[b, [NSValue valueWithCGRect:f], [NSValue valueWithCGRect:nf]]];
+                x.frame = nf;
+            }
+            st[@"subs"] = subs;
+        }
+        [refer addSubview:WCGQuoteOwnLabelMake(rich, text)];
+        st[@"rich"] = [WCGWeakBox new]; [(WCGWeakBox *)st[@"rich"] setView:rich];
+        st[@"ra"] = @(rich.alpha);
+        rich.alpha = 0;
+        if (th) {
+            st[@"th"] = [WCGWeakBox new]; [(WCGWeakBox *)st[@"th"] setView:th];
+            st[@"tf"] = [NSValue valueWithCGRect:th.frame];
+            st[@"ts"] = [NSValue valueWithCGRect:th.frame];
+        }
+        st[@"lx"] = @(lx); st[@"rp"] = @(rp); st[@"uni"] = @(uniOn);
+        textW = WCGQuoteLabelFix(refer, st);
+        __weak UIView *wr = refer;
+        dispatch_async(dispatch_get_main_queue(), ^{   // 微信排完引用块里面以后再核对一次缩略图 / 字
+            UIView *r = wr;
+            NSMutableDictionary *s2 = r ? objc_getAssociatedObject(r, &kWCGQSStateKey) : nil;
+            if (s2 && s2[@"lx"] && WCGRectNear2(r.frame, [s2[@"s"] CGRectValue])) { @try { WCGQuoteLabelFix(r, s2); } @catch (__unused NSException *e) {} }
+        });
+    }
+    if (arrowOn && (narrow || [why isEqualToString:@"noRich"] || [why isEqualToString:@"tooNarrow"]))
+        WCGDiagOnChange([NSString stringWithFormat:@"quote own text ok=%d src=%@ why=%@", narrow, src ?: @"-", why],
+                        [NSString stringWithFormat:@"quote own text ok=%d len=%lu src=%@ w=%.1f thumb=%d rich=%@ why=%@", narrow, (unsigned long)text.length, src ?: @"-", textW, th != nil, rich ? NSStringFromClass([rich class]) : @"-", why]);
+    if (arrowOn && [mode isEqualToString:@"none"] && !text.length && !fits && inCellV)
         WCGDiagOnChange([NSString stringWithFormat:@"quote own text ok=0 src=%@ why=noText", src ?: @"-"], [NSString stringWithFormat:@"quote own text ok=0 len=0 src=%@ w=0 why=noText", src ?: @"-"]);
-    if ([mode isEqualToString:@"move"]) refer.frame = set;
-    st[@"o"] = [NSValue valueWithCGRect:orig]; st[@"s"] = [NSValue valueWithCGRect:refer.frame]; st[@"m"] = mode; st[@"k"] = key ?: @"-";
+    if (uniOn) {
+        NSInteger ln = wantLabel ? [st[@"ln"] integerValue] : 0;
+        WCGDiagOnChange([NSString stringWithFormat:@"quote uni fs=%.0f lines=%ld ok=%d why=%@ hcut=%d", WCGQuoteFontSize(), (long)ln, wantLabel, uwhy, uniH],
+                        [NSString stringWithFormat:@"quote uni fs=%.0f lines=%ld h=%.1f w=%.1f ok=%d why=%@ orig=%.1f one=%.1f thumb=%d mode=%@ src=%@", WCGQuoteFontSize(), (long)ln, refer.bounds.size.height, textW, wantLabel, uwhy, oh, gWCGQuoteOneLineH, th != nil, mode, src ?: @"-"]);
+    }
+    st[@"o"] = [NSValue valueWithCGRect:orig]; st[@"s"] = [NSValue valueWithCGRect:refer.frame]; st[@"m"] = mode; st[@"k"] = key ?: @"-"; st[@"c"] = cfg;
     objc_setAssociatedObject(refer, &kWCGQSStateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSString *k = [NSString stringWithFormat:@"quote place side=%@ mode=%@ why=%@", side, mode, why];
-    WCGDiagOnChange(k, [NSString stringWithFormat:@"quote place side=%@ mode=%@ why=%@ d=%.0f orig=%@ set=%@ limit=%.1f inCellV=%d refer=%@", side, mode, why, [mode isEqualToString:@"none"] ? 0 : d,
-        NSStringFromCGRect(orig), NSStringFromCGRect(refer.frame), limit, inCellV, NSStringFromClass([refer class])]);
+    if (arrowOn) {
+        NSString *k = [NSString stringWithFormat:@"quote place side=%@ mode=%@ why=%@", side, mode, why];
+        WCGDiagOnChange(k, [NSString stringWithFormat:@"quote place side=%@ mode=%@ why=%@ d=%.0f orig=%@ set=%@ limit=%.1f inCellV=%d refer=%@", side, mode, why, [mode isEqualToString:@"none"] ? 0 : d,
+            NSStringFromCGRect(orig), NSStringFromCGRect(refer.frame), limit, inCellV, NSStringFromClass([refer class])]);
+    }
 }
 // ================= 「回复」箭头（0.1-2p：「[」形）=================
 // 照用户 IMG_2910 手绘：细线从回复气泡的侧边（对方消息 = 左边，气泡下半的中线）往外伸一小段 → 拐下 → 拐进引用块左边中间，末端箭头指着引用块；
@@ -436,12 +525,30 @@ CGRect WCGQuoteArrowRectInCell(UIView *cell) {
     NSValue *v = objc_getAssociatedObject(c, &kWCGQARectKey);
     return v ? v.CGRectValue : CGRectNull;
 }
+// 0.1-2u 第 1 项：引用块文字颜色（0.1-2s 原样）：3 层内第一个有字的 UILabel / UITextView；没有 = secondaryLabelColor（设备上 RichTextView 不是这两类 → col=fallback）。
+//   我们自己的字（tag 9497）跳过，颜色和 0.1-2s 一样，不跟着我们的字变。
+static UIColor *WCGQuoteTextColor(UIView *refer, NSString **via) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[refer, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 80) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x.tag == kWCGTagQuoteOwnText) continue;
+        if (!x.hidden && [x isKindOfClass:[UILabel class]] && ((UILabel *)x).text.length && ((UILabel *)x).textColor) { if (via) *via = @"label"; return ((UILabel *)x).textColor; }
+        if (!x.hidden && [x isKindOfClass:[UITextView class]] && ((UITextView *)x).text.length && ((UITextView *)x).textColor) { if (via) *via = @"textview"; return ((UITextView *)x).textColor; }
+        if (d < 3) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+    }
+    if (via) *via = @"fallback";
+    return [UIColor secondaryLabelColor];
+}
 // 0.1-2r / 0.1-2s：几何全在 cell 坐标。起点 ys = 气泡竖直中线；拐进 y1 = 引用块竖直中线；箭头尖停在引用块边外 4pt（对方 = 左边，自己 = 右边）。
 //   「[」：气泡外边横出到竖线（边外 8pt，不进头像）→ 圆角拐下 → 横线进引用块，箭头两笔以横线为轴对称。
 //   引用块挪了 36pt（place=move）：「回复」按设置「回复位置」（kWCGKeyQuoteArrowLabelPos）：0 线中间 = 横线中间、竖直居中，两边断开各 3pt（─ 回复 →）；
 //     1 箭头内侧 = 括号里面：竖线内侧 3pt、横线上方 2pt、在引用块外边，横线不断。
 //   0.1-2t：引用块 move / narrow 才画；none 不画；竖线到引用块边的空隙 < 14pt 不画。直角「[」、1pt（按像素取整）、圆线头、tertiaryLabelColor、开口「›」两笔各 ~5pt。
 //   0.1-2s 起竖线不再往外伸、不再降到头像下面。自己的消息镜像。
+//   0.1-2u 第 1 项：线宽 / 颜色 / 「回复」字体字重颜色换回 0.1-2s：线宽 1.2pt（不按像素取整）、颜色 = WCGQuoteTextColor（引用块文字色，拿不到 secondaryLabelColor）、
+//     「回复」9pt Medium 同色；几何照 0.1-2t（直角「[」、开口「›」、尖停引用块前 4pt、空隙 < 14pt 不画）。
 static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
     if (!refer) { WCGQuoteArrowHide(cell); return; }
     NSString *bvia = nil;
@@ -476,7 +583,7 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
     const CGFloat ahLen = round(ahArm * M_SQRT1_2 * 2) / 2;   // 箭头两笔 45°：横向长度
     CGFloat scale = cell.window.screen.scale ?: [UIScreen mainScreen].scale;
     if (scale < 1) scale = 1;
-    const CGFloat lw = MAX(1.0, round(1.0 * scale)) / scale;   // 1pt，按像素取整
+    const CGFloat lw = 1.2;   // 0.1-2u：换回 0.1-2s 的 1.2pt
     CGFloat (^px)(CGFloat) = ^CGFloat(CGFloat v) {   // 线中心对齐像素（线宽奇数像素 → 落在像素中间）
         long n = lround(lw * scale);
         return (n % 2) ? (floor(v * scale) + 0.5) / scale : round(v * scale) / scale;
@@ -496,7 +603,7 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
         cont.hidden = YES;
         sl = [CAShapeLayer layer];
         sl.fillColor = [UIColor clearColor].CGColor;
-        sl.lineWidth = 1;
+        sl.lineWidth = lw;
         sl.lineCap = kCALineCapRound;
         sl.lineJoin = kCALineJoinMiter;   // 0.1-2t：直角「[」，不要圆角（用户否了弧线）
         [cont.layer addSublayer:sl];
@@ -545,8 +652,8 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
         WCGDiagOnChange(k, [k stringByAppendingFormat:@" bubble=%@ quote=%@ x=%.1f tip=%.1f ys=%.1f y1=%.1f", NSStringFromCGRect(bubble), NSStringFromCGRect(quote), x, tip, ys, y1]);
         return;
     }
-    NSString *colVia = @"tertiary";
-    UIColor *col = [UIColor tertiaryLabelColor];   // 0.1-2t：线 / 字都用系统三级文字色（动态）
+    NSString *colVia = nil;
+    UIColor *col = WCGQuoteTextColor(refer, &colVia);   // 0.1-2u：换回 0.1-2s（引用块文字色 / secondaryLabelColor），线和「回复」同色
     BOOL dark = cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     UIColor *rc = [col resolvedColorWithTraitCollection:cell.traitCollection];
     WCGSetFrameIfNeeded(cont, cell.bounds);
@@ -555,7 +662,7 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
         NSInteger lt = cell.subviews.lastObject.tag;
         if (lt != kWCGTagQuoteArrow && lt != kWCGTagMsgTime && lt != kWCGAntiRecallLabelTag) [cell bringSubviewToFront:cont];
     }
-    NSString *sig = [NSString stringWithFormat:@"q5|%@|%@|%ld|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%d|%@|%.1f|%.1f", side, pmode, (long)lpos,
+    NSString *sig = [NSString stringWithFormat:@"q6|%@|%@|%ld|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%d|%@|%.1f|%.1f", side, pmode, (long)lpos,
         bubble.origin.x, bubble.origin.y, bubble.size.width, bubble.size.height, quote.origin.x, quote.origin.y, quote.size.width, quote.size.height,
         avatar.origin.x, avatar.origin.y, avatar.size.width, avatar.size.height, dark, WCGColorHexString(rc) ?: @"-", tail, cw];
     if ([cont.accessibilityIdentifier isEqualToString:sig]) return;   // 几何、颜色、位置设置都没变：不重画
@@ -612,16 +719,17 @@ static void WCGQuoteArrowApply(UIView *cell, UIView *refer) {
 void WCGQuoteDecorApply(UIView *cell) {
     BOOL glassOn = WCGQuoteGlassEnabled(), arrowOn = WCGQuoteArrowEnabled();
     if (!glassOn && (objc_getAssociatedObject(cell, &kWCGQGMapKey) || objc_getAssociatedObject(cell, &kWCGQGGlassKey))) WCGQuoteGlassRestore(cell);
-    if (!arrowOn) {
-        WCGQuoteArrowHide(cell);
+    BOOL uniOn = WCGQuoteUniformEnabled();   // 0.1-2u 第 2 项
+    if (!arrowOn) WCGQuoteArrowHide(cell);
+    if (!arrowOn && !uniOn) {
         WCGWeakBox *lb = objc_getAssociatedObject(cell, &kWCGQSLastReferKey);
-        if (lb.view) { WCGQuoteShiftRestore(lb.view); lb.view = nil; }   // 箭头关了，引用块换回原位置
+        if (lb.view) { WCGQuoteShiftRestore(lb.view); lb.view = nil; }   // 箭头 / 统一样式都关了，引用块换回原样
     }
-    if ((!glassOn && !arrowOn) || !cell.window) return;
+    if ((!glassOn && !arrowOn && !uniOn) || !cell.window) return;
     UIView *refer = WCGQuoteReferOf(cell);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    @try { WCGQuoteShiftApply(cell, refer, arrowOn); } @catch (__unused NSException *e) {}   // 先挪 / 不挪引用块（0.1-2s：不再收窄），箭头 / 玻璃按最终位置
+    @try { WCGQuoteShiftApply(cell, refer, arrowOn, uniOn); } @catch (__unused NSException *e) {}   // 先挪 / 不挪引用块（0.1-2s：不再收窄），箭头 / 玻璃按最终位置
     if (arrowOn) { @try { WCGQuoteArrowApply(cell, refer); } @catch (__unused NSException *e) { WCGQuoteArrowHide(cell); } }
     if (glassOn) { @try { WCGQuoteGlassApply(cell, refer); } @catch (__unused NSException *e) {} }
     [CATransaction commit];

@@ -94,6 +94,10 @@
 #define kWCGKeyQuoteGlass                   @"WCGlowQuoteGlass"             // 0.1-2o：tag 70，引用块灰底换液态玻璃，默认关
 #define kWCGKeyQuoteArrow                   @"WCGlowQuoteArrow"             // 0.1-2o：tag 71，引用块「回复」L 形箭头，默认关
 #define kWCGKeyQuoteArrowLabelPos           @"WCGlowQuoteArrowLabelPos"     // 0.1-2r：「回复」位置 0 线中间（默认）/ 1 箭头内侧
+#define kWCGKeyQuoteUniform                 @"WCGlowQuoteUniform"           // 0.1-2u：tag 75，统一引用样式（每个引用块都换成我们自己的字、高度统一成一行引用块高），默认关
+#define kWCGKeyQuoteFontSize                @"WCGlowQuoteFontSize"          // 0.1-2u：我们自己的引用字（9497）字号 10–14，默认 12
+#define kWCGKeyQuoteMaxLines                @"WCGlowQuoteMaxLines"          // 0.1-2u：我们自己的引用字最多行数 1 / 2，默认 2（放不下两行退一行）
+#define kWCGKeyJumpLatest                   @"WCGlowJumpLatest"             // 0.1-2u：tag 74，聊天页「回到最新消息」按钮，默认关
 #define kWCGKeyEmojiSwipeNewline            @"WCGlowEmojiSwipeNewline"      // 0.1-2s：tag 73，表情按钮下滑换行 → 0.1-2t「加号下滑换行」（键名不变，已开的照旧），默认关
 #define kWCGKeyMsgTime                      @"WCGlowMsgTime"                // 0.1-2o：tag 72，每条消息显示时间，默认关
 #define kWCGKeyMsgTimePos                   @"WCGlowMsgTimePos"             // 0.1-2o：0 消息旁边（默认）/ 1 头像上方 / 2 头像下方
