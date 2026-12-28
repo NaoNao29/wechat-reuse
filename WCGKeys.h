@@ -122,3 +122,6 @@
 #define kWCGKeyPlusMenuOrder                @"WCGlowPlusMenuOrder"          // 0.1-4b：加号菜单项顺序（标题数组；第一次读到微信面板后存，新项追加在后面）
 #define kWCGKeyPlusMenuHidden               @"WCGlowPlusMenuHidden"         // 0.1-4b：加号菜单里隐藏的项（标题数组）
 #define kWCGKeyShotSend                     @"WCGlowShotSend"               // 0.1-4e：tag 86，长按截图发送（⊕ 菜单开着时把微信的最近截图建议挪到菜单左上方，长按发送 + 原图开关），默认关
+#define kWCGKeyPlusIndexMap                 @"WCGlowPlusIndexMap"           // 0.1-4i：⊕ 菜单 标题 → 微信面板序号（按聊天类型 s / g / openim 分开：{kind: {标题: 序号}}；读面板时用 SelectAttachmentViewController getTextAtIndex: 刷新）
+#define kWCGKeyTitleSysMenu                 @"WCGlowTitleSysMenu"           // 0.1-4i：tag 87，标题系统菜单（长按标题胶囊用系统 UIMenu，依赖 79），默认关
+#define kWCGKeyPlusSysMenu                  @"WCGlowPlusSysMenu"            // 0.1-4i：tag 88，⊕系统菜单（点 ⊕ 弹系统 UIMenu，依赖 81），默认关

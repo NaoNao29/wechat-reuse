@@ -514,6 +514,37 @@ void WCGGrowHide(UIView *v, CGRect src, void (^done)(void)) {
     } completion:^(__unused BOOL f) { if (done) done(); }];
     [UIView animateWithDuration:0.2 delay:0.1 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ v.alpha = 0; } completion:nil];
 }
+// 0.1-4i 第 4 项：菜单打开 = 关的反过来：菜单玻璃先摆在来源按钮那块（同一位置、同圆角 = 短边一半，重叠），提交一帧后
+//   弹簧（0.5 秒、阻尼 0.8）长到最终位置 / 圆角，内容在 40%（0.2 秒）后淡入。v = 要动的视图（frame），cornerV = 带圆角的玻璃（可 = v），
+//   src / fin 都是 v 父视图坐标。不看 tag 84（一直这样开）；收起照旧。`menu morph open grow type= mode=`（每种一次）
+void WCGMorphGrowOpen(UIView *v, UIView *cornerV, CGRect src, CGRect fin, CGFloat finR, NSArray<UIView *> *content, NSString *type, NSString *mode) {
+    if (!v) return;
+    UIView *cv = cornerV ?: v;
+    NSArray *cs = [content copy] ?: @[];
+    [UIView performWithoutAnimation:^{
+        [v.layer removeAllAnimations];
+        v.transform = CGAffineTransformIdentity;
+        v.layer.anchorPoint = CGPointMake(0.5, 0.5);
+        v.frame = src;
+        cv.layer.cornerRadius = MIN(src.size.width, src.size.height) / 2.0;
+        v.alpha = 1;
+        for (UIView *x in cs) x.alpha = 0;
+        [v layoutIfNeeded];
+    }];
+    __weak UIView *wv = v, *wc = cv;
+    dispatch_async(dispatch_get_main_queue(), ^{   // 来源那一帧先提交（不然同一拍里设的起点被合并掉，看起来直接全尺寸出现）
+        UIView *sv = wv, *sc = wc;
+        if (!sv.superview) return;
+        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            sv.frame = fin; sc.layer.cornerRadius = finR; [sv layoutIfNeeded];
+        } completion:nil];
+        [UIView animateWithDuration:0.22 delay:0.2 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+            for (UIView *x in cs) x.alpha = 1;
+        } completion:nil];
+    });
+    WCGDiagOnChange([NSString stringWithFormat:@"menu morph open grow type=%@ mode=%@", type ?: @"-", mode ?: @"-"],
+                    [NSString stringWithFormat:@"menu morph open grow type=%@ mode=%@ src=%@ fin=%@", type ?: @"-", mode ?: @"-", NSStringFromCGRect(src), NSStringFromCGRect(fin)]);
+}
 // CA 版（只加动画、模型值不动：给微信的视图用）。src = v 自己 bounds 坐标里的来源；弹簧阻尼比 0.8、周期 0.45 秒：
 // stiffness = (2π/0.45)²，damping = 2·0.8·√stiffness（质量 1）
 void WCGGrowLayerShow(UIView *v, CGRect src) {
@@ -917,30 +948,34 @@ int WCGGlassReassertAll(UIWindow *w, NSString *who) {
     }
     return n;
 }
-// 0.1-4h 第 6 项：弹页 / 收页 / 推页后可交互玻璃卡在按下的样子：先换成不可交互，下一拍再换回可交互（等于取消它的按下状态）
-void WCGGlassResetAll(NSString *who) {
-    if (!gWCGInterGlasses.count) return;
-    NSArray *gs = gWCGInterGlasses.allObjects;
+// 0.1-4i 第 8 项：只重置「刚被按过的那一块」：探针手势记下最后按下的可交互玻璃 + 时间；present / dismiss / push 在按下后 1 秒内才算是它弹的，
+//   只重置它（别的玻璃一概不动）；右胶囊（rightcap）不重置，换一块新玻璃（ChatGlass `WCGChatRightCapRenew`）。超过 1 秒 / 没按过 = 什么都不做。
+static __weak UIVisualEffectView *gWCGLastTapGlass = nil;
+static CFTimeInterval gWCGLastTapAt = 0;
+void WCGGlassNoteTap(UIVisualEffectView *g) { if (!g) return; gWCGLastTapGlass = g; gWCGLastTapAt = CACurrentMediaTime(); }
+static void WCGGlassResetOne(UIVisualEffectView *g, NSString *who) {
+    if (!g.window || ![gWCGInterGlasses containsObject:g]) return;
+    UIVisualEffect *e = WCGGlassEffectInter(NO);
+    if (!e) return;
     gWCGGlassResetAt = CACurrentMediaTime();
-    int n = 0;
-    for (UIVisualEffectView *g in gs) {
-        if (!g.window) continue;
-        UIVisualEffect *e = WCGGlassEffectInter(NO);
-        if (!e) return;
-        g.effect = e; n++;
-    }
-    if (!n) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        for (UIVisualEffectView *g in gs) { if (![gWCGInterGlasses containsObject:g]) continue; UIVisualEffect *e = WCGGlassEffectInter(YES); if (e) g.effect = e; }
-    });
+    g.effect = e;
+    __weak UIVisualEffectView *wg = g;
+    dispatch_async(dispatch_get_main_queue(), ^{ UIVisualEffectView *s = wg; if (s && [gWCGInterGlasses containsObject:s]) { UIVisualEffect *e2 = WCGGlassEffectInter(YES); if (e2) s.effect = e2; } });
     static int ln = 0;
-    if (ln < 20) { ln++; WCGDiagLog([NSString stringWithFormat:@"glass reset who=%@ n=%d", who, n]); }
+    if (ln < 20) { ln++; WCGDiagLog([NSString stringWithFormat:@"glass reset who=%@ g=%@ n=1", who, WCGGlassName(g)]); }
 }
 void WCGGlassResetSoon(NSString *who) {
-    if (!gWCGInterGlasses.count) return;
+    UIVisualEffectView *g = gWCGLastTapGlass;
+    if (!g || CACurrentMediaTime() - gWCGLastTapAt > 1.0) return;
+    gWCGLastTapGlass = nil;   // 一次按下只认一次
     NSString *w = [who copy];
-    dispatch_async(dispatch_get_main_queue(), ^{ WCGGlassResetAll(w); });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGGlassResetAll([w stringByAppendingString:@"+0.45"]); });
+    if ([WCGGlassName(g) isEqualToString:@"rightcap"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGChatRightCapRenew(nil, w); } @catch (__unused NSException *e) {} });
+        return;
+    }
+    __weak UIVisualEffectView *wg = g;
+    dispatch_async(dispatch_get_main_queue(), ^{ WCGGlassResetOne(wg, w); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGGlassResetOne(wg, [w stringByAppendingString:@"+0.45"]); });
 }
 UIView *WCGGlassAdoptedSup(UIView *ctl) { WCGWeakBox *b = ctl ? objc_getAssociatedObject(ctl, &kWCGAdoptSupKey) : nil; return b.view; }
 void WCGGlassAlign(UIVisualEffectView *g, UIView *origSup) {
@@ -1036,6 +1071,7 @@ static NSMutableSet *gWCGHitLogged = nil;
         UITouch *t = touches.anyObject;
         UIVisualEffectView *g = self.glass;
         UIView *c = self.ctl;
+        if (g) WCGGlassNoteTap(g);   // 0.1-4i 第 8 项
         NSString *name = WCGGlassName(g ?: c);
         if (!gWCGHitLogged) gWCGHitLogged = [NSMutableSet set];
         if (![gWCGHitLogged containsObject:name] && gWCGHitLogged.count < 16) {
@@ -1056,9 +1092,11 @@ void WCGGlassBtnRegister(UIVisualEffectView *g, UIView *ctl, NSString *name) {
     if (!name) return;
     if (g) WCGGlassSetName(g, name);
     if (ctl) WCGGlassSetName(ctl, name);
-    if ([gWCGHitLogged containsObject:name]) return;
+    // 0.1-4i 第 8 项：探针一直挂着（记最后按下的玻璃）；一次性日志仍只记一次
     for (UIView *v in @[ctl ?: [NSNull null], g ?: [NSNull null]]) {
-        if (![v isKindOfClass:[UIView class]] || objc_getAssociatedObject(v, &kWCGHitProbeKey)) continue;
+        if (![v isKindOfClass:[UIView class]]) continue;
+        WCGHitProbe *old = objc_getAssociatedObject(v, &kWCGHitProbeKey);
+        if (old) { if (g && old.glass != g) old.glass = g; if (ctl && old.ctl != ctl) old.ctl = ctl; continue; }   // 0.1-4i：换了新玻璃（右胶囊 renew）跟着换
         WCGHitProbe *p = [[WCGHitProbe alloc] initWithTarget:nil action:NULL];
         p.glass = g; p.ctl = ctl;
         p.cancelsTouchesInView = NO; p.delaysTouchesBegan = NO; p.delaysTouchesEnded = NO;

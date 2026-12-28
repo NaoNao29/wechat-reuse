@@ -545,6 +545,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"@我提示", @"i": @"at.circle", @"c": red, @"tag": @78, @"key": kWCGKeyAtMe, @"on": ^BOOL { return WCGAtMeEnabled(); }},
             // 0.1-2x：长按聊天页标题胶囊弹玻璃菜单（修改备注 / 修改我的群昵称 / 置顶聊天；这版点了只提示「下个版本接入」），默认关
             @{@"k": @"sw", @"t": @"长按标题菜单", @"i": @"list.bullet.rectangle", @"c": red, @"tag": @79, @"key": kWCGKeyTitleMenu, @"on": ^BOOL { return WCGTitleMenuEnabled(); }},
+            // 0.1-4i：长按标题胶囊用系统菜单（iOS 26 从胶囊 morph；项 / 动作同上）；依赖 79，默认关
+            @{@"k": @"sw", @"t": @"标题系统菜单", @"i": @"contextualmenu.and.cursorarrow", @"c": red, @"tag": @87, @"key": kWCGKeyTitleSysMenu, @"on": ^BOOL { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyTitleSysMenu]; },
+              @"dep": ^BOOL { return WCGTitleMenuEnabled(); }},
             // 0.1-3c：微信顶部「⌃ N条新消息」按钮（跳到第一条未读）挪到聊天区里：上下位置 = 导航栏下边 → 输入栏上边的百分比（按钮中心），右边距 pt；宽按全部文字，默认关
             @{@"k": @"sw", @"t": @"顶部新消息按钮位置", @"i": @"arrow.up.and.down", @"c": red, @"tag": @80, @"key": kWCGKeyTopPill, @"on": ^BOOL { return WCGTopPillEnabled(); }},
             @{@"k": @"sl", @"t": @"上下位置", @"i": @"arrow.up.and.down.circle", @"c": red, @"key": kWCGKeyTopPillPos, @"min": @0, @"max": @1,
@@ -585,6 +588,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"detail": ^NSString * { NSUInteger n = WCGPlusMenuSavedOrder().count, h = WCGPlusMenuHiddenSet().count; return n ? (h ? [NSString stringWithFormat:@"%lu 项 · 隐藏 %lu", (unsigned long)n, (unsigned long)h] : [NSString stringWithFormat:@"%lu 项", (unsigned long)n]) : @"未读取"; }},
             // 0.1-4e：截图后点 ⊕，把微信的最近截图建议放到菜单左上方（玻璃气泡 + 原图），长按图片发送；依赖 81，默认关
             @{@"k": @"sw", @"t": @"长按截图发送", @"i": @"photo.badge.arrow.down", @"c": green, @"tag": @86, @"key": kWCGKeyShotSend, @"on": ^BOOL { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyShotSend]; },
+              @"dep": ^BOOL { return WCGPlusMenuEnabled(); }},
+            // 0.1-4i：点 ⊕ 弹系统菜单（项 / 动作同加号菜单；截图气泡不显示）；依赖 81，默认关
+            @{@"k": @"sw", @"t": @"⊕系统菜单", @"i": @"plus.circle.fill", @"c": green, @"tag": @88, @"key": kWCGKeyPlusSysMenu, @"on": ^BOOL { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyPlusSysMenu]; },
               @"dep": ^BOOL { return WCGPlusMenuEnabled(); }},
             @{@"k": @"sw", @"t": @"双指长按打开设置", @"i": @"hand.point.up.left.and.text", @"c": green, @"tag": @67, @"key": kWCGKeyTwoFingerPanel, @"on": ^BOOL { return WCGTwoFingerPanelEnabled(); }},   // 0.1-2k 第 6 项，默认关
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},

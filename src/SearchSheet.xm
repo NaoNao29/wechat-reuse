@@ -780,6 +780,23 @@ static void WCGSearchCloseKeyboard(UIViewController *vc) {
 // r22：关闭时不再把聊天截图重新插到暗层正下面（日志 close cover in below=dim）。打开时垫的那张本来就在面板容器最底下，
 // 留在原处（不在就补到最底下，index 0），暗层、玻璃、面板淡出时露出来的就是它，不会盖住收起动画。
 static NSString *gWCGSearchCloseAnim = nil;
+// 0.1-4i 第 6 项：搜索面板从聊天页玻璃 🔍 长出来 / 缩回去（菜单 morph 同款）：点 🔍 时记下它在窗口里的位置（4 秒内有效）；
+//   打开：面板玻璃（gWCGSearchSheetBg）从 🔍 那块（同圆角、重叠）弹簧长到面板位置，内容（搜索页 / 拖动条 / ✕ / 胶囊）40% 后淡入，键盘照旧动画完才起；
+//   关闭（✕ / 取消，不是下拉 / 右滑）：内容先淡掉，玻璃缩回 🔍 那块再关。没有来源（别的入口）= 原来的打开 / 关闭动画。
+//   `search sheet morph open src= to=` / `search sheet morph close to=`（各一次）
+static CGRect gWCGSMSrcWin = {{0, 0}, {0, 0}};
+static CFTimeInterval gWCGSMSrcAt = 0;
+static CGRect gWCGSMSrcInC = {{0, 0}, {0, 0}};   // 这次打开用的来源（面板容器坐标），关的时候缩回这里；空 = 没有
+void WCGSearchMorphNoteSource(UIView *b) {
+    if (!b.window || b.bounds.size.width < 4) return;
+    gWCGSMSrcWin = [b convertRect:b.bounds toView:nil];
+    gWCGSMSrcAt = CACurrentMediaTime();
+}
+static NSArray *WCGSearchSheetContentLayers(UIViewController *vc) {
+    NSMutableArray *a = [WCGSearchSheetLayers(vc) mutableCopy];
+    if (gWCGSearchSheetBg) [a removeObject:gWCGSearchSheetBg];
+    return a;
+}
 static void WCGSearchCloseUnderlayBottom(UIViewController *vc) {
     if (gWCGSearchSheetNative || !gWCGSearchInfoVC) return;
     UIView *c = vc.view.superview;
@@ -819,6 +836,25 @@ void WCGSearchSheetSlideOut(UIViewController *vc, void (^then)(void)) {
         return;
     }
     CGFloat dx = v.transform.tx;   // 右滑关闭：从手指松开的位置接着收
+    UIView *mbg = gWCGSearchSheetBg;
+    if (!CGRectIsEmpty(gWCGSMSrcInC) && fabs(dx) < 1 && mbg.superview == v.superview && CGAffineTransformIsIdentity(mbg.transform)) {   // 0.1-4i 第 6 项：缩回 🔍
+        CGRect to = gWCGSMSrcInC;
+        gWCGSMSrcInC = CGRectZero;
+        gWCGSearchCloseAnim = @"morph";
+        WCGDiagOnChange(@"search sheet morph close", [NSString stringWithFormat:@"search sheet morph close to=%@", NSStringFromCGRect(to)]);
+        gWCGSearchSheetAnimating = YES;
+        NSArray *content = WCGSearchSheetContentLayers(vc);
+        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            for (UIView *x in content) x.alpha = 0;
+        } completion:nil];
+        [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{ dim.alpha = 0; } completion:nil];
+        [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            mbg.frame = to; mbg.layer.cornerRadius = MIN(to.size.width, to.size.height) / 2.0;
+        } completion:^(__unused BOOL f) {
+            [UIView animateWithDuration:0.1 animations:^{ mbg.alpha = 0; } completion:^(__unused BOOL f2) { gWCGSearchSheetAnimating = NO; if (then) then(); }];
+        }];
+        return;
+    }
     NSInteger style = WCGSearchPanelAnimStyle();
     gWCGSearchCloseAnim = style == 1 ? @"spring" : @"fade";
     WCGDiagLog([NSString stringWithFormat:@"search sheet close anim=%ld dx=%.0f", (long)style, dx]);
@@ -1150,6 +1186,30 @@ void WCGSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL native) {
             gWCGSearchCover = u2;
             [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{ topCover.alpha = 0; } completion:^(__unused BOOL f) { [topCover removeFromSuperview]; }];
         }
+        // 0.1-4i 第 6 项：从 🔍 长出来（点 🔍 4 秒内、面板玻璃在容器里）
+        CGRect msrc = CGRectZero;
+        gWCGSMSrcInC = CGRectZero;
+        if (gWCGSMSrcAt > 0 && CACurrentMediaTime() - gWCGSMSrcAt < 4.0 && c.window && gWCGSearchSheetBg.superview == c && !native) msrc = [c convertRect:gWCGSMSrcWin fromView:nil];
+        gWCGSMSrcAt = 0;
+        if (!CGRectIsEmpty(msrc)) {
+            UIView *mbg = gWCGSearchSheetBg;
+            CGRect P = mbg.frame;
+            CGFloat R = WCGSearchSheetRadius();
+            gWCGSMSrcInC = msrc;
+            NSArray *content = WCGSearchSheetContentLayers(vc);
+            WCGSearchSheetSetFx(vc, 1, 0, 0);
+            for (UIView *x in content) x.alpha = 0;
+            mbg.alpha = 1;
+            mbg.frame = msrc; mbg.layer.cornerRadius = MIN(msrc.size.width, msrc.size.height) / 2.0;
+            [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{ dim.alpha = 1; } completion:nil];
+            [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                mbg.frame = P; mbg.layer.cornerRadius = R;
+            } completion:openDone];
+            [UIView animateWithDuration:0.22 delay:0.2 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+                for (UIView *x in content) x.alpha = 1;
+            } completion:nil];
+            WCGDiagOnChange(@"search sheet morph open", [NSString stringWithFormat:@"search sheet morph open src=%@ to=%@", NSStringFromCGRect(msrc), NSStringFromCGRect(P)]);
+        } else
         if (style == 1) {
             WCGSearchSheetSetFx(vc, 0.7, 0, 0);
             WCGSearchSheetSetAlpha(vc, 0);
@@ -1236,6 +1296,7 @@ static void WCGSearchResetGlobals(void) {
     gWCGSearchSheetOYSet = NO; gWCGSearchSubOYSet = NO;   // 下次打开重新量（Restyle 本来也会重设）
     gWCGSearchFitBusy = NO;
     gWCGSearchRightTop = nil;
+    gWCGSMSrcInC = CGRectZero;   // 0.1-4i
 }
 void WCGSearchSheetForget(void) {
     // r16：面板不是我们关的（「定位到聊天位置」时微信自己退回聊天页）：聊天页上给一个「回到查找」
@@ -1245,6 +1306,7 @@ void WCGSearchSheetForget(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGSearchReopenShow(w, nil); });
     }
     WCGSearchResetGlobals();   // 0.0-8 B7
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { WCGChatRightCapRenew(nil, @"sheet-close"); } @catch (__unused NSException *e) {} });   // 0.1-4i 第 5 项
 }
 // r22：关完直接落在聊天页：在弹出搜索页的那个导航（presenting 的导航，没有就群详情所在的导航）里从上往下找 BaseMsgContentViewController，
 // popToViewController:animated:NO 过去（聊天信息页照常被 pop 掉）。找不到才走原来的（记下的聊天页 / pop 一层）。

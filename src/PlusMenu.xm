@@ -58,6 +58,7 @@ static BOOL gPMBusy = NO;          // 正在读面板
 static CFTimeInterval gPMBusyAt = 0;
 static NSUInteger gPMGen = 0;
 static UIView *gPMOverlay = nil;   // 菜单（强引用，收起时拿掉）
+static void WCGPMRunTitle(UIView *tool, NSString *title, CFTimeInterval t0);   // 0.1-4i
 static int gPMTapLogN = 0;
 
 static void WCGPMNoAnim(void (^blk)(void)) {
@@ -904,6 +905,118 @@ static void WCGPMDirect(UIView *tool, NSString *title, NSString *sel, CFTimeInte
     __weak UIView *wt = tool;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMDirectWatch(wt, title, sel, before, t0, 7); });   // ≤ 0.8 秒
 }
+// ---------------- 0.1-4i 第 7 项：没有固定方法名的项（照片 / 红包 / 小程序…）按面板序号直接调 MMInputToolView didSelectAttachmentAtIndex: ----------------
+// 读面板（兜底 harvest）时：从面板往上 / 往下找 SelectAttachmentViewController（响应链），numberOfAttachment + getTextAtIndex: 读出 标题 → 序号，
+//   按聊天类型（s 单聊 / g 群聊 / openim 企业微信）存 WCGlowPlusIndexMap（变了才写）。点项：有序号 → 按方法的参数类型（method_copyArgumentType，整数类才调）直接调，
+//   0.8 秒看有没有反应（同直接调）；没反应 / 抛异常 → 这次进程这个标题不再按序号调，走原来的截图兜底。
+//   `plus index map kind= n= changed= enc(n/t)=`（变了才记）、`plus index title= idx= enc= react=`（每个标题第一次 + 每次没反应）、`plus index skip why=`（每种一次）
+static NSMutableSet *gPMIdxNoReact = nil;
+static NSMutableSet *gPMIdxLogged = nil;
+static NSString *WCGPMChatKind(UIView *tool) {
+    UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
+    NSString *room = nil;
+    @try { room = [chat isKindOfClass:[UIViewController class]] ? WCGSortChatNameForVC(chat) : nil; } @catch (__unused NSException *e) { room = nil; }
+    if ([room hasSuffix:@"@chatroom"]) return @"g";
+    if ([room rangeOfString:@"@openim"].location != NSNotFound) return @"openim";
+    return @"s";
+}
+static BOOL WCGPMIntEnc(const char *t) { return t && (t[0] == 'q' || t[0] == 'Q' || t[0] == 'l' || t[0] == 'L' || t[0] == 'i' || t[0] == 'I'); }
+static BOOL WCGPMSmallInt(const char *t) { return t && (t[0] == 'i' || t[0] == 'I'); }
+static UIViewController *WCGPMFindSAVC(UIView *panel) {
+    Class c = NSClassFromString(@"SelectAttachmentViewController");
+    if (!c || !panel) return nil;
+    for (UIResponder *r = panel; r; r = r.nextResponder) if ([r isKindOfClass:c]) return (UIViewController *)r;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:panel];
+    NSUInteger i = 0;
+    while (i < q.count && i < 200) {
+        UIView *x = q[i++];
+        if ([x.nextResponder isKindOfClass:c]) return (UIViewController *)x.nextResponder;
+        [q addObjectsFromArray:x.subviews];
+    }
+    return nil;
+}
+static void WCGPMIndexMapHarvest(UIView *panel, UIView *tool) {
+    UIViewController *sv = WCGPMFindSAVC(panel);
+    if (!sv) { WCGDiagOnChange(@"plus index skip why=nosavc", nil); return; }
+    Class k = object_getClass(sv);
+    Method mn = class_getInstanceMethod(k, NSSelectorFromString(@"numberOfAttachment"));
+    Method mt = class_getInstanceMethod(k, NSSelectorFromString(@"getTextAtIndex:"));
+    if (!mn || !mt) { WCGDiagOnChange(@"plus index skip why=nosel", nil); return; }
+    char rn[16] = {0}, rt[16] = {0}, at[16] = {0};
+    method_getReturnType(mn, rn, sizeof(rn));
+    method_getReturnType(mt, rt, sizeof(rt));
+    method_getArgumentType(mt, 2, at, sizeof(at));
+    if (!WCGPMIntEnc(rn) || rt[0] != '@' || !WCGPMIntEnc(at)) {
+        WCGDiagOnChange([NSString stringWithFormat:@"plus index skip why=enc n=%s t=%s a=%s", rn, rt, at], nil);
+        return;
+    }
+    long long n = WCGPMSmallInt(rn) ? ((int (*)(id, SEL))objc_msgSend)(sv, NSSelectorFromString(@"numberOfAttachment"))
+                                    : ((long long (*)(id, SEL))objc_msgSend)(sv, NSSelectorFromString(@"numberOfAttachment"));
+    if (n <= 0 || n > 60) { WCGDiagOnChange([NSString stringWithFormat:@"plus index skip why=n%lld", n], nil); return; }
+    NSMutableDictionary *m = [NSMutableDictionary dictionary];
+    SEL ts = NSSelectorFromString(@"getTextAtIndex:");
+    for (long long i = 0; i < n; i++) {
+        id t = WCGPMSmallInt(at) ? ((id (*)(id, SEL, int))objc_msgSend)(sv, ts, (int)i) : ((id (*)(id, SEL, long long))objc_msgSend)(sv, ts, i);
+        if (![t isKindOfClass:[NSString class]]) continue;
+        NSString *tt = [(NSString *)t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (tt.length && !m[tt]) m[tt] = @(i);
+    }
+    if (!m.count) return;
+    NSString *kind = WCGPMChatKind(tool);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary *all = [ud dictionaryForKey:kWCGKeyPlusIndexMap] ?: @{};
+    BOOL changed = ![all[kind] isEqual:m];
+    if (changed) { NSMutableDictionary *na = [all mutableCopy]; na[kind] = m; [ud setObject:na forKey:kWCGKeyPlusIndexMap]; }
+    WCGDiagOnChange([NSString stringWithFormat:@"plus index map kind=%@ n=%lld got=%lu", kind, n, (unsigned long)m.count],
+                    [NSString stringWithFormat:@"plus index map kind=%@ n=%lld got=%lu changed=%d enc(n/t)=%s/%s", kind, n, (unsigned long)m.count, changed, rn, at]);
+}
+static void WCGPMIndexWatch(__weak UIView *wtool, NSString *title, long long idx, NSString *enc, NSString *before, CFTimeInterval t0, int left) {
+    UIView *tool = wtool;
+    NSString *now = tool ? WCGPMReactSig(tool) : @"gone";
+    BOOL react = ![now isEqualToString:before];
+    if (!react && left > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMIndexWatch(wtool, title, idx, enc, before, t0, left - 1); });
+        return;
+    }
+    if (!gPMIdxLogged) gPMIdxLogged = [NSMutableSet set];
+    if (!react || (![gPMIdxLogged containsObject:title] && gPMIdxLogged.count < 30)) {
+        [gPMIdxLogged addObject:title];
+        WCGDiagLog([NSString stringWithFormat:@"plus index title=%@ idx=%lld enc=%@ react=%d ms=%.0f", title, idx, enc, react, (CACurrentMediaTime() - t0) * 1000]);
+    }
+    if (react || !tool.window) return;
+    if (!gPMIdxNoReact) gPMIdxNoReact = [NSMutableSet set];
+    [gPMIdxNoReact addObject:title];
+    WCGPMFallback(tool, title, t0, @"index-noreact");
+}
+static BOOL WCGPMIndexTry(UIView *tool, NSString *title, CFTimeInterval t0) {
+    if (!title.length || [gPMIdxNoReact containsObject:title]) return NO;
+    NSDictionary *km = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:kWCGKeyPlusIndexMap] objectForKey:WCGPMChatKind(tool)];
+    NSString *tt = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSNumber *ix = [km isKindOfClass:[NSDictionary class]] ? km[tt] : nil;
+    if (![ix isKindOfClass:[NSNumber class]]) return NO;
+    SEL s = NSSelectorFromString(@"didSelectAttachmentAtIndex:");
+    Method m = class_getInstanceMethod(object_getClass(tool), s);
+    if (!m) { WCGDiagOnChange(@"plus index skip why=nodidselect", nil); return NO; }
+    char at[16] = {0};
+    method_getArgumentType(m, 2, at, sizeof(at));
+    const char *full = method_getTypeEncoding(m);
+    NSString *enc = [NSString stringWithFormat:@"%s(%s)", at, full ?: "?"];
+    if (!WCGPMIntEnc(at) || method_getNumberOfArguments(m) != 3) { WCGDiagOnChange([NSString stringWithFormat:@"plus index skip why=enc %@", enc], nil); return NO; }
+    long long idx = ix.longLongValue;
+    NSString *before = WCGPMReactSig(tool);
+    @try {
+        if (WCGPMSmallInt(at)) ((void (*)(id, SEL, int))objc_msgSend)(tool, s, (int)idx);
+        else ((void (*)(id, SEL, long long))objc_msgSend)(tool, s, idx);
+    } @catch (NSException *e) {
+        WCGDiagLog([NSString stringWithFormat:@"plus index title=%@ idx=%lld enc=%@ exc=%@", title, idx, enc, e.reason]);
+        if (!gPMIdxNoReact) gPMIdxNoReact = [NSMutableSet set];
+        [gPMIdxNoReact addObject:title];
+        return NO;
+    }
+    __weak UIView *wt = tool;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMIndexWatch(wt, title, idx, enc, before, t0, 7); });   // ≤ 0.8 秒
+    return YES;
+}
 // 一次性：SelectAttachmentViewController / SelectAttachmentView 自己的方法名（只读名字，不调；分段，每类 ≤ 4 段 × 1400 字）
 static void WCGPMSavApiDump(void) {
     static BOOL done = NO;
@@ -943,19 +1056,25 @@ static void WCGPMSavApiDump(void) {
     if (idx < 0 || idx >= (NSInteger)shown.count || !tool || !tool.window) { WCGPMDismiss(YES); return; }
     NSString *title = shown[idx];
     WCGPMDismiss(YES);
+    WCGPMRunTitle(tool, title, t0);
+}
+@end
+// 0.1-4i：点菜单项后的那段单独拿出来（我们的菜单 / 系统菜单共用）
+static void WCGPMRunTitle(UIView *tool, NSString *title, CFTimeInterval t0) {
+    if (!tool.window || !title.length) return;
     // 0.1-4h 第 7 项：有固定方法名 = 直接调微信（没反应过的标题除外）；否则 / 没这个方法 = 兜底
     NSString *sel = WCGPMDirectSel(title);
     if (sel && ![gPMNoReact containsObject:title]) {
         if ([tool respondsToSelector:NSSelectorFromString(sel)]) { WCGPMDirect(tool, title, sel, t0); return; }
         WCGDiagOnChange([NSString stringWithFormat:@"plus direct title=%@ sel=%@ missing", title, sel], nil);
     }
+    if (WCGPMIndexTry(tool, title, t0)) return;   // 0.1-4i 第 7 项
     if (WCGPMLiveItem(tool, title)) { WCGPMFireTitle(tool, title, t0, @"live"); return; }
     // 等菜单收起动画播完再截图盖住（不然截图里菜单定格在半透明）
     __weak UIView *wt = tool;
     NSString *why = sel ? ([gPMNoReact containsObject:title] ? @"noreact-known" : @"nosel") : @"nomap";
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ UIView *t = wt; if (t) WCGPMFallback(t, title, t0, why); });
 }
-@end
 // 0.1-4c：一行一项（iOS 26 菜单式）：左边我们的 SF Symbol（20pt medium，labelColor），右边标题（16pt labelColor）；按下整行淡灰底
 @interface WCGPMRowButton : UIButton
 @end
@@ -1145,23 +1264,11 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         WCGPMMorph *m = [WCGPMMorph new];
         m.menuGlass = glass; m.srcGlass = srcGlass; m.content = sv; m.ind = ind; m.src = sf; m.fin = cfC; m.fusion = fu;
         objc_setAssociatedObject(ov, &kPMMorphKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        glass.frame = sf; glass.layer.cornerRadius = MIN(sf.size.width, sf.size.height) / 2.0;
-        sv.alpha = 0;
-        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-            glass.frame = cfC; glass.layer.cornerRadius = kPMRadius;
-        } completion:nil];
-        [UIView animateWithDuration:0.22 delay:0.1 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{ sv.alpha = 1; } completion:nil];
+        WCGMorphGrowOpen(glass, glass, sf, cfC, kPMRadius, @[sv], @"plus", @"fusion");   // 0.1-4i 第 4 项
         morphLine = [NSString stringWithFormat:@"menu morph type=plus container=1 anchor=%@", NSStringFromCGRect(srcG)];
-    } else if (spring) {   // 0.1-4d：从 ⊕ 长出来；收起反着缩回（0.1-4f：融合不行时的退路，没有替身）
-        WCGGrowShow(card, srcG);
-        morphLine = [NSString stringWithFormat:@"menu morph type=plus container=0 anchor=%@", NSStringFromCGRect(srcG)];
-    } else {   // 原来的：锚在 ⊕ 那边放大
-        CGFloat ax = MIN(MAX((CGRectGetMidX(pr) - cf.origin.x) / W, 0), 1);
-        card.layer.anchorPoint = CGPointMake(ax, 1);
-        card.layer.position = CGPointMake(cf.origin.x + ax * W, CGRectGetMaxY(cf));
-        card.alpha = 0;
-        card.transform = CGAffineTransformMakeScale(0.3, 0.3);
-        [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{ card.transform = CGAffineTransformIdentity; card.alpha = 1; } completion:nil];
+    } else {   // 0.1-4i 第 4 项：不管 tag 84 都从 ⊕ 圆玻璃那块长出来（frame + 圆角）；收起照旧（84 开 = 缩回 ⊕）
+        WCGMorphGrowOpen(card, glass, srcG, cf, kPMRadius, @[sv], @"plus", @"frame");
+        if (spring) morphLine = [NSString stringWithFormat:@"menu morph type=plus container=0 anchor=%@", NSStringFromCGRect(srcG)];
     }
     if (spring) {
         NSString *rk = [NSString stringWithFormat:@"menu morph real type=plus container=%d fallback=%@", fu != nil, fu ? @"-" : (realWhy ?: @"?")];
@@ -1360,6 +1467,7 @@ static BOOL WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, BOOL kbUp, N
     if (gPMNativeMethod != method) { gPMNativeMethod = method; WCGDiagLog([NSString stringWithFormat:@"plus menu native ok m=%d via=%@", method, openVia ?: @"-"]); }
     if (gPMDumpPending) { WCGDiagLog(gPMDumpPending); gPMDumpPending = nil; }
     @try { WCGPMApiDump(chat, tool, items); } @catch (__unused NSException *e) {}
+    @try { WCGPMIndexMapHarvest(panel, tool); } @catch (NSException *e) { WCGDiagOnChange(@"plus index skip why=exc", [NSString stringWithFormat:@"plus index skip why=exc %@", e.reason]); }   // 0.1-4i 第 7 项
     if (WCGShotSendEnabled()) { @try { WCGShotScan(@"panel"); } @catch (__unused NSException *e) {} }   // 0.1-4e 第 7 项：面板开着时微信的最近截图建议也许在
     WCGPMNoAnim(^{
         WCGPMNativeToggleWith(method, tool, plus, sender);
@@ -1418,6 +1526,90 @@ static void WCGPMHarvestRun(UIView *tool, id sender, UIView *plus, NSString *the
 }
 
 // 点了加号（不管从哪条路来）：已有菜单 = 收起；读面板中 = 吞掉；原生面板开着（兜底开的）= 照旧让微信收它；读过 = 直接弹；没读过 = 读
+// ================= 0.1-4i 第 2 项：⊕系统菜单（tag 88，WCGlowPlusSysMenu，默认关，依赖 81）=================
+// 点 ⊕（我们接管的那一下）→ 聊天页上 ⊕ 圆玻璃那块放一个透明 UIButton（不接触摸：hitTest 一律 nil，⊕ 自己的长按 / 左滑 / 下滑手势不受影响），
+//   menu = 和我们菜单同样的项（保存的顺序 / 默认表，去掉隐藏项；SF Symbol 同），showsMenuAsPrimaryAction = YES，调公开的 performPrimaryAction（iOS 17.4+）弹出系统菜单。
+//   点项 = 等菜单收起动画完（0.7 秒保底）→ 同我们菜单的那条路（固定方法名直接调 / 序号 / 读过的活项 / 截图兜底）。
+//   没有 performPrimaryAction、或 0.35 秒内系统菜单没出来（willDisplayMenu 没回调）→ 这次退回我们的菜单。截图气泡 / 原图放不进系统菜单，也不浮在它上面（菜单在别的层）：跳过。
+//   `sysmenu plus on= items=`（变了才记）、`sysmenu plus fallback why=noppa|noshow|exc`、`sysmenu plus shot=skip`（一次）、`sysmenu plus act= via=anim|timer`（≤20）
+static BOOL WCGPlusSysMenuRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyPlusSysMenu]; }
+BOOL WCGPlusSysMenuEnabled(void) { WCG_PREF_CACHED(BOOL, WCGPlusMenuRead() && WCGPlusSysMenuRead()); }
+@interface WCGPMSysHost : UIButton
+@property (nonatomic) BOOL wcgShown;
+@property (nonatomic, copy) void (^wcgPending)(void);
+@end
+@implementation WCGPMSysHost
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { return nil; }
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willDisplayMenuForConfiguration:configuration animator:animator];
+    self.wcgShown = YES;
+}
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willEndForConfiguration:configuration animator:animator];
+    void (^p)(void) = self.wcgPending;
+    if (!p) return;
+    __weak WCGPMSysHost *ws = self;
+    void (^run)(void) = ^{ WCGPMSysHost *s = ws; if (!s || s.wcgPending != p) return; s.wcgPending = nil; p(); };
+    if (animator) [animator addCompletion:run]; else dispatch_async(dispatch_get_main_queue(), run);
+}
+@end
+static char kPMSysHostKey;
+static int gPMSysActN = 0;
+static BOOL WCGPMSysShow(UIView *tool, UIView *plus) {
+    UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
+    if (![chat isKindOfClass:[UIViewController class]] || !chat.view.window) return NO;
+    UIView *root = chat.view;
+    SEL ppa = NSSelectorFromString(@"performPrimaryAction");
+    if (![UIButton instancesRespondToSelector:ppa]) { WCGDiagOnChange(@"sysmenu plus fallback why=noppa", nil); return NO; }
+    NSArray<NSString *> *titles = WCGPMDisplayTitles(NULL);
+    if (!titles.count) return NO;
+    WCGPMSysHost *host = objc_getAssociatedObject(root, &kPMSysHostKey);
+    if (!host) {
+        host = [WCGPMSysHost buttonWithType:UIButtonTypeCustom];
+        host.backgroundColor = [UIColor clearColor];
+        host.clipsToBounds = YES;
+        host.accessibilityElementsHidden = YES;
+        objc_setAssociatedObject(root, &kPMSysHostKey, host, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGRect pr = (plus && plus.window) ? [plus convertRect:plus.bounds toView:root] : CGRectMake(root.bounds.size.width - 52, root.bounds.size.height - root.safeAreaInsets.bottom - 50, 40, 40);
+    CGRect srcG = (plus && plus.window) ? WCGPMSourceGlassRect(plus, root, pr) : pr;
+    if (host.superview != root) [root addSubview:host]; else [root bringSubviewToFront:host];
+    host.frame = srcG;
+    host.layer.cornerRadius = MIN(srcG.size.width, srcG.size.height) / 2.0;
+    host.layer.cornerCurve = kCACornerCurveContinuous;
+    gPMShown = titles;
+    [WCGPMTarget shared].tool = tool;
+    NSMutableArray *acts = [NSMutableArray array];
+    __weak UIView *wt = tool;
+    __weak WCGPMSysHost *wh = host;
+    for (NSString *t in titles) {
+        NSString *title = [t copy];
+        [acts addObject:[UIAction actionWithTitle:title image:WCGPlusMenuSymbol(title, 17) identifier:nil handler:^(__unused UIAction *a) {
+            CFTimeInterval t0 = CACurrentMediaTime();
+            void (^go)(void) = ^{ UIView *tl = wt; if (!tl.window) return; if (gPMSysActN++ < 20) WCGDiagLog([NSString stringWithFormat:@"sysmenu plus act=%@", title]); WCGPMRunTitle(tl, title, t0); };
+            WCGPMSysHost *h = wh;
+            if (!h) { go(); return; }
+            h.wcgPending = go;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMSysHost *h2 = wh; if (h2 && h2.wcgPending == go) { h2.wcgPending = nil; go(); } });
+        }]];
+    }
+    host.menu = [UIMenu menuWithTitle:@"" children:acts];
+    host.showsMenuAsPrimaryAction = YES;
+    host.wcgShown = NO;
+    @try { ((void (*)(id, SEL))objc_msgSend)(host, ppa); }
+    @catch (NSException *e) { WCGDiagOnChange(@"sysmenu plus fallback why=exc", [NSString stringWithFormat:@"sysmenu plus fallback why=exc %@", e.reason]); return NO; }
+    WCGHapticTick();
+    WCGDiagOnChange([NSString stringWithFormat:@"sysmenu plus on=1 items=%lu", (unsigned long)titles.count], nil);
+    if (WCGShotSendEnabled()) WCGDiagOnChange(@"sysmenu plus shot=skip", nil);
+    __weak UIView *wp = plus;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        WCGPMSysHost *h = wh; UIView *tl = wt;
+        if (!h || h.wcgShown || !tl.window) return;
+        WCGDiagOnChange(@"sysmenu plus fallback why=noshow", nil);
+        @try { WCGPMShow(tl, wp, CACurrentMediaTime()); } @catch (__unused NSException *e) {}
+    });
+    return YES;
+}
 static BOOL WCGPMHandle(UIView *tool, UIView *plus, id sender) {
     if (gPMBusy && CACurrentMediaTime() - gPMBusyAt > 3.0) {   // 保险：读面板卡住了 → 放开、面板透明换回
         gPMBusy = NO; gPMGen++;
@@ -1428,6 +1620,11 @@ static BOOL WCGPMHandle(UIView *tool, UIView *plus, id sender) {
     if (gPMBusy) return YES;   // 正在读面板：吞掉
     if (gPMTool == tool && WCGPMPanelShown(gPMPanel)) return NO;   // 微信面板正开着（兜底打开的）：照旧让 ⊕ 收它
     // 0.1-4d：马上弹（保存的标题 / 默认表），不再先开收微信面板；读面板挪到点菜单项时
+    if (WCGPlusSysMenuEnabled()) {   // 0.1-4i 第 2 项：系统菜单（不行 = 下面我们的菜单）
+        BOOL ok = NO;
+        @try { ok = WCGPMSysShow(tool, plus); } @catch (NSException *e) { ok = NO; WCGDiagOnChange(@"sysmenu plus fallback why=exc", [NSString stringWithFormat:@"sysmenu plus fallback why=exc %@", e.reason]); }
+        if (ok) return YES;
+    }
     @try { WCGPMShow(tool, plus, CACurrentMediaTime()); } @catch (NSException *e) { WCGPMFallbackLog([NSString stringWithFormat:@"show EXC %@", e.reason]); return NO; }
     return YES;
 }

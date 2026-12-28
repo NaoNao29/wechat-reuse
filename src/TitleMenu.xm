@@ -739,7 +739,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
 
 @implementation WCGTitleMenuCtl
 + (instancetype)shared { static WCGTitleMenuCtl *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGTitleMenuCtl new]; }); return s; }
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return WCGTitleMenuEnabled(); }
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return WCGTitleMenuEnabled() && !WCGTitleSysMenuActive(g.view); }   // 0.1-4i：系统菜单接管时我们的长按不开始
 - (void)dismiss {
     UIView *ov = self.overlay;
     self.overlay = nil;
@@ -863,22 +863,12 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
             ov.wcgFwd = panel;
             gTMFusionOv = ov;
             self.wcgMorphPanel = panel;
-            panel.frame = sf; panel.layer.cornerRadius = sf.size.height / 2.0;
-            WCGTMMorphRows(panel, 0);
-            [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-                panel.frame = mfC; panel.layer.cornerRadius = 20;
-            } completion:nil];
-            [UIView animateWithDuration:0.22 delay:0.1 options:UIViewAnimationOptionAllowUserInteraction animations:^{ WCGTMMorphRows(panel, 1); } completion:nil];
+            WCGMorphGrowOpen(panel, panel, sf, mfC, 20, panel.contentView.subviews, @"title", @"fusion");   // 0.1-4i 第 4 项
             WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=1 anchor=%@", NSStringFromCGRect(pf)]);
         } else {
             [ov addSubview:panel];
-            if (spring) { WCGGrowShow(panel, pf);   // 0.1-4d：tag 84，从标题胶囊长出来（0.1-4f：融合不行时的退路，没有替身）
-                WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=0 anchor=%@", NSStringFromCGRect(pf)]); }
-            else {
-                ov.alpha = 0;
-                panel.transform = CGAffineTransformMakeScale(0.9, 0.9);
-                [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:0 animations:^{ ov.alpha = 1; panel.transform = CGAffineTransformIdentity; } completion:nil];
-            }
+            WCGMorphGrowOpen(panel, panel, pf, mf, 20, panel.contentView.subviews, @"title", @"frame");   // 0.1-4i 第 4 项：不管 tag 84 都从标题胶囊那块长出来（收起照旧）
+            if (spring) WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=0 anchor=%@", NSStringFromCGRect(pf)]);
         }
         if (spring) {
             NSString *rk = [NSString stringWithFormat:@"menu morph real type=title container=%d fallback=%@", fu != nil, fu ? @"-" : (realWhy ?: @"?")];
@@ -892,6 +882,125 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
 }
 @end
 
+// ================= 0.1-4i 第 1 项：标题系统菜单（tag 87，WCGlowTitleSysMenu，默认关，依赖 79）=================
+// 标题胶囊里最底下垫一个透明 UIButton（盖满胶囊，字在它上面、不接触摸）：menu = UIMenu（UIDeferredMenuElement uncached：每次弹出时按当前会话 / 置顶状态现建，
+//   项和我们的菜单一样：修改备注 / 我的昵称（群）/ 置顶聊天 | 取消置顶，SF Symbol 同），showsMenuAsPrimaryAction = NO → 长按 = 系统上下文菜单（iOS 26 从按钮 morph），
+//   点按 = 照旧（转给胶囊 TouchUpInside → 微信标题动作）。iOS 26 有 UIButtonConfiguration glassButtonConfiguration（运行时 respondsToSelector）→ 按钮自己是玻璃
+//   （系统 morph 从它出来），我们的标题玻璃藏掉、胶囊从玻璃里放回浮层（ChatGlass WCGCGGlassSync 看 WCGTitleSysMenuGlassOn）；没有 = 透明按钮，我们的玻璃照旧。
+//   点了项：等系统菜单收起动画完（contextMenuInteraction:willEnd… animator completion；0.7 秒保底）再走原来的 WCGTMStart（截图要拍不到菜单）。
+//   关开关 = 下一次布局拿掉按钮。`sysmenu title on= cfg=glass|prominentGlass|none`（一次）、`sysmenu title act= via=anim|timer`（≤20）
+static BOOL WCGTitleSysMenuRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyTitleSysMenu]; }
+BOOL WCGTitleSysMenuEnabled(void) { WCG_PREF_CACHED(BOOL, WCGTitleMenuRead() && WCGTitleSysMenuRead()); }
+static char kWCGTitleSysBtnKey;
+@interface WCGTitleSysButton : UIButton
+@property (nonatomic, copy) void (^wcgPending)(void);
+@property (nonatomic) BOOL wcgGlass;
+@end
+static int gTMSysActN = 0;
+@implementation WCGTitleSysButton
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willEndForConfiguration:configuration animator:animator];
+    void (^p)(void) = self.wcgPending;
+    if (!p) return;
+    __weak WCGTitleSysButton *ws = self;
+    void (^run)(void) = ^{ WCGTitleSysButton *s = ws; if (!s || s.wcgPending != p) return; s.wcgPending = nil; p(); };
+    if (animator) [animator addCompletion:run]; else dispatch_async(dispatch_get_main_queue(), run);
+}
+- (void)wcgTap { UIControl *pill = [self.superview isKindOfClass:[UIControl class]] ? (UIControl *)self.superview : nil; [pill sendActionsForControlEvents:UIControlEventTouchUpInside]; }
+@end
+static UIViewController *WCGTMChatOfPill(UIView *pill) {
+    WCGWeakBox *box = objc_getAssociatedObject(pill, &kWCGTitleMenuVCKey);
+    UIResponder *r = box.view.nextResponder;
+    return [r isKindOfClass:[UIViewController class]] ? (UIViewController *)r : nil;
+}
+static NSArray<UIMenuElement *> *WCGTMSysItems(WCGTitleSysButton *b) {
+    UIView *pill = b.superview;
+    UIViewController *vc = WCGTMChatOfPill(pill);
+    if (!vc) return @[];
+    NSString *room = nil;
+    @try { room = WCGSortChatNameForVC(vc); } @catch (__unused NSException *e) { room = nil; }
+    BOOL group = [room hasSuffix:@"@chatroom"];
+    NSMutableArray *items = [NSMutableArray arrayWithObject:@[@"remark", @"修改备注", @"pencil"]];
+    if (group) [items addObject:@[@"nickname", @"我的昵称", @"person.text.rectangle"]];
+    BOOL topOn = room.length && [gTMTopState[room] boolValue];
+    [items addObject:topOn ? @[@"top", @"取消置顶", @"pin.slash"] : @[@"top", @"置顶聊天", @"pin"]];
+    NSMutableArray *out = [NSMutableArray array];
+    __weak WCGTitleSysButton *wb = b;
+    __weak UIViewController *wvc = vc;
+    for (NSArray *it in items) {
+        NSString *act = it[0];
+        [out addObject:[UIAction actionWithTitle:it[1] image:[UIImage systemImageNamed:it[2]] identifier:nil handler:^(__unused UIAction *a) {
+            WCGTitleSysButton *sb = wb;
+            void (^go)(void) = ^{
+                UIViewController *chat = wvc;
+                if (!chat.view.window) return;
+                if (gTMSysActN++ < 20) WCGDiagLog([NSString stringWithFormat:@"sysmenu title act=%@", act]);
+                @try { WCGTMStart(act, chat, room); } @catch (NSException *e) { WCGTMFinish(NO, nil, [NSString stringWithFormat:@"EXC %@", e.reason], YES, @"操作失败"); }
+            };
+            if (!sb) { go(); return; }
+            sb.wcgPending = go;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{   // 保底：收起回调没来
+                WCGTitleSysButton *s2 = wb;
+                if (s2 && s2.wcgPending == go) { s2.wcgPending = nil; go(); }
+            });
+        }]];
+    }
+    WCGTMApiDump();
+    return out;
+}
+BOOL WCGTitleSysMenuActive(UIView *pill) { return pill && objc_getAssociatedObject(pill, &kWCGTitleSysBtnKey) != nil; }
+BOOL WCGTitleSysMenuGlassOn(UIView *pill) { WCGTitleSysButton *b = pill ? objc_getAssociatedObject(pill, &kWCGTitleSysBtnKey) : nil; return b.wcgGlass && b.superview == pill; }
+void WCGTitleSysMenuSync(UIView *pill) {
+    if (!pill) return;
+    WCGTitleSysButton *b = objc_getAssociatedObject(pill, &kWCGTitleSysBtnKey);
+    BOOL on = WCGTitleSysMenuEnabled();
+    if (@available(iOS 15.0, *)) {} else on = NO;
+    if (!on) {
+        if (b) { [b removeFromSuperview]; objc_setAssociatedObject(pill, &kWCGTitleSysBtnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGDiagOnChange(@"sysmenu title on=0", nil); }
+        return;
+    }
+    if (!b) {
+        if (@available(iOS 15.0, *)) {
+            b = [WCGTitleSysButton buttonWithType:UIButtonTypeCustom];
+            NSString *cfgName = @"none";
+            Class C = [UIButtonConfiguration class];
+            for (NSString *sn in @[@"glassButtonConfiguration", @"prominentGlassButtonConfiguration"]) {
+                SEL sel = NSSelectorFromString(sn);
+                if (![C respondsToSelector:sel]) continue;
+                UIButtonConfiguration *cfg = nil;
+                @try { cfg = ((id (*)(id, SEL))objc_msgSend)(C, sel); } @catch (__unused NSException *e) { cfg = nil; }
+                if (![cfg isKindOfClass:C]) continue;
+                cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+                cfg.title = nil; cfg.image = nil;
+                cfg.contentInsets = NSDirectionalEdgeInsetsZero;
+                b.configuration = cfg;
+                b.wcgGlass = YES;
+                cfgName = [sn isEqualToString:@"glassButtonConfiguration"] ? @"glass" : @"prominentGlass";
+                break;
+            }
+            b.backgroundColor = [UIColor clearColor];
+            b.frame = pill.bounds;
+            b.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            __weak WCGTitleSysButton *wb = b;
+            b.menu = [UIMenu menuWithTitle:@"" children:@[[UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+                NSArray *els = @[];
+                @try { WCGTitleSysButton *sb = wb; if (sb) els = WCGTMSysItems(sb); } @catch (__unused NSException *e) { els = @[]; }
+                completion(els);
+            }]]];
+            b.showsMenuAsPrimaryAction = NO;
+            b.contextMenuInteractionEnabled = YES;
+            b.accessibilityLabel = @"标题";
+            [b addTarget:b action:@selector(wcgTap) forControlEvents:UIControlEventTouchUpInside];
+            [pill insertSubview:b atIndex:0];
+            objc_setAssociatedObject(pill, &kWCGTitleSysBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            WCGDiagOnChange(@"sysmenu title on=1", [NSString stringWithFormat:@"sysmenu title on=1 cfg=%@", cfgName]);
+        }
+    }
+    if (!b) return;
+    if (b.superview != pill) [pill insertSubview:b atIndex:0];
+    else if (pill.subviews.firstObject != b) [pill sendSubviewToBack:b];
+    if (!CGRectEqualToRect(b.frame, pill.bounds)) b.frame = pill.bounds;
+}
 // ChatGlass 建标题胶囊时调：挂一次长按（开关关着手势不开始）
 void WCGTitleMenuAttach(UIView *pill, UIViewController *vc) {
     if (!pill || !vc) return;

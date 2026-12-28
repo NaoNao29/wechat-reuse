@@ -488,7 +488,10 @@ static UIViewController *WCGCGChatOfOverlayCtl(UIView *b) {
     if (!vc) return;
     gWCGSearchVC = vc;
     WCGDiagLog(@"chat glass tap search via=onChatSearchTap");
+    WCGSearchMorphNoteSource(b);   // 0.1-4i 第 6 项：搜索面板从 🔍 长出来
     [[WCGFeatureHelper shared] onChatSearchTap:nil];
+    __weak UIViewController *wvc = vc;
+    dispatch_async(dispatch_get_main_queue(), ^{ WCGChatRightCapRenew(wvc, @"tap-search"); });   // 0.1-4i 第 5 项
 }
 - (void)more:(UIButton *)b {
     UIViewController *vc = WCGCGChatOfOverlayCtl(b);
@@ -496,6 +499,8 @@ static UIViewController *WCGCGChatOfOverlayCtl(UIView *b) {
     NSString *via = WCGChatFireMore(vc);
     WCGDiagLog([NSString stringWithFormat:@"chat glass tap more via=%@", via ?: @"none"]);
     if (!via) WCGShowToast(@"没找到原来的「…」，回传「功能诊断」给我");
+    __weak UIViewController *wvc = vc;
+    dispatch_async(dispatch_get_main_queue(), ^{ WCGChatRightCapRenew(wvc, @"tap-more"); });   // 0.1-4i 第 5 项
 }
 @end
 // 标题：titleView 里看得见的标签：大字（≥ 最大字号 − 1）按 x 连成一行，其余（小字）一行
@@ -553,6 +558,11 @@ static void WCGCGGlassSync(WCGCGOverlay *ov) {
     for (NSArray *pr in pairs) {
         UIView *ctl = pr[0], *g = pr[1];
         if (![ctl isKindOfClass:[UIView class]] || ![g isKindOfClass:[UIView class]] || g.superview != host) continue;
+        if (ctl == ov.titlePill && WCGTitleSysMenuGlassOn(ctl)) {   // 0.1-4i 第 1 项：系统菜单按钮自己是玻璃：胶囊放回浮层，我们的标题玻璃藏掉
+            if (WCGGlassAdoptedSup(ctl)) WCGGlassRelease(ctl);
+            if (!g.hidden) g.hidden = YES;
+            continue;
+        }
         CGSize z = ctl.bounds.size;
         CGPoint cc = [ov convertPoint:ctl.center toView:host];
         CGRect b = CGRectMake(0, 0, z.width, z.height);
@@ -589,6 +599,58 @@ void WCGChatGlassReadopt(UIViewController *chat, NSString *who) {
     int n = WCGGlassReassertAll(chat.view.window, who);
     WCGDiagOnChange([NSString stringWithFormat:@"glass readopt who=%@", who], [NSString stringWithFormat:@"glass readopt who=%@ nav=%d tool=%d n=%d", who, ov.window != nil, tool.window != nil, n]);
 }
+// 0.1-4i 第 5 项：右胶囊（🔍 + 头像 / …）的可交互玻璃点了以后卡在白色按下样子（0.1-4h 的 effect 换来换去没用）：整块换掉——
+//   新建一块同样的玻璃放在旧玻璃原来的位置（常驻容器里同一层序），按钮放回浮层（WCGGlassRelease）、旧玻璃拿掉，再 WCGCGGlassSync 挪进新玻璃 + 可交互。
+//   触发：点 🔍 / 头像的下一拍、它弹 / 推页时（Common `WCGGlassResetSoon` 认到 rightcap）、搜索面板关掉后。0.15 秒内重复的跳过。
+//   `rightcap glass renew why= ok=`（≤30）
+static int gCGRenewLogN = 0;
+static void WCGCGRightCapRenewOv(WCGCGOverlay *ov, NSString *why) {
+    UIVisualEffectView *old = ov.rightGlass;
+    UIVisualEffectView *c = ov.navCtr;
+    BOOL ok = NO;
+    NSString *note = @"-";
+    @try {
+        if (!old || !c || old.superview != c.contentView) note = !c ? @"noctr" : @"nosup";
+        else {
+            UIVisualEffectView *ng = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
+            ng.userInteractionEnabled = NO; ng.clipsToBounds = YES;
+            ng.layer.cornerCurve = kCACornerCurveContinuous;
+            ng.autoresizingMask = UIViewAutoresizingNone;
+            ng.bounds = old.bounds; ng.center = old.center;
+            ng.layer.cornerRadius = old.layer.cornerRadius;
+            ng.hidden = old.hidden; ng.alpha = old.alpha;
+            [UIView performWithoutAnimation:^{
+                if (WCGGlassAdoptedSup(ov.rightCap)) WCGGlassRelease(ov.rightCap);
+                [c.contentView insertSubview:ng aboveSubview:old];
+                [old removeFromSuperview];
+                ov.rightGlass = ng;
+                WCGCGGlassSync(ov);
+            }];
+            if (!WCGGlassInteractiveAvailable()) { WCGPressAnimAttach(ov.search, @[ov.rightCap, ng]); WCGPressAnimAttach(ov.more, @[ov.rightCap, ng]); }
+            ok = ov.rightCap.superview == ng.contentView || !WCGGlassInteractiveAvailable();
+            note = ok ? @"-" : @"noadopt";
+        }
+    } @catch (NSException *e) { note = [NSString stringWithFormat:@"exc:%@", e.reason]; }
+    if (gCGRenewLogN++ < 30) WCGDiagLog([NSString stringWithFormat:@"rightcap glass renew why=%@ ok=%d%@", why ?: @"-", ok, [note isEqualToString:@"-"] ? @"" : [@" note=" stringByAppendingString:note]]);
+}
+void WCGChatRightCapRenew(UIViewController *chat, NSString *why) {
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - last < 0.15) return;
+    last = now;
+    NSMutableArray *ovs = [NSMutableArray array];
+    if (chat.isViewLoaded) { for (UIView *s in chat.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) [ovs addObject:s]; }
+    else {
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                UIViewController *f = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
+                if (f.isViewLoaded) for (UIView *s in f.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) [ovs addObject:s];
+            }
+        }
+    }
+    for (WCGCGOverlay *ov in ovs) WCGCGRightCapRenewOv(ov, why);
+}
 UIView *WCGChatNavTitleGlass(UIView *pill) {
     for (UIView *x = pill.superview; x; x = x.superview) if ([x isKindOfClass:[WCGCGOverlay class]]) { WCGCGOverlay *ov = (WCGCGOverlay *)x; return ov.titlePill == pill ? ov.titleGlass : nil; }
     return nil;
@@ -612,6 +674,7 @@ static void WCGCGOverlayLayout(WCGCGOverlay *ov) {
     WCGSetFrameIfNeeded(ov.search, CGRectMake(0, 0, side, side));
     WCGSetFrameIfNeeded(ov.more, CGRectMake(capW - side, 0, side, side));
     WCGCGOverlayRefreshTitle(ov);
+    @try { WCGTitleSysMenuSync(ov.titlePill); } @catch (__unused NSException *e) {}   // 0.1-4i 第 1 项：标题系统菜单按钮
     @try { WCGCGMoreAvatarApply(ov); } @catch (__unused NSException *e) {}   // 0.1-2i 第 6 项
     @try { WCGCGBackBadgeApply(ov); } @catch (__unused NSException *e) {}    // 0.1-2k 第 8 项
     @try { WCGCGGlassSync(ov); } @catch (__unused NSException *e) {}   // 0.1-4f
@@ -955,7 +1018,7 @@ static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov) {
     CGFloat h = 44;
     WCGSetFrameIfNeeded(ov.titlePill, CGRectMake(px, ov.back.frame.origin.y, pw, h));
     if (ov.navCtr) { @try { WCGCGGlassSync(ov); } @catch (__unused NSException *e) {} }   // 0.1-4f：玻璃在容器里
-    else { ov.titleGlass.frame = ov.titlePill.bounds; ov.titleGlass.layer.cornerRadius = h / 2.0; }
+    else { ov.titleGlass.frame = ov.titlePill.bounds; ov.titleGlass.layer.cornerRadius = h / 2.0; BOOL sg = WCGTitleSysMenuGlassOn(ov.titlePill); if (ov.titleGlass.hidden != sg) ov.titleGlass.hidden = sg; }   // 0.1-4i：系统菜单按钮自己是玻璃时藏我们的
     CGFloat inW = pw - pad * 2;
     CGFloat lineY = l2.length ? 4 : 0, lineH = l2.length ? 21 : h;
     CGFloat clipW, x0;

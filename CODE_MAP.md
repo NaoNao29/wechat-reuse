@@ -1324,3 +1324,33 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 直接调的方法参数传 nil：微信若靠 sender 判断（比如语音 / 视频通话要按钮来定位动作表），可能没反应 → 0.8 秒后自动兜底（这次进程记住）。反应慢于 0.8 秒的（权限弹窗前的异步检查）会被当成 react=0 再走兜底 → 可能出两次。
 - 兜底截图盖着时（≤ 1.5 秒）点不动；截图拿掉后才触发那一项。
 - 重置可交互玻璃（present / dismiss / push 时）若刚好在按另一颗按钮，那次果冻会被打断。
+
+## 0.1-4i（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4h `6bbd020`）
+依据：录屏（标题菜单是胶囊下面隔一段、近全尺寸淡入的独立面板，关时才像 morph；右胶囊点 🔍 后玻璃卡白；搜索面板直接全尺寸弹出），设备诊断 WCGlow-0.1-4-diag-aeeaab8914a9
+（文件 / 转账直接调 react=1；照片 / 红包 nomap → 兜底读面板 78–86ms；`glass reset who=dismiss+0.45 n=5` 每次无关的弹页收页都在打；`plus sav api dump`：SelectAttachmentViewController getTextAtIndex: / numberOfAttachment，MMInputToolView didSelectAttachmentAtIndex:）。
+新开关 tag 87「标题系统菜单」（`WCGlowTitleSysMenu`，消息功能组「长按标题菜单」下，依赖 79）、tag 88「⊕系统菜单」（`WCGlowPlusSysMenu`，手势组「长按截图发送」下，依赖 81），都默认关。新键 `WCGlowPlusIndexMap`。没有新 view tag。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 标题系统菜单（87）：标题胶囊最底下垫透明 UIButton（盖满，字在上面不接触摸），menu = UIMenu（UIDeferredMenuElement uncached，每次弹时按会话 / 置顶状态现建：修改备注 / 我的昵称（群）/ 置顶聊天 \| 取消置顶），showsMenuAsPrimaryAction NO → 长按 = 系统菜单；点按转给胶囊 TouchUpInside（原样）。有 `UIButtonConfiguration glassButtonConfiguration`（否则 prominentGlass，respondsToSelector）→ 按钮自己是玻璃、胶囊从我们玻璃里放回浮层、我们的标题玻璃藏掉（`WCGTitleSysMenuGlassOn`）；没有 = 透明按钮 + 我们的玻璃。项 = 等菜单收起动画完（willEnd animator completion，0.7 秒保底）再走 `WCGTMStart`。我们自己的长按在系统菜单接管时不开始。关开关 = 下次布局拿掉按钮 | TitleMenu.xm `WCGTitleSysMenuSync`、`WCGTitleSysButton`、`WCGTMSysItems`；ChatGlass.xm `WCGCGOverlayLayout`、`WCGCGGlassSync`、标题布局 | 中（系统 morph 的样子 / 胶囊里按钮玻璃和我们布局要上机看） |
+| 2 | ⊕系统菜单（88）：点 ⊕（我们接管那一下，`WCGPMHandle`）→ 聊天页上 ⊕ 圆玻璃那块放透明 `WCGPMSysHost`（hitTest 一律 nil，⊕ 的长按 / 滑动手势不受影响），menu = 同样的项（`WCGPMDisplayTitles` + SF Symbol），showsMenuAsPrimaryAction YES，公开 `performPrimaryAction`（iOS 17.4+，运行时核对）弹出。项 → 菜单收起后 `WCGPMRunTitle`（直接调 / 序号 / 活项 / 截图兜底，和我们菜单同一条）。没有 performPrimaryAction 或 0.35 秒内 willDisplayMenu 没回调 → 退回我们的菜单。截图气泡 / 原图：系统菜单在别的层，没法可靠浮在上面 → 跳过 | PlusMenu.xm `WCGPMSysShow`、`WCGPMSysHost`、`WCGPMRunTitle` | 中（performPrimaryAction 在透明不接触摸的按钮上能不能弹要上机看 `sysmenu plus fallback why=noshow`） |
+| 3 | 右上胶囊系统菜单：右胶囊（🔍 / … 或头像）本来没有长按菜单 → 什么都没加，也没有开关 | — | — |
+| 4 | 自定义菜单打开 = 关的反过来（不看 tag 84）：菜单玻璃先摆在来源按钮那块（同位置、圆角 = 短边一半、重叠），提交一帧后弹簧 0.5 秒 / 阻尼 0.8 长到最终 frame + 圆角，内容 0.2 秒（40%）后淡入。标题：融合（导航容器）/ 不融合都这样；⊕：融合（底栏容器）/ 不融合（卡片 frame + 玻璃圆角）都这样。收起照旧 | Common.xm `WCGMorphGrowOpen`；TitleMenu.xm `onLongPress:`；PlusMenu.xm `WCGPMShow` | 中高（录屏里「近全尺寸淡入」推测是同一拍设起点被合并 / 84 关时的旧路，两条都换了） |
+| 5 | 右胶囊玻璃卡白：不再 effect 换来换去，整块换新玻璃（同 bounds / center / 圆角 / 层序，按钮放回浮层、旧玻璃拿掉、`WCGCGGlassSync` 挪进新玻璃 + 可交互）。点 🔍 / … 下一拍、它弹 / 推页时（第 8 项认到 rightcap）、搜索面板关掉 0.35 秒后；0.15 秒内重复跳过。探针换玻璃时跟着换 | ChatGlass.xm `WCGChatRightCapRenew`、`WCGCGRightCapRenewOv`、`search:` / `more:`；SearchSheet.xm `WCGSearchSheetForget`；Common.xm `WCGGlassBtnRegister` | 中（新视图一定没有卡住的按下状态；没改成不可交互那条退路） |
+| 6 | 搜索面板从 🔍 长出来：点玻璃 🔍 记它在窗口里的位置（4 秒内有效）；打开：面板玻璃 `gWCGSearchSheetBg` 从 🔍（同圆角 22、重叠）弹簧 0.5 秒 / 0.82 长到面板，内容层（搜索页 / 拖动条 / ✕ / ‹ / 胶囊）0.2 秒后淡入，暗层 0.25 秒淡入，键盘照旧动画完才起；关（✕ / 取消，不是下拉 / 右滑）：内容 0.12 秒淡掉、玻璃缩回 🔍（0.4 秒阻尼 1）、再淡掉后关。没有来源（原生入口 / 别的入口）= 原来的动画 | SearchSheet.xm `WCGSearchMorphNoteSource`、`WCGSearchSheetRestyle`、`WCGSearchSheetSlideOut`、`WCGSearchSheetContentLayers` | 中高 |
+| 7 | ⊕ 没固定方法名的项按序号直接调：兜底读面板时从面板响应链找 SelectAttachmentViewController，numberOfAttachment + getTextAtIndex:（返回 / 参数类型运行时核对，整数类才调）→ 标题 → 序号，按聊天类型（s / g / openim）存 `WCGlowPlusIndexMap`（变了才写）。点项顺序：固定方法名 → 序号（MMInputToolView didSelectAttachmentAtIndex:，参数类型 method_getArgumentType 核对，int / long 两种调法）→ 读过的活项 → 截图兜底；序号 0.8 秒没反应 / 抛异常 → 这次进程这个标题不再按序号调，走兜底 | PlusMenu.xm `WCGPMIndexMapHarvest`、`WCGPMIndexTry`、`WCGPMIndexWatch`、`WCGPMChatKind`、`WCGPMFindSAVC` | 中（序号语义没证实；第一次点照片 / 红包仍走兜底来建表） |
+| 8 | 可交互玻璃重置只给刚按的那块：探针一直挂着，按下记最后那块玻璃 + 时间；present / dismiss / push 在按下 1 秒内才重置它（下一拍 + 0.45 秒，各一次，一次按下只认一次），别的玻璃不动；rightcap 走第 5 项换新玻璃。`WCGGlassResetAll`（全部重置）删掉 | Common.xm `WCGGlassNoteTap`、`WCGGlassResetSoon`、`WCGGlassResetOne`、`WCGHitProbe` | 高 |
+
+### 0.1-4i 诊断前缀
+- `sysmenu title on=1 cfg=glass|prominentGlass|none` / `sysmenu title on=0`（变了才记）、`sysmenu title act=`（≤20）
+- `sysmenu plus on=1 items=`（变了才记）、`sysmenu plus fallback why=noppa|noshow|exc`、`sysmenu plus shot=skip`（一次）、`sysmenu plus act=`（≤20）
+- `menu morph open grow type=title|plus mode=fusion|frame src= fin=`（每种一次）
+- `rightcap glass renew why=tap-search|tap-more|present|push|dismiss[+…]|sheet-close ok= [note=noctr|nosup|noadopt|exc:]`（≤30）
+- `search sheet morph open src= to=` / `search sheet morph close to=`（各一次）
+- `plus index map kind= n= got= changed= enc(n/t)=`（变了才记）、`plus index title= idx= enc= react= ms=`（每个标题第一次 + 每次没反应）、`plus index skip why=nosavc|nosel|enc|n…|nodidselect|exc`
+- `glass reset who= g= n=1`（≤20，只在按过的那块）
+
+### 0.1-4i 风险
+- 系统菜单：标题胶囊里的玻璃按钮和我们的导航容器不融合（胶囊放回浮层）；⊕ 透明宿主按钮弹的菜单 morph 来源是透明的圆（看起来可能只是从 ⊕ 位置出来）；iOS < 17.4 没 performPrimaryAction = 一直我们的菜单。
+- 序号直接调：微信若在没建过面板的输入栏里 didSelectAttachmentAtIndex: 不做事 → 0.8 秒后兜底，这个标题这次进程就不再试序号。
+- 重置只认 1 秒内刚按过的那块：别处原因卡住的玻璃（不是我们按出来的）不再被顺手清掉。

@@ -319,8 +319,10 @@ UIView *WCGGlassAdoptedSup(UIView *ctl);
 void WCGGlassMarkAdopter(UIVisualEffectView *g);
 void WCGGlassReassert(UIVisualEffectView *g, NSString *who);   // 0.1-4h：effect = nil 再给可交互效果
 int WCGGlassReassertAll(UIWindow *w, NSString *who);            // 0.1-4h：窗口里所有要可交互的玻璃（w nil = 全部）
-void WCGGlassResetAll(NSString *who);                           // 0.1-4h 第 6 项：不可交互 → 下一拍可交互（取消卡住的按下）
-void WCGGlassResetSoon(NSString *who);                          // 下一拍 + 0.45 秒各一次
+void WCGGlassResetSoon(NSString *who);                          // 0.1-4i：只重置 1 秒内刚按过的那块（下一拍 + 0.45 秒）；右胶囊 = WCGChatRightCapRenew
+void WCGGlassNoteTap(UIVisualEffectView *g);                    // 0.1-4i 第 8 项：探针记最后按下的玻璃
+void WCGChatRightCapRenew(UIViewController *chat, NSString *why);
+void WCGSearchMorphNoteSource(UIView *b);   // 0.1-4i 第 6 项（SearchSheet.xm）：点 🔍 时记它在窗口里的位置（搜索面板从这里长出来）   // 0.1-4i 第 5 项（ChatGlass.xm）：右胶囊换一块新的可交互玻璃（chat nil = 所有聊天页浮层）
 void WCGGlassSetName(UIView *g, NSString *name);
 NSString *WCGGlassName(UIView *g);
 void WCGGlassBtnRegister(UIVisualEffectView *g, UIView *ctl, NSString *name);   // 0.1-4h 第 1 项：名字 + 一次性按下命中探针
@@ -354,7 +356,12 @@ void WCGFusionClose(WCGFusion *f);
 BOOL WCGFusionActive(UIView *ctr);
 BOOL WCGFusionFaded(UIView *v);   // 融合时我们淡掉的（找微信视图时当看得见）
 static const CGFloat kWCGBarGlassSpacing = 4;   // 0.1-4f：常驻导航栏 / 底栏玻璃容器的融合距离（平时各自分开，靠近 / 菜单才融）
-UIView *WCGChatNavTitleGlass(UIView *pill);    // 0.1-4f：标题胶囊的玻璃（容器模式在导航容器里）
+UIView *WCGChatNavTitleGlass(UIView *pill);
+BOOL WCGTitleSysMenuEnabled(void);            // 0.1-4i（TitleMenu.xm）：tag 87 标题系统菜单（依赖 79）
+BOOL WCGTitleSysMenuActive(UIView *pill);     // 胶囊里有系统菜单按钮
+BOOL WCGTitleSysMenuGlassOn(UIView *pill);    // 系统菜单按钮自己是系统玻璃（我们的标题玻璃藏掉）
+void WCGTitleSysMenuSync(UIView *pill);       // ChatGlass 布局时调：按开关加 / 拿掉按钮
+BOOL WCGPlusSysMenuEnabled(void);             // 0.1-4i（PlusMenu.xm）：tag 88 ⊕系统菜单（依赖 81）    // 0.1-4f：标题胶囊的玻璃（容器模式在导航容器里）
 UIView *WCGInputGlassFor(UIView *v);            // 0.1-4f：输入栏按钮后面我们的玻璃（没有 = nil）
 UIVisualEffect *WCGSearchPanelGlassEffect(void);
 NSUInteger WCGSearchPanelGlassApply(UIView *v);
@@ -718,6 +725,7 @@ void WCGSpringHide(UIView *v, CGPoint anchor, UIView *fade, void (^done)(void));
 // 0.1-4d：从来源长出来 / 缩回来源（src = v 父视图坐标里的来源矩形；平移 + 等比缩 0.06–0.6，弹簧阻尼 0.8 / 0.45 秒；收起阻尼 1.0）
 void WCGGrowShow(UIView *v, CGRect src);
 void WCGGrowHide(UIView *v, CGRect src, void (^done)(void));
+void WCGMorphGrowOpen(UIView *v, UIView *cornerV, CGRect src, CGRect fin, CGFloat finR, NSArray<UIView *> *content, NSString *type, NSString *mode);   // 0.1-4i 第 4 项：从来源按钮那块（同圆角）长到最终位置，内容 40% 后淡入
 // 同上的 CA 版（只加动画、模型值不动：给微信的视图用）；src = v 自己 bounds 坐标
 void WCGGrowLayerShow(UIView *v, CGRect src);
 NSArray<NSString *> *WCGPlusMenuSavedOrder(void);   // src/PlusMenu.xm：设置子页用
