@@ -21,6 +21,10 @@
 //   竖滚：整屏透明底层的点按只认菜单外面；行在 WCGPMScrollView 里（touchesShouldCancelInContentView: 一律 YES、delaysContentTouches YES）。
 //   弹簧 84：从 ⊕ 长出来、收起缩回 ⊕（WCGGrowShow / WCGGrowHide，Common.xm）。
 //   诊断：`plus menu open ms= src=saved|default n=`（≤30）、`plus menu tap title= via= ms= src=live|harvest react=`（≤40）、`plus item route title= cls= sel= …`（每个标题一次）、`plus api dump cls=…`（一次）。
+// 0.1-4e：系统滚动条换自己的细条（3pt，离右 6pt，上下缩进到圆角以内，滚动时出现、停 0.8 秒淡出）；菜单外面一碰 = 收起 + 触摸照样落到下面（WCGPMPassView hitTest 返回 nil，
+//   聊天列表同一下就能滚；⊕ 那块交给 ⊕）；同一聊天页记住滚动位置（离开聊天页清）；tag 84 + iOS 26 UIGlassContainerEffect = 菜单玻璃从 ⊕ 圆玻璃替身下面分出来 / 收起并回去；
+//   ⊕ 按下 0.92；预读：菜单出来后同一拍里开 / 读 / 收微信面板（看不到），同一拍没建好再把 SelectAttachmentView 设透明等下一拍（不再截图盖住）；
+//   长按截图发送（tag 86，src/PlusShot.xm）挂在菜单显示 / 收起 / 读面板时。
 #import "WCG.h"
 
 static BOOL WCGPlusMenuRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyPlusMenu]; }
@@ -71,9 +75,11 @@ static NSArray<UIWindow *> *WCGPMWindows(UIWindow *w) {
     if (w && ![ws containsObject:w]) [ws insertObject:w atIndex:0];
     return ws;
 }
+static NSHashTable *gPMHiddenPanels;
+static CGFloat WCGPMAlpha(UIView *x) { return [gPMHiddenPanels containsObject:x] ? 1 : x.alpha; }   // 0.1-4e：我们为读面板设的透明当 1
 static BOOL WCGPMVisibleChain(UIView *v) {
     if (!v.window) return NO;
-    for (UIView *x = v; x; x = x.superview) if (x.hidden || x.alpha < 0.01) return NO;
+    for (UIView *x = v; x; x = x.superview) if (x.hidden || WCGPMAlpha(x) < 0.01) return NO;
     return YES;
 }
 static BOOL WCGPMPanelShown(UIView *p) {
@@ -107,7 +113,7 @@ static UIView *WCGPMFindPanel(UIWindow *w, UIView *plus, UIView *input, NSArray 
         NSUInteger i = 0;
         while (i < q.count && i < 4000) {
             UIView *x = q[i++];
-            if (x.hidden || x.alpha < 0.01 || x.tag == kWCGTagPlusCover || x.tag == kWCGTagPlusMenu) continue;
+            if (x.hidden || WCGPMAlpha(x) < 0.01 || x.tag == kWCGTagPlusCover || x.tag == kWCGTagPlusMenu) continue;
             if ([x isKindOfClass:[UILabel class]]) {
                 if (WCGPMSeed(WCGPMLabelText(x))) {
                     CGFloat y = CGRectGetMidY([x convertRect:x.bounds toView:nil]);
@@ -487,16 +493,128 @@ static NSString *WCGPMNativeToggle(UIView *tool, UIView *plus, id sender) {
 }
 
 // ---------------- 菜单 ----------------
-@interface WCGPMTarget : NSObject <UIGestureRecognizerDelegate>
+@interface WCGPMTarget : NSObject <UIGestureRecognizerDelegate, UIScrollViewDelegate>
 + (instancetype)shared;
 @property (nonatomic, weak) UIView *tool;
 @end
-// 0.1-4d：收起动画单独拿出来（点菜单项要读面板时，菜单层先挪到截图上面再缩回 ⊕）
+// 0.1-4e 第 2 项：自己画的细滚动条（3pt 圆角，离右边 6pt，上下都缩进到圆角以内，跟浅深色走；滚动时出现，停 0.8 秒淡出）。系统滚动条关掉
+@interface WCGPMScrollView : UIScrollView
+@property (nonatomic, weak) UIView *wcgInd;
+@property (nonatomic) NSUInteger wcgIndGen;
+- (void)wcgIndUpdate;
+- (void)wcgIndFlash;
+@end
+@implementation WCGPMScrollView
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view { return YES; }   // 0.1-4d：按在行（UIButton）上也能拖
+- (void)wcgIndUpdate {
+    UIView *ind = self.wcgInd;
+    if (!ind) return;
+    CGFloat H = self.bounds.size.height, CH = self.contentSize.height;
+    if (CH <= H + 0.5 || H < 40) { ind.hidden = YES; return; }
+    ind.hidden = NO;
+    const CGFloat inset = 28, w = 3, right = 6;   // 卡片圆角 24：上下缩进 28（在圆角以内）
+    CGFloat track = MAX(H - inset * 2, 24);
+    CGFloat th = MAX(28, track * H / CH);
+    CGFloat maxOff = MAX(CH - H, 1);
+    CGFloat off = self.contentOffset.y + self.adjustedContentInset.top;
+    CGFloat p = off / maxOff, over = 0;
+    if (p < 0) { over = -off; p = 0; } else if (p > 1) { over = off - maxOff; p = 1; }
+    CGFloat h = MAX(8, th - over);   // 拉过头：缩短
+    CGFloat y = inset + (track - th) * p + (p >= 1 ? th - h : 0);
+    CGRect f = self.frame;
+    ind.frame = CGRectMake(CGRectGetMaxX(f) - right - w, f.origin.y + y, w, h);
+    ind.layer.cornerRadius = w / 2.0;
+}
+- (void)wcgIndFlash {
+    UIView *ind = self.wcgInd;
+    if (!ind) return;
+    [self wcgIndUpdate];
+    if (ind.hidden) return;
+    NSUInteger gen = ++self.wcgIndGen;
+    if (ind.alpha < 1) [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ ind.alpha = 1; } completion:nil];
+    __weak WCGPMScrollView *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        WCGPMScrollView *s = ws;
+        if (!s || s.wcgIndGen != gen || s.isTracking || s.isDecelerating) return;
+        [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ s.wcgInd.alpha = 0; } completion:nil];
+    });
+}
+@end
+// 0.1-4e 第 3 项：⊕ 菜单「分离 / 融合」（tag 84 开、iOS 26 有 UIGlassContainerEffect）：容器里 = 菜单玻璃（下层）+ ⊕ 那块圆玻璃的替身（上层，带 ⊕ 图标快照）。
+//   出现：菜单玻璃从替身那块（⊕ 的位置、大小、圆角）长到最终位置，像水滴从 ⊕ 下面分出来；停稳后替身化掉（effect=nil），露出真的 ⊕。
+//   收起：替身马上变回玻璃，菜单玻璃缩回替身那块并入，最后一起化掉。没有容器 = 0.1-4d 的长出 / 缩回。
+@interface WCGPMMorph : NSObject
+@property (nonatomic, weak) UIVisualEffectView *menuGlass, *proxy;
+@property (nonatomic, weak) UIView *proxyIcon, *content, *ind;
+@property (nonatomic) CGRect src, fin;
+@end
+@implementation WCGPMMorph
+@end
+static char kPMMorphKey, kPMSVKey, kPMChatViewKey, kPMOffsetKey;
+static const CGFloat kPMRadius = 24;
+static BOOL WCGPMIsMenuPart(UIView *x) { return x.tag == 1 || x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig; }
+// 0.1-4e 第 4 项：整屏透明底层：菜单（和截图气泡）里照常；⊕ 那块交给 ⊕（再点 = 收起）；别处 = 安排收起 + 返回 nil，触摸直接落到下面（聊天列表同一下就能滚）
+@interface WCGPMPassView : UIView
+@property (nonatomic) CGRect wcgSrc;
+@property (nonatomic) BOOL wcgDismissing;
+@end
+static void WCGPMDismiss(BOOL animated);
+@implementation WCGPMPassView
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    if (!self.userInteractionEnabled || self.hidden || self.alpha < 0.01) return nil;
+    UIView *h = [super hitTest:p withEvent:e];
+    for (UIView *x = h; x && x != self; x = x.superview) if (WCGPMIsMenuPart(x)) return h;
+    if (CGRectContainsPoint(CGRectInset(self.wcgSrc, -6, -6), p)) return nil;
+    if (e && e.type == UIEventTypeTouches && !self.wcgDismissing) {
+        self.wcgDismissing = YES;
+        __weak WCGPMPassView *ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ WCGPMPassView *s = ws; if (s && gPMOverlay == s) WCGPMDismiss(YES); });
+        static int n = 0;
+        if (n++ < 3) WCGDiagLog([NSString stringWithFormat:@"plus menu outside pass pt=%@", NSStringFromCGPoint(p)]);
+    }
+    return nil;
+}
+@end
+// 0.1-4e 第 5 项：同一个聊天页（同一个实例）里记住 ⊕ 菜单滚到哪；离开聊天页（输入栏出窗口且聊天页已不在导航栈里）清掉
+static void WCGPMSaveOffset(UIView *ov) {
+    UIScrollView *sv = objc_getAssociatedObject(ov, &kPMSVKey);
+    WCGWeakBox *cb = objc_getAssociatedObject(ov, &kPMChatViewKey);
+    if (!sv || !cb.view) return;
+    objc_setAssociatedObject(cb.view, &kPMOffsetKey, [NSValue valueWithCGPoint:sv.contentOffset], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+void WCGPlusMenuToolLeft(UIView *tool) {
+    UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
+    if (![chat isKindOfClass:[UIViewController class]] || !chat.isViewLoaded) return;
+    UINavigationController *nav = chat.navigationController;
+    if (nav && [nav.viewControllers containsObject:chat]) return;   // 只是被盖住（推了别的页）：留着
+    if (objc_getAssociatedObject(chat.view, &kPMOffsetKey)) { objc_setAssociatedObject(chat.view, &kPMOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGDiagOnChange(@"plus menu offset cleared", nil); }
+    if (gPMOverlay && [gPMOverlay isDescendantOfView:chat.view]) WCGPMDismiss(NO);
+}
+static void WCGPMMorphHide(UIView *ov, WCGPMMorph *m) {
+    UIVisualEffectView *g = m.menuGlass;
+    CGFloat sr = MIN(m.src.size.width, m.src.size.height) / 2.0;
+    UIVisualEffect *eff = WCGLiquidGlassEffect();
+    if (m.proxy && eff) m.proxy.effect = eff;
+    m.proxyIcon.alpha = 1;
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        m.content.alpha = 0; m.ind.alpha = 0;
+        for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) x.alpha = 0;
+    } completion:nil];
+    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        g.frame = m.src; g.layer.cornerRadius = sr;
+    } completion:^(__unused BOOL f) {
+        [UIView animateWithDuration:0.14 animations:^{ g.effect = nil; m.proxy.effect = nil; m.proxyIcon.alpha = 0; } completion:^(__unused BOOL f2) { [ov removeFromSuperview]; }];
+    }];
+}
+// 0.1-4d：收起动画单独拿出来
 static void WCGPMAnimateOut(UIView *ov) {
     if (!ov) return;
     ov.userInteractionEnabled = NO;
+    WCGPMMorph *m = objc_getAssociatedObject(ov, &kPMMorphKey);
+    if (m.menuGlass && WCGMenuSpringEnabled()) { WCGPMMorphHide(ov, m); return; }
     UIView *card = [ov viewWithTag:1];
     if (!card) { [ov removeFromSuperview]; return; }
+    for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) [UIView animateWithDuration:0.12 animations:^{ x.alpha = 0; }];
     if (WCGMenuSpringEnabled()) {   // tag 84：反着缩回 ⊕
         NSValue *sv = objc_getAssociatedObject(ov, &kPMSrcKey);
         WCGGrowHide(card, sv ? sv.CGRectValue : card.frame, ^{ [ov removeFromSuperview]; });
@@ -508,9 +626,12 @@ static void WCGPMDismiss(BOOL animated) {
     UIView *ov = gPMOverlay;
     gPMOverlay = nil;
     if (!ov) return;
+    @try { WCGPMSaveOffset(ov); } @catch (__unused NSException *e) {}
+    @try { WCGShotMenuHiding(); } @catch (__unused NSException *e) {}
     if (!animated) { [ov removeFromSuperview]; return; }
     WCGPMAnimateOut(ov);
 }
+void WCGPlusMenuCloseAnimated(void) { WCGPMDismiss(YES); }
 static UIViewController *WCGPMTopVC(UIWindow *w) {
     UIViewController *v = w.rootViewController;
     for (int i = 0; v && i < 12; i++) {
@@ -560,7 +681,8 @@ static NSString *WCGPMFire(WCGPlusItem *it) {
     }
     return nil;
 }
-static void WCGPMHarvest(UIView *tool, id sender, UIView *plus, NSString *thenTitle, CFTimeInterval t0, UIView *ghost);
+static void WCGPMHarvestRun(UIView *tool, id sender, UIView *plus, NSString *thenTitle, CFTimeInterval t0, BOOL prewarm);
+static void WCGPMRestorePanels(void);
 // 0.1-4d：每个标题第一次真触发时记一次它走到微信哪里：`plus item route title= cls= sel= [ip= cell= gr= ctl=]`（只读 target / 动作名，不调）
 static void WCGPMRouteLog(WCGPlusItem *it) {
     static NSMutableSet *done = nil;
@@ -647,12 +769,10 @@ static void WCGPMFireTitle(UIView *tool, NSString *title, CFTimeInterval t0, NSS
 }
 @implementation WCGPMTarget
 + (instancetype)shared { static WCGPMTarget *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGPMTarget new]; }); return s; }
-- (void)bgTap:(UITapGestureRecognizer *)g { if (g.state == UIGestureRecognizerStateEnded) WCGPMDismiss(YES); }
-// 0.1-4d 第 3 项：整屏透明底层的点按只认菜单外面（菜单里的触摸不给它，竖拖交给滚动视图）
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    UIView *card = [g.view viewWithTag:1];
-    return !(card && [touch.view isDescendantOfView:card]);
-}
+// 0.1-4e 第 2 项：滚动时出现自己的滚动条，停下 0.8 秒淡出
+- (void)scrollViewDidScroll:(UIScrollView *)sv { if ([sv isKindOfClass:[WCGPMScrollView class]] && (sv.isTracking || sv.isDragging || sv.isDecelerating)) [(WCGPMScrollView *)sv wcgIndFlash]; }
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)sv { if ([sv isKindOfClass:[WCGPMScrollView class]]) [(WCGPMScrollView *)sv wcgIndFlash]; }
+- (void)scrollViewDidEndDragging:(UIScrollView *)sv willDecelerate:(BOOL)d { if (!d && [sv isKindOfClass:[WCGPMScrollView class]]) [(WCGPMScrollView *)sv wcgIndFlash]; }
 - (void)itemTap:(UIButton *)b {
     CFTimeInterval t0 = CACurrentMediaTime();
     NSInteger idx = b.tag - 100;
@@ -661,13 +781,13 @@ static void WCGPMFireTitle(UIView *tool, NSString *title, CFTimeInterval t0, NSS
     if (idx < 0 || idx >= (NSInteger)shown.count || !tool || !tool.window) { WCGPMDismiss(YES); return; }
     NSString *title = shown[idx];
     if (WCGPMLiveItem(tool, title)) { WCGPMDismiss(YES); WCGPMFireTitle(tool, title, t0, @"live"); return; }
-    // 没读过 / 面板项已经没了：读面板（截图盖着，看不到）→ 触发这一项；菜单层挪到截图上面照样缩回 ⊕
-    UIView *ov = gPMOverlay;
-    gPMOverlay = nil;
+    // 0.1-4e 第 8 项：预读还在跑 = 排队，读完马上触发；没预读（键盘开着等）= 现在读（不截图、面板透明），读完触发
+    WCGPMDismiss(YES);
+    if (gPMBusy) { gPMThenTitle = [title copy]; gPMThenT0 = t0; return; }
     id sender = [tool respondsToSelector:@selector(attachmentButton)] ? [(MMInputToolView *)tool attachmentButton] : nil;
     UIView *plus = WCGPlusFind(tool, NULL) ?: ([sender isKindOfClass:[UIView class]] ? sender : nil);
-    @try { WCGPMHarvest(tool, sender, plus, title, t0, ov); }
-    @catch (NSException *e) { gPMBusy = NO; [ov removeFromSuperview]; WCGPMFallbackLog([NSString stringWithFormat:@"harvest EXC %@", e.reason]); }
+    @try { WCGPMHarvestRun(tool, sender, plus, title, t0, NO); }
+    @catch (NSException *e) { gPMBusy = NO; WCGPMRestorePanels(); WCGPMFallbackLog([NSString stringWithFormat:@"harvest EXC %@", e.reason]); }
 }
 @end
 // 0.1-4c：一行一项（iOS 26 菜单式）：左边我们的 SF Symbol（20pt medium，labelColor），右边标题（16pt labelColor）；按下整行淡灰底
@@ -701,12 +821,6 @@ static UIView *WCGPMRow(NSString *title, CGFloat w, NSInteger idx) {
     [b addTarget:[WCGPMTarget shared] action:@selector(itemTap:) forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
-// 0.1-4d 第 3 项：竖拖能滚 —— 行是 UIButton，系统默认 touchesShouldCancelInContentView: 对 UIControl 返回 NO，按在行上一拖就被按钮吃掉；这里一律 YES
-@interface WCGPMScrollView : UIScrollView
-@end
-@implementation WCGPMScrollView
-- (BOOL)touchesShouldCancelInContentView:(UIView *)view { return YES; }
-@end
 // 0.1-4d 第 1 项：菜单不再等读面板，点 ⊕ 马上按保存的标题弹（WCGlowPlusMenuOrder，去掉隐藏项）；从没读过 = 默认表（只用来显示，不存）
 static NSArray<NSString *> *WCGPMDisplayTitles(NSString **srcOut) {
     NSArray *order = WCGPlusMenuSavedOrder();
@@ -719,6 +833,22 @@ static NSArray<NSString *> *WCGPMDisplayTitles(NSString **srcOut) {
     return out;
 }
 static int gPMOpenLogN = 0;
+static BOOL WCGPMHasLive(UIView *tool) {
+    if (gPMTool != tool) return NO;
+    for (WCGPlusItem *it in gPMItems) if (it.view || it.cv || it.tv) return YES;
+    return NO;
+}
+static void WCGPMPrewarmIfNeeded(UIView *tool, UIView *plus);
+// 0.1-4e 第 3 项：⊕ 后面那块圆玻璃（我们的 tag 9473，同父视图里中心对上 ⊕ 的）在 root 坐标里；没有 = ⊕ 外扩成 ≥44 的圆
+static CGRect WCGPMSourceGlassRect(UIView *plus, UIView *root, CGRect pr) {
+    for (UIView *s in plus.superview.subviews) {
+        if (s.tag != kWCGTagInputBtnGlass || s.hidden || s.alpha < 0.01) continue;
+        CGRect f = [s.superview convertRect:s.frame toView:root];
+        if (CGRectContainsPoint(f, CGPointMake(CGRectGetMidX(pr), CGRectGetMidY(pr)))) return f;
+    }
+    CGFloat side = MAX(44, MAX(pr.size.width, pr.size.height));
+    return CGRectMake(CGRectGetMidX(pr) - side / 2.0, CGRectGetMidY(pr) - side / 2.0, side, side);
+}
 static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     WCGPMDismiss(NO);
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
@@ -730,16 +860,14 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     NSUInteger n = titles.count;
     if (!n) { WCGPMOpenNative(tool, @"allhidden"); return; }
     [WCGPMTarget shared].tool = tool;
-    // 整屏透明底层：点按只认菜单外面（shouldReceiveTouch:），不挡菜单里的滚动
-    UIView *ov = [[UIView alloc] initWithFrame:root.bounds];
+    WCGPMPassView *ov = [[WCGPMPassView alloc] initWithFrame:root.bounds];
     ov.tag = kWCGTagPlusMenu;
     ov.backgroundColor = [UIColor clearColor];
     ov.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:[WCGPMTarget shared] action:@selector(bgTap:)];
-    bgTap.delegate = [WCGPMTarget shared];
-    [ov addGestureRecognizer:bgTap];
     CGRect pr = (plus && plus.window) ? [plus convertRect:plus.bounds toView:root] : CGRectMake(root.bounds.size.width - 52, root.bounds.size.height - root.safeAreaInsets.bottom - 50, 40, 40);
-    // 0.1-4c：竖列表，一行一项；宽按最长标题（200–260）；高 = 最多 6.5 行（露半行提示能滚），项少就按实际；锚在 ⊕ 上方、右边对齐
+    CGRect srcG = (plus && plus.window) ? WCGPMSourceGlassRect(plus, root, pr) : pr;
+    ov.wcgSrc = srcG;
+    // 0.1-4c：竖列表；宽按最长标题（200–260）；高 = 最多 6.5 行；锚在 ⊕ 上方、右边对齐
     const CGFloat pad = 6;
     CGFloat tmax = 0;
     UIFont *f16 = [UIFont systemFontOfSize:16];
@@ -750,24 +878,39 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     CGFloat maxH = CGRectGetMinY(pr) - 10 - (root.safeAreaInsets.top + 56);
     CGFloat H = MIN(MIN(contentH, fixedH), MAX(maxH, kPMRowH * 2 + pad * 2));
     BOOL scrolls = contentH > H + 0.5;
-    CGFloat right = MIN(CGRectGetMaxX(pr), root.bounds.size.width - 8);
+    CGFloat right = MIN(MAX(CGRectGetMaxX(pr), CGRectGetMaxX(srcG) - 4), root.bounds.size.width - 8);
     CGFloat left = MAX(8, right - W);
-    CGRect cf = CGRectMake(round(left), round(CGRectGetMinY(pr) - 10 - H), W, H);
-    UIView *card = [[UIView alloc] initWithFrame:cf];
-    card.tag = 1;
-    card.layer.shadowColor = [UIColor blackColor].CGColor;
-    card.layer.shadowOpacity = 0.16;
-    card.layer.shadowRadius = 18;
-    card.layer.shadowOffset = CGSizeMake(0, 6);
+    CGRect cf = CGRectMake(round(left), round(CGRectGetMinY(srcG) - 8 - H), W, H);
+    BOOL spring = WCGMenuSpringEnabled();
+    UIVisualEffectView *ctr = spring ? WCGMakeGlassContainer(10) : nil;
     UIVisualEffectView *glass = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
-    glass.frame = card.bounds;
-    glass.layer.cornerRadius = 24;
+    glass.layer.cornerRadius = kPMRadius;
     glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.clipsToBounds = YES;
-    [card addSubview:glass];
-    WCGPMScrollView *sv = [[WCGPMScrollView alloc] initWithFrame:glass.bounds];
+    UIView *card = nil;
+    if (ctr) {   // 容器：菜单玻璃直接放容器里（tag 1），玻璃自己有阴影
+        ctr.frame = ov.bounds;
+        ctr.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [ov addSubview:ctr];
+        glass.frame = cf;
+        glass.tag = 1;
+        [ctr.contentView addSubview:glass];
+        card = glass;
+    } else {
+        card = [[UIView alloc] initWithFrame:cf];
+        card.tag = 1;
+        card.layer.shadowColor = [UIColor blackColor].CGColor;
+        card.layer.shadowOpacity = 0.16;
+        card.layer.shadowRadius = 18;
+        card.layer.shadowOffset = CGSizeMake(0, 6);
+        glass.frame = card.bounds;
+        [card addSubview:glass];
+        [ov addSubview:card];
+    }
+    WCGPMScrollView *sv = [[WCGPMScrollView alloc] initWithFrame:CGRectMake(0, 0, W, H)];
+    sv.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;   // 长出来时贴着右下（⊕ 那边）
     sv.contentSize = CGSizeMake(W, contentH);
-    sv.showsVerticalScrollIndicator = YES;
+    sv.showsVerticalScrollIndicator = NO;   // 0.1-4e 第 2 项：系统滚动条贴边，换我们自己的
     sv.showsHorizontalScrollIndicator = NO;
     sv.alwaysBounceVertical = YES;
     sv.alwaysBounceHorizontal = NO;
@@ -775,7 +918,15 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     sv.delaysContentTouches = YES;
     sv.canCancelContentTouches = YES;
     sv.scrollsToTop = NO;
+    sv.delegate = [WCGPMTarget shared];
     [glass.contentView addSubview:sv];
+    UIView *ind = [[UIView alloc] initWithFrame:CGRectZero];
+    ind.userInteractionEnabled = NO;
+    ind.alpha = 0;
+    ind.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    ind.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.42] : [UIColor colorWithWhite:0 alpha:0.32]; }];
+    [glass.contentView addSubview:ind];
+    sv.wcgInd = ind;
     UIColor *sepC = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:0 alpha:0.08]; }];
     CGFloat hair = 1.0 / MAX(root.window.screen.scale, 1);
     for (NSUInteger i = 0; i < n; i++) {
@@ -789,14 +940,54 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
             [sv addSubview:sep];
         }
     }
-    [ov addSubview:card];
+    // 0.1-4e 第 5 项：同一个聊天页里接着上次滚到的位置
+    NSValue *ov0 = objc_getAssociatedObject(root, &kPMOffsetKey);
+    if (ov0 && scrolls) {
+        CGFloat y = MIN(MAX(ov0.CGPointValue.y, 0), contentH - H);
+        sv.contentOffset = CGPointMake(0, y);
+        WCGDiagOnChange(@"plus menu offset restored", nil);
+    }
+    [sv wcgIndUpdate];
     [root addSubview:ov];
     gPMOverlay = ov;
     objc_setAssociatedObject(ov, &kPMSrcKey, [NSValue valueWithCGRect:pr], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (scrolls) dispatch_async(dispatch_get_main_queue(), ^{ [sv flashScrollIndicators]; });
+    objc_setAssociatedObject(ov, &kPMSVKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGWeakBox *cb = [WCGWeakBox new]; cb.view = root;
+    objc_setAssociatedObject(ov, &kPMChatViewKey, cb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WCGHapticTick();
-    if (WCGMenuSpringEnabled()) {   // 0.1-4d：tag 84，从 ⊕ 长出来（起点 = ⊕ 的位置和大小），阻尼 0.8 / 0.45 秒；收起反着缩回
-        WCGGrowShow(card, pr);
+    if (plus.window && !WCGPressAnimInstalled(plus)) WCGPressPulse(plus, 0.92);   // 0.1-4e 第 3 项：没有按下动画的 ⊕ 补按一下（有的话按下 0.92 / 抬起弹簧已经做了）
+    NSString *morphLine = nil;
+    if (ctr) {
+        // 替身：⊕ 那块圆玻璃 + ⊕ 图标快照，放在菜单玻璃上面（菜单从它下面出来）
+        UIVisualEffectView *proxy = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
+        proxy.frame = srcG;
+        proxy.layer.cornerRadius = MIN(srcG.size.width, srcG.size.height) / 2.0;
+        proxy.layer.cornerCurve = kCACornerCurveContinuous;
+        proxy.clipsToBounds = YES;
+        proxy.userInteractionEnabled = NO;
+        proxy.tag = 2;
+        [ctr.contentView addSubview:proxy];
+        UIView *icon = plus.window ? [plus snapshotViewAfterScreenUpdates:NO] : nil;
+        if (icon) { icon.frame = CGRectOffset(pr, -srcG.origin.x, -srcG.origin.y); icon.userInteractionEnabled = NO; [proxy.contentView addSubview:icon]; }
+        WCGPMMorph *m = [WCGPMMorph new];
+        m.menuGlass = glass; m.proxy = proxy; m.proxyIcon = icon; m.content = sv; m.ind = ind; m.src = srcG; m.fin = cf;
+        objc_setAssociatedObject(ov, &kPMMorphKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat sr = MIN(srcG.size.width, srcG.size.height) / 2.0;
+        glass.frame = srcG; glass.layer.cornerRadius = sr;
+        sv.alpha = 0;
+        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            glass.frame = cf; glass.layer.cornerRadius = kPMRadius;
+        } completion:nil];
+        [UIView animateWithDuration:0.22 delay:0.1 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{ sv.alpha = 1; } completion:nil];
+        __weak UIVisualEffectView *wp = proxy; __weak UIView *wi = icon; __weak UIView *wov = ov;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!wov || gPMOverlay != wov) return;   // 已经在收：替身留着给收起用
+            [UIView animateWithDuration:0.18 animations:^{ wp.effect = nil; wi.alpha = 0; }];
+        });
+        morphLine = [NSString stringWithFormat:@"menu morph type=plus container=1 anchor=%@", NSStringFromCGRect(srcG)];
+    } else if (spring) {   // 0.1-4d：从 ⊕ 长出来；收起反着缩回
+        WCGGrowShow(card, srcG);
+        morphLine = [NSString stringWithFormat:@"menu morph type=plus container=0 anchor=%@", NSStringFromCGRect(srcG)];
     } else {   // 原来的：锚在 ⊕ 那边放大
         CGFloat ax = MIN(MAX((CGRectGetMidX(pr) - cf.origin.x) / W, 0), 1);
         card.layer.anchorPoint = CGPointMake(ax, 1);
@@ -805,21 +996,99 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         card.transform = CGAffineTransformMakeScale(0.3, 0.3);
         [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{ card.transform = CGAffineTransformIdentity; card.alpha = 1; } completion:nil];
     }
+    if (morphLine) WCGDiagOnChange(@"menu morph type=plus", morphLine);
+    if (scrolls) {
+        __weak WCGPMScrollView *wsv = sv;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((spring ? 0.45 : 0.25) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wsv wcgIndFlash]; });
+    }
     if (gPMOpenLogN++ < 30) WCGDiagLog([NSString stringWithFormat:@"plus menu open ms=%.0f src=%@ n=%lu", (CACurrentMediaTime() - t0) * 1000, src, (unsigned long)n]);
     WCGDiagOnChange([NSString stringWithFormat:@"plus menu show n=%lu list w=%.0f h=%.0f scroll=%d", (unsigned long)n, W, H, scrolls], nil);
+    if (WCGShotSendEnabled()) { @try { WCGShotMenuShown(ov, cf, tool); } @catch (__unused NSException *e) {} }   // 0.1-4e 第 7 项
+    // 0.1-4e 第 8 项：这个输入栏还没读过微信面板 → 菜单出来后（下一拍）悄悄建一次、读完收起，之后点项都是 src=live
+    __weak UIView *wt = tool, *wpl = plus;
+    dispatch_async(dispatch_get_main_queue(), ^{ UIView *t = wt; if (t) { @try { WCGPMPrewarmIfNeeded(t, wpl); } @catch (NSException *e) { gPMBusy = NO; WCGPMRestorePanels(); WCGPMFallbackLog([NSString stringWithFormat:@"prewarm EXC %@", e.reason]); } } });
 }
 
-// ---------------- 读面板 ----------------
-// 0.1-4b：开 / 收面板用 WCGPMNativeToggleWith(method)；这条路 0.6 秒内开不出面板 → 换下一条（ctl → gr → sel）再等，开出来的那条记进 gPMNativeMethod。
-static void WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, UIView *cover, BOOL kbUp, NSUInteger gen, int tries, int method, NSString *openVia) {
-    if (gen != gPMGen) return;
-    void (^finish)(void) = ^{ gPMBusy = NO; dispatch_async(dispatch_get_main_queue(), ^{ [cover removeFromSuperview]; }); };
-    if (!tool.window) { WCGPMFallbackLog(@"tool gone"); finish(); return; }
-    UIWindow *w = tool.window;
-    if (cover.superview == w && w.subviews.lastObject != cover) {
-        [w bringSubviewToFront:cover];
-        for (UIView *x in [w.subviews copy]) if (x.tag == kWCGTagPlusMenu) [w bringSubviewToFront:x];   // 0.1-4d：正在缩回的菜单留在截图上面
+// ---------------- 读面板（0.1-4e：不再截图盖住） ----------------
+// 开：重放微信自己的那条路（WCGPMNativeToggleWith，不带动画）→ 马上 layoutIfNeeded → 同一拍里找面板、读项、再收起：这一拍不提交给屏幕，用户看不到。
+// 同一拍找不到（微信下一拍才建）：把设备上证实过的面板类 SelectAttachmentView 先设 alpha 0（我们记着，读完 / 收起后换回），每 0.05 秒再找（≤ 0.6 秒），
+//   找面板 / 看收没收时把我们设的 alpha 当 1。读不到：预读 = 再收起（不留原生面板）；点项时读 = 原生面板留着（= 微信原样）。
+// 诊断：`plus prewarm ok=0|1 ms= mode=sync|async|skip n= [why=]`（≤30 行）。
+static char kPMSavedAlphaKey;
+static BOOL gPMRunPrewarm = NO;
+static CFTimeInterval gPMRunT0 = 0;
+static int gPMPrewarmLogN = 0;
+static void WCGPMPrewarmLog(BOOL ok, NSString *extra) {
+    if (!gPMRunPrewarm) return;
+    if (gPMPrewarmLogN++ < 30) WCGDiagLog([NSString stringWithFormat:@"plus prewarm ok=%d ms=%.0f %@", ok, (CACurrentMediaTime() - gPMRunT0) * 1000, extra ?: @""]);
+}
+static void WCGPMHidePanelsIn(UIWindow *w) {
+    Class c = NSClassFromString(@"SelectAttachmentView");   // 设备诊断 `plus menu harvest … panel=SelectAttachmentView`
+    if (!c || !w) return;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+    NSUInteger i = 0;
+    while (i < q.count && i < 3000) {
+        UIView *x = q[i++];
+        if (x.tag == kWCGTagPlusMenu) continue;
+        if ([x isKindOfClass:c]) {
+            if (![gPMHiddenPanels containsObject:x] && x.alpha > 0.01) {
+                if (!gPMHiddenPanels) gPMHiddenPanels = [NSHashTable weakObjectsHashTable];
+                objc_setAssociatedObject(x, &kPMSavedAlphaKey, @(x.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [gPMHiddenPanels addObject:x];
+                x.alpha = 0;
+            }
+            continue;
+        }
+        if ([x isKindOfClass:[UITableView class]] && x.bounds.size.height > w.bounds.size.height * 0.5) continue;
+        [q addObjectsFromArray:x.subviews];
     }
+}
+static void WCGPMRestorePanels(void) {
+    for (UIView *x in [gPMHiddenPanels.allObjects copy]) {
+        NSNumber *a = objc_getAssociatedObject(x, &kPMSavedAlphaKey);
+        x.alpha = a ? a.doubleValue : 1;
+        objc_setAssociatedObject(x, &kPMSavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [gPMHiddenPanels removeAllObjects];
+}
+// 开收原生面板时微信会挪聊天表格（滚到底 / 改 inset）：读之前记下位置，收起后内容没变就放回去
+static __weak UITableView *gPMTable = nil;
+static CGPoint gPMTableOff;
+static CGSize gPMTableCS;
+static void WCGPMTableSave(UIViewController *chat) {
+    UITableView *best = nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:chat.view];
+    NSUInteger i = 0;
+    while (i < q.count && i < 400) {
+        UIView *x = q[i++];
+        if ([x isKindOfClass:[UITableView class]]) { if (!best || x.bounds.size.height > best.bounds.size.height) best = (UITableView *)x; continue; }
+        if (x.tag == kWCGTagPlusMenu) continue;
+        [q addObjectsFromArray:x.subviews];
+    }
+    gPMTable = best; gPMTableOff = best.contentOffset; gPMTableCS = best.contentSize;
+}
+static void WCGPMTableRestore(void) {
+    UITableView *tv = gPMTable;
+    gPMTable = nil;
+    if (!tv || CGPointEqualToPoint(tv.contentOffset, gPMTableOff) || !CGSizeEqualToSize(tv.contentSize, gPMTableCS)) return;
+    CGFloat maxY = MAX(tv.contentSize.height + tv.adjustedContentInset.bottom - tv.bounds.size.height, -tv.adjustedContentInset.top);
+    CGPoint o = CGPointMake(gPMTableOff.x, MIN(MAX(gPMTableOff.y, -tv.adjustedContentInset.top), maxY));
+    WCGPMNoAnim(^{ [tv setContentOffset:o animated:NO]; });
+    WCGDiagOnChange(@"plus prewarm table offset restored", nil);
+}
+static void WCGPMHarvestDone(NSString *then, UIView *tool) {
+    WCGPMTableRestore();
+    gPMBusy = NO;
+    WCGPMRestorePanels();
+    gPMThenTitle = nil;
+    if (then.length && tool.window) WCGPMFireTitle(tool, then, gPMThenT0, @"harvest");
+}
+// sync = 开面板的同一拍：找不到返回 NO（调用方再安排下一拍）
+static BOOL WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, BOOL kbUp, NSUInteger gen, int tries, int method, NSString *openVia, BOOL sync) {
+    if (gen != gPMGen) return YES;
+    if (!tool.window) { WCGPMFallbackLog(@"tool gone"); WCGPMPrewarmLog(NO, @"why=toolgone"); gPMBusy = NO; WCGPMRestorePanels(); return YES; }
+    UIWindow *w = tool.window;
+    if (!sync) WCGPMHidePanelsIn(w);
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
     UITextView *input = [chat isKindOfClass:[UIViewController class]] ? WCGFindInputTextView(chat) : nil;
     NSArray *hits = nil;
@@ -829,9 +1098,10 @@ static void WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, UIView *cove
     NSString *kind = nil; NSInteger pages = 0;
     if (panel) { @try { items = WCGPMCollect(panel, hits, &kind, &pages); } @catch (NSException *e) { items = nil; WCGPMFallbackLog([NSString stringWithFormat:@"collect EXC %@", e.reason]); } }
     if (items.count < 3) {
+        if (sync) return NO;
         if (tries < 12) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cover, kbUp, gen, tries + 1, method, openVia); });
-            return;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, kbUp, gen, tries + 1, method, openVia, NO); });
+            return YES;
         }
         if (!panel) {   // 这条路没开出面板：换下一条
             int next = WCGPMNextMethod(method, tool, plus);
@@ -839,99 +1109,91 @@ static void WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, UIView *cove
                 __block NSString *v2 = nil;
                 WCGPMNoAnim(^{ v2 = WCGPMNativeToggleWith(next, tool, plus, sender); [chat.view layoutIfNeeded]; });
                 WCGDiagOnChange([NSString stringWithFormat:@"plus menu native try m=%d via=%@ (m=%d %@ opened nothing)", next, v2 ?: @"-", method, openVia ?: @"-"], nil);
-                dispatch_async(dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cover, kbUp, gen, 0, next, v2); });
-                return;
+                dispatch_async(dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, kbUp, gen, 0, next, v2, NO); });
+                return YES;
             }
         }
-        WCGPMFallbackLog(panel ? [NSString stringWithFormat:@"fewitems n=%lu", (unsigned long)items.count] : [NSString stringWithFormat:@"nopanel last=%@", openVia ?: @"-"]);   // 原生面板留着（= 微信原样）
-        finish();
-        return;
+        WCGPMFallbackLog(panel ? [NSString stringWithFormat:@"fewitems n=%lu", (unsigned long)items.count] : [NSString stringWithFormat:@"nopanel last=%@", openVia ?: @"-"]);
+        WCGPMPrewarmLog(NO, panel ? @"mode=async why=fewitems" : @"mode=async why=nopanel");
+        if (gPMRunPrewarm && panel) { WCGPMNoAnim(^{ WCGPMNativeToggleWith(method, tool, plus, sender); [chat.view layoutIfNeeded]; }); WCGPMTableRestore(); }   // 预读读不到：收回去，不留原生面板
+        gPMTable = nil;
+        gPMBusy = NO; gPMThenTitle = nil;
+        WCGPMRestorePanels();   // 点项时读不到：原生面板就留着（= 微信原样）
+        return YES;
     }
     if (gPMNativeMethod != method) { gPMNativeMethod = method; WCGDiagLog([NSString stringWithFormat:@"plus menu native ok m=%d via=%@", method, openVia ?: @"-"]); }
     if (gPMDumpPending) { WCGDiagLog(gPMDumpPending); gPMDumpPending = nil; }
     @try { WCGPMApiDump(chat, tool, items); } @catch (__unused NSException *e) {}
-    // 收起面板（在截图下面、不带动画）；0.12 秒后（微信可能下一拍才真收）再看收没收，截图到那时才拿掉
+    if (WCGShotSendEnabled()) { @try { WCGShotScan(@"panel"); } @catch (__unused NSException *e) {} }   // 0.1-4e 第 7 项：面板开着时微信的最近截图建议也许在
     WCGPMNoAnim(^{
         WCGPMNativeToggleWith(method, tool, plus, sender);
         if (!kbUp && input.isFirstResponder) [input resignFirstResponder];
         [chat.view layoutIfNeeded];
     });
+    if (!WCGPMPanelShown(panel)) WCGPMTableRestore();   // 同一拍收好了就同一拍放回（用户看不到挪动）
     gPMItems = items; gPMTool = tool; gPMPanel = panel;
     WCGPMSaveHarvestOrder(items);
-    __weak UIView *wt = tool, *wpan = panel;
     NSString *pcls = NSStringFromClass(object_getClass(panel));
+    NSString *mode = sync ? @"sync" : @"async";
+    if (!WCGPMPanelShown(panel)) {   // 同一拍已经收好
+        WCGDiagOnChange([NSString stringWithFormat:@"plus menu harvest n=%lu pages=%ld kind=%@ panel=%@ collapsed=1", (unsigned long)items.count, (long)pages, kind, pcls], nil);
+        WCGPMPrewarmLog(YES, [NSString stringWithFormat:@"mode=%@ n=%lu", mode, (unsigned long)items.count]);
+        WCGPMHarvestDone(gPMThenTitle, tool);
+        return YES;
+    }
+    __weak UIView *wt = tool, *wpan = panel;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (gen != gPMGen) return;
-        UIView *t = wt;
         BOOL collapsed = !WCGPMPanelShown(wpan);
         WCGDiagOnChange([NSString stringWithFormat:@"plus menu harvest n=%lu pages=%ld kind=%@ panel=%@ collapsed=%d", (unsigned long)items.count, (long)pages, kind, pcls, collapsed], nil);
-        finish();
-        NSString *then = gPMThenTitle;
-        gPMThenTitle = nil;
-        if (!collapsed) { WCGPMFallbackLog(@"collapse failed"); return; }   // 收不起来：面板就留着（= 微信原样；再点 ⊕ 照旧收它）
-        if (then.length && t.window) WCGPMFireTitle(t, then, gPMThenT0, @"harvest");   // 0.1-4d：读完马上触发点的那一项
+        WCGPMPrewarmLog(collapsed, [NSString stringWithFormat:@"mode=%@ n=%lu collapsed=%d", mode, (unsigned long)items.count, collapsed]);
+        if (!collapsed) { WCGPMFallbackLog(@"collapse failed"); gPMTable = nil; gPMBusy = NO; gPMThenTitle = nil; WCGPMRestorePanels(); return; }   // 收不起来：面板就留着（= 微信原样）
+        WCGPMHarvestDone(gPMThenTitle, wt);
     });
+    return YES;
 }
-// 0.1-4d：只在点了菜单项、又没有活着的面板项时才读（thenTitle = 读完要触发的那一项）。ghost = 正在收起的菜单层：
-//   先藏起来拍截图（afterScreenUpdates:YES，截图里没有菜单），盖上截图后把它挪到截图上面、照样缩回 ⊕
-static UIImageView *WCGPMSnapNow(UIWindow *w) {
-    if (!w || w.bounds.size.width < 1) return nil;
-    @try {
-        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-        fmt.opaque = NO;
-        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithBounds:w.bounds format:fmt];
-        UIImage *img = [r imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) { [w drawViewHierarchyInRect:w.bounds afterScreenUpdates:YES]; }];
-        if (!img) return nil;
-        UIImageView *iv = [[UIImageView alloc] initWithImage:img];
-        iv.frame = w.bounds;
-        return iv;
-    } @catch (__unused NSException *e) { return nil; }
-}
-static void WCGPMHarvest(UIView *tool, id sender, UIView *plus, NSString *thenTitle, CFTimeInterval t0, UIView *ghost) {
+static void WCGPMHarvestRun(UIView *tool, id sender, UIView *plus, NSString *thenTitle, CFTimeInterval t0, BOOL prewarm) {
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
     UIWindow *w = tool.window;
-    void (^ghostOut)(void) = ^{ if (ghost) WCGPMAnimateOut(ghost); };
-    if (gPMBusy) { ghostOut(); return; }
-    if (![chat isKindOfClass:[UIViewController class]] || !w) { ghostOut(); WCGPMOpenNative(tool, @"nochat"); return; }
+    if (gPMBusy) { if (thenTitle.length) { gPMThenTitle = [thenTitle copy]; gPMThenT0 = t0; } return; }
+    if (![chat isKindOfClass:[UIViewController class]] || !w) { if (!prewarm) WCGPMOpenNative(tool, @"nochat"); return; }
     int method = gPMNativeMethod >= 0 ? gPMNativeMethod : WCGPMNextMethod(-1, tool, plus);
-    if (method < 0) { ghostOut(); WCGPMFallbackLog(@"nonative"); return; }
+    if (method < 0) { WCGPMFallbackLog(@"nonative"); return; }
     UITextView *input = WCGFindInputTextView(chat);
     BOOL kbUp = input.isFirstResponder;
-    UIImageView *cov = nil;
-    if (ghost) { ghost.hidden = YES; cov = WCGPMSnapNow(w); ghost.hidden = NO; }
-    else cov = WCGStaticSnapshot(w, nil);
-    if (!cov) { ghostOut(); WCGPMOpenNative(tool, @"nosnapshot"); return; }
-    cov.frame = w.bounds;
-    cov.tag = kWCGTagPlusCover;
-    cov.userInteractionEnabled = YES;
-    [w addSubview:cov];
-    if (ghost && ghost.superview) {
-        CGRect f = [ghost.superview convertRect:ghost.frame toView:w];
-        ghost.autoresizingMask = UIViewAutoresizingNone;
-        [w addSubview:ghost];
-        ghost.frame = f;
-    }
-    ghostOut();
     gPMThenTitle = [thenTitle copy]; gPMThenT0 = t0;
     gPMBusy = YES; gPMBusyAt = CACurrentMediaTime();
+    gPMRunPrewarm = prewarm; gPMRunT0 = CACurrentMediaTime();
+    WCGPMTableSave(chat);
     NSUInteger gen = ++gPMGen;
     __block NSString *via = nil;
     WCGPMNoAnim(^{
         via = WCGPMNativeToggleWith(method, tool, plus, sender);
         [chat.view layoutIfNeeded];
     });
-    dispatch_async(dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cov, kbUp, gen, 0, method, via); });
+    if (WCGPMHarvestStep(tool, sender, plus, kbUp, gen, 0, method, via, YES)) return;
+    WCGPMHidePanelsIn(w);   // 同一拍没建好：先把（可能已经在的）面板设透明，下一拍再找
+    dispatch_async(dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, kbUp, gen, 0, method, via, NO); });
+}
+static void WCGPMPrewarmIfNeeded(UIView *tool, UIView *plus) {
+    if (!tool.window || !gPMOverlay || gPMBusy || WCGPMHasLive(tool)) return;
+    UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
+    UITextView *input = [chat isKindOfClass:[UIViewController class]] ? WCGFindInputTextView(chat) : nil;
+    if (input.isFirstResponder) { WCGDiagOnChange(@"plus prewarm ok=0 ms=0 mode=skip why=kb", nil); return; }   // 键盘开着：开面板会把键盘收掉，留到点项时读
+    id sender = [tool respondsToSelector:@selector(attachmentButton)] ? [(MMInputToolView *)tool attachmentButton] : nil;
+    UIView *pl = plus.window ? plus : (WCGPlusFind(tool, NULL) ?: ([sender isKindOfClass:[UIView class]] ? sender : nil));
+    WCGPMHarvestRun(tool, sender, pl, nil, CACurrentMediaTime(), YES);
 }
 
 // 点了加号（不管从哪条路来）：已有菜单 = 收起；读面板中 = 吞掉；原生面板开着（兜底开的）= 照旧让微信收它；读过 = 直接弹；没读过 = 读
 static BOOL WCGPMHandle(UIView *tool, UIView *plus, id sender) {
-    if (gPMBusy && CACurrentMediaTime() - gPMBusyAt > 3.0) {   // 保险：读面板卡住了 → 拿掉截图、放开
+    if (gPMBusy && CACurrentMediaTime() - gPMBusyAt > 3.0) {   // 保险：读面板卡住了 → 放开、面板透明换回
         gPMBusy = NO; gPMGen++;
-        for (UIView *x in [tool.window.subviews copy]) if (x.tag == kWCGTagPlusCover) [x removeFromSuperview];
+        WCGPMRestorePanels();
         WCGPMFallbackLog(@"busy timeout");
     }
+    if (gPMOverlay) { WCGPMDismiss(YES); return YES; }   // 0.1-4e：菜单开着时再点 ⊕ 一定收（预读在跑也收）
     if (gPMBusy) return YES;   // 正在读面板：吞掉
-    if (gPMOverlay) { WCGPMDismiss(YES); return YES; }
     if (gPMTool == tool && WCGPMPanelShown(gPMPanel)) return NO;   // 微信面板正开着（兜底打开的）：照旧让 ⊕ 收它
     // 0.1-4d：马上弹（保存的标题 / 默认表），不再先开收微信面板；读面板挪到点菜单项时
     @try { WCGPMShow(tool, plus, CACurrentMediaTime()); } @catch (NSException *e) { WCGPMFallbackLog([NSString stringWithFormat:@"show EXC %@", e.reason]); return NO; }
@@ -1026,6 +1288,9 @@ void WCGPlusMenuTapEnsure(UIView *tool, UIView *plus) {
     if (!box) { box = [WCGWeakBox new]; objc_setAssociatedObject(plus, &kPMToolKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     if (box.view != tool) box.view = tool;
     objc_setAssociatedObject(plus, &kPMPlusMarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 0.1-4e 第 3 项：⊕ 按下缩到 0.92、抬起弹簧回（聊天页玻璃已经装了按下动画就只改比例，目标仍是 ⊕ + 它后面的圆玻璃）
+    if (!WCGPressAnimInstalled(plus)) WCGPressAnimAttach(plus, @[plus]);
+    WCGPressAnimSetScale(plus, 0.92);
     if (!gPMTouchedPlus) gPMTouchedPlus = [NSHashTable weakObjectsHashTable];
     [gPMTouchedPlus addObject:plus];
     if (!ours) {

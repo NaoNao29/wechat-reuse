@@ -320,6 +320,10 @@ BOOL WCGPinClearBg(UIView *v, BOOL on);   // 0.1-2f：底色锁（+ 按钮背景
 BOOL WCGPinIsClearBg(UIView *v);          // 0.1-2f
 BOOL WCGPinOnHidden(UIView *v, void (^cb)(UIView *v));
 void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets);   // 0.1-2c：玻璃按钮按下缩放 + 提亮（不吞触摸）
+void WCGPressAnimSetScale(UIView *trigger, CGFloat scale);   // 0.1-4e：按下缩到多少（没设 = 0.9）
+BOOL WCGPressAnimInstalled(UIView *trigger);
+void WCGPressPulse(UIView *v, CGFloat scale);              // 0.1-4e：来源按一下（缩 → 弹簧回，只加动画）
+UIVisualEffectView *WCGMakeGlassContainer(CGFloat spacing); // 0.1-4e：iOS 26 UIGlassContainerEffect 容器（没有 = nil）
 UIVisualEffect *WCGSearchPanelGlassEffect(void);
 NSUInteger WCGSearchPanelGlassApply(UIView *v);
 void WCGPushSettingsPage(UIViewController *fromVC);
@@ -690,6 +694,12 @@ void WCGPlusMenuSaveOrder(NSArray<NSString *> *order, NSSet<NSString *> *hidden)
 NSString *WCGPlusMenuSymbolName(NSString *title);              // 0.1-4c src/PlusMenu.xm：标题 → SF Symbol 名（包含匹配，没对上 = nil）
 UIImage *WCGPlusMenuSymbol(NSString *title, CGFloat pointSize);  // 0.1-4c：模板图（medium），没对上 / 系统没有 = square.grid.2x2（记一次 nosym）
 void WCGPlusMenuTapEnsure(UIView *tool, UIView *plus);   // src/PlusMenu.xm：InputBar 找到 / 核对加号时调
+void WCGPlusMenuToolLeft(UIView *tool);    // 0.1-4e：输入栏出窗口时调（聊天页已出导航栈 = 清掉记住的 ⊕ 菜单滚动位置）
+void WCGPlusMenuCloseAnimated(void);         // 0.1-4e：收起 ⊕ 菜单（截图发送用）
+BOOL WCGShotSendEnabled(void);               // 0.1-4e src/PlusShot.xm：tag 86 长按截图发送
+void WCGShotMenuShown(UIView *overlay, CGRect cardInOverlay, UIView *tool);
+void WCGShotMenuHiding(void);
+void WCGShotScan(NSString *phase);
 // src/ScrollChase.xm（0.1-4b 第 4 / 5 项）：追到底 / 追到某一行（等懒加载、行高变化），见文件头
 @interface WCGChaseSpec : NSObject
 @property (nonatomic, copy) NSString *slot;            // 同一个 slot 再开 = 旧的停

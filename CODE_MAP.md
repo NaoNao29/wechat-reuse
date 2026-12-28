@@ -1214,3 +1214,32 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - `plus item route title= cls= sel= kind= [ip= ds= cell= gr=类:动作 ctl=类:动作 view=]`（每个标题一次）
 - `plus api dump cls=类<父类 n=N: 方法名…`（每个进程一次，一类一行，长了 `cont:` 续行）
 - 去掉：harvest 后自动弹菜单（`plus menu harvest` 仍记，读面板只在点项时发生）
+
+## 0.1-4e（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4d `891b5d6`）
+依据：截图 IMG_3112 / 3114（设置面板顶栏多一块玻璃胶囊）、IMG_3113（⊕ 菜单滚动条贴右边）、IMG_3115（消息菜单从消息下面那点长出来）、IMG_3116 / 3117（⊕ 菜单 + 想要的最近截图气泡）、
+设备诊断 WCGlow-0.1-4-diag-92a7669da8d8（每个 ⊕ 项都走 SelectAttachmentViewController -OnAttachmentClicked:，AttachmentButton，面板 SelectAttachmentView 16 项 2 页；每个聊天第一次点项 src=harvest 260–345ms）。
+新文件 `src/PlusShot.xm`。新开关 tag 86、新键 `WCGlowShotSend`、新视图 tag 9515 / 9516 / 9517。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 设置面板顶栏的胶囊：**原因是 tag 85 提示液态玻璃的 toast 识别**，不是 0.1-4c 子页玻璃。顶栏是普通 UIView（居中、里面「闹闹」/「外观与玻璃」等 1–16 字标签），早先诊断里有 `toast cand cls=UIView sup=UIView frame={{50, 212}, {340, 56}} text=闹闹`；识别一旦把 "UIView"（微信自己的 toast 也是普通 UIView）记成「认得的 toast 类」，之后所有居中带短标签的 UIView 都被贴一块 h/2 圆角玻璃 = 那块胶囊（主页 / 子页都有）。修：通用 UIKit 类（UI / _UI 开头）不再记成认得的类，每次都要过深底 / 类名判断；插件自己的视图 / 页面（类名或所属视图控制器 WCG 开头）一律跳过（`toast skip own vc=` 记一次）；下一拍判断前再过一遍尺寸 / 祖先。另外 0.1-4c「加号菜单项目」子页的「导航底透明」只在自己弹出、根就是这一页的导航上做（推进别人的导航不碰外层） | Common.xm `WCGToastQuickReject`、`WCGToastConsider`、`WCGToastGenericClass`；Settings.xm `WCGPlusItemsController -viewWillAppear:` | 高 |
+| 2 | ⊕ 菜单滚动条：系统的关掉；自己画 3pt 圆角条，离右 6pt，上下缩进 28（卡片圆角 24 以内），浅色 32% 黑 / 深色 42% 白；滚动时出现（scrollViewDidScroll），停 0.8 秒淡出；拉过头变短；打开时能滚就闪一下 | PlusMenu.xm `WCGPMScrollView -wcgIndUpdate / -wcgIndFlash`、`WCGPMTarget` 滚动代理 | 高 |
+| 3 | 菜单动画（tag 84）：**⊕ 菜单 / 标题菜单** iOS 26 有 `UIGlassContainerEffect`（NSClassFromString + init + setSpacing: 核对，`WCGMakeGlassContainer`）时 = 容器里菜单玻璃（下）+ 来源替身玻璃（上：⊕ 后面 9473 圆玻璃 / 标题胶囊同大小同圆角，里面是 ⊕ 图标 / 标题字快照）；出现 = 菜单玻璃 frame + 圆角从来源那块弹簧长到最终位置（阻尼 0.8 / 0.5s，内容 0.1s 后淡入），像水滴从来源下面分出来，0.5s 后替身 effect=nil 化掉露出真的；收起 = 替身变回玻璃、内容淡出、菜单缩回来源并入（阻尼 1 / 0.4s）、最后一起化掉。没有容器 = 0.1-4d 长出 / 缩回。⊕ / 标题胶囊按下缩到 0.92 弹簧回（`WCGPressAnimSetScale`；⊕ 没有按下动画时装一个）。**消息菜单**（微信自己的视图，不进容器）：来源改成长按那条消息朝菜单那条边（菜单在上 = 消息上沿，在下 = 下沿；x 取消息和面板横向重叠范围里的消息中线），用 setTargetRect 的 view + rect 换算，不再夹在菜单 bounds 里；先 layoutIfNeeded 让「贴近消息」位移做完再算，位移发生在弹簧开始 0.25s 内就按新位置重锚（0.1-4d 的错位 = 先算来源、菜单 frame 后被往下挪）。动画期间那条消息的快照（tag 9517）盖在菜单上面（菜单从消息下面出来），消息和快照一起轻按 0.97 | Common.xm `WCGMakeGlassContainer`、`WCGPressPulse`、`WCGPressAnimSetScale`；PlusMenu.xm `WCGPMShow`、`WCGPMMorph`、`WCGPMMorphHide`、`WCGPMSourceGlassRect`；TitleMenu.xm `onLongPress:` / `dismiss`；Menu.xm `WCGMsgMenuSourceEx`、`WCGMsgMenuSrcProxy`、`WCGMsgMenuReanchor` | 中（容器融合看不到设备效果；消息菜单锚点高） |
+| 4 | ⊕ 菜单开着时别处滑不动：整屏层改 `WCGPMPassView`，hitTest：菜单 / 截图气泡里照常；⊕（来源圆玻璃 ±6）返回 nil 交给 ⊕（再点 = 收起）；别处 = 安排收起（每层一次）+ 返回 nil → 触摸直接落到聊天列表，同一下就能滚。去掉了整屏点按手势 | PlusMenu.xm `WCGPMPassView` | 高 |
+| 5 | ⊕ 菜单滚动位置：收起时存进聊天页根视图的关联对象，下次在同一个聊天页实例里打开放回（夹在范围里）；输入栏出窗口且聊天页已不在导航栈里 = 清掉（被别的页盖住不清） | PlusMenu.xm `WCGPMSaveOffset`、`WCGPlusMenuToolLeft`（InputBar.xm `didMoveToWindow` 调） | 高 |
+| 6 | 收藏表情页底部模糊升高：系统 bottom edge（UIScrollEdgeElementContainerInteraction）原来挂在 MMInputToolView 上，设备上它是整屏高（{0,0,440,956}），里面子视图一伸上来模糊就跟着升高。现在挂输入栏这一行的容器（胶囊往上、在输入栏里、高 ≤ 160 的最高祖先 = InputToolContainerView），换宿主时 removeInteraction: 旧的；变体模糊路底部上沿夹到这一行顶 − 40；键盘 DidChangeFrame / DidHide 也重算 | ChatGlass.xm `WCGCGEdgeBlurUpdate`、`WCGCGBotClampLog`、`WCGCGBotKeyboardObserve` | 中（宿主换到容器后系统是否照样画需要上机看） |
+| 7 | 新开关「长按截图发送」（tag 86，默认关，依赖 81）：⊕ 菜单开着（0 / 0.15 / 0.4 / 0.8 / 1.3s）和读面板时，运行时找微信的最近截图建议（本 scene 所有窗口、不是我们的、不在消息 cell 里、可见的竖长 UIImageView，往上到 ≤ 0.6×0.5 屏的最大祖先），找到：一次性 `shot dump` / `shot api dump`（只读名字），微信那块透明（收起后它出了窗口 / 10 秒后换回），⊕ 菜单左上方我们的玻璃气泡（图 84pt 宽、圆角 11，尾巴朝下；iOS 26 容器里一块转 45° 的小玻璃融成尾巴，旧系统遮罩画三角）+ 右边竖「原图」胶囊（点了切换，绿勾）。长按图 0.35s = 中等震动 → 触发微信那块自己的点按手势 / 控件 → 收菜单；1.5s 内出新页面且有「发送」控件：原图选了就点页面里标题含「原图」的控件（没选中才点），再点「发送」；没有「原图」控件 / 没出预览 = `shot original unsupported`，照常发 | src/PlusShot.xm；Settings.xm 行；PlusMenu.xm 调 `WCGShotMenuShown` / `WCGShotMenuHiding` / `WCGShotScan` | 低（微信在我们菜单这条路上会不会出这个建议没证实，要看 `shot found` / `shot none`） |
+| 8 | 第一次点项闪：菜单出来后下一拍「预读」：重放微信开面板（不带动画）→ 同一拍 layoutIfNeeded → 找面板 / 读项 → 收起，这一拍不提交屏幕 = 看不到（mode=sync）；同一拍没建好 → 把 SelectAttachmentView（设备证实的类名）设 alpha 0，每 0.05s 再找（mode=async），找面板 / 看收没收时把我们设的透明当 1，收好后换回。开收面板前记聊天表格 contentOffset，收好后内容没变就放回。键盘开着不预读（点项时再读，同样不截图）。预读在跑时点项 = 排队，读完马上触发。**不再截图盖住**（删了 WCGPMSnapNow / 截图层逻辑） | PlusMenu.xm `WCGPMPrewarmIfNeeded`、`WCGPMHarvestRun`、`WCGPMHarvestStep(…sync)`、`WCGPMHidePanelsIn` / `WCGPMRestorePanels`、`WCGPMTableSave/Restore` | 中高（sync 能不能在同一拍读到要看 `plus prewarm … mode=`） |
+
+### 0.1-4e 诊断前缀
+- `toast skip own vc=…`（每个类一次）
+- `plus menu outside pass pt=`（前 3 次）、`plus menu offset restored` / `plus menu offset cleared`（一次）
+- `plus prewarm ok=0|1 ms= mode=sync|async n= [collapsed=] [why=]`（≤30）、`plus prewarm ok=0 ms=0 mode=skip why=kb`（一次）、`plus prewarm table offset restored`（一次）
+- `menu morph type=plus|title|msg container=0|1 anchor=…`（每种一次；msg 带 src= / win=）、`msg menu spring reanchor`（一次）
+- `bottom glass clamp from=<类>@<y> to=<y>`（变了才记，≤20）
+- `shot found phase= cls= routes=`、`shot none phase=menu|nospace`、`shot dump …`（一次）、`shot api dump cls=…`（一次）、`shot route cls= sel= kind= ok= orig=`（≤20）、`shot original via=preview … | unsupported (…)`、`shot sent via=preview|direct …`
+
+### 0.1-4e 风险
+- 容器融合、玻璃 frame / cornerRadius 动画在 iOS 26/27 上的观感没上机；没有容器的系统走旧动画。
+- 底部系统模糊换到 InputToolContainerView 后如果系统不画（像 0.1-2j 空容器那次），`edge blur bot sys` 后面会看不到效果，需要退回。
+- 截图发送完全取决于微信是否在我们的路上建出最近截图建议；原图只走预览页里的「原图」控件。

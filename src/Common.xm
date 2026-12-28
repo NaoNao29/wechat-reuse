@@ -639,13 +639,19 @@ static BOOL WCGToastDarkBg(UIView *v, NSString **bgOut) {
     }
     return NO;
 }
+static BOOL WCGToastQuickReject(UIView *v);
+// 0.1-4e 第 1 项：通用 UIKit 类（UIView / UIVisualEffectView…）不当「认得的 toast 类」记，每次都要过深底 / 类名判断；
+//   之前微信 toast 是普通 UIView 时 "UIView" 被记住 → 之后任何居中、带短标签的 UIView 都被贴玻璃（设置面板顶栏那块胶囊就是这么来的）。
+static BOOL WCGToastGenericClass(NSString *cn) { return [cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"]; }
 static void WCGToastConsider(UIView *v) {
     if (!WCGToastGlassEnabled() || !v.window || [v viewWithTag:kWCGTagToastGlass]) return;
+    if (WCGToastQuickReject(v)) return;   // 0.1-4e：下一拍再核一次（尺寸 / 祖先可能变了）
     UIWindow *w = v.window;
     CGRect r = [v convertRect:v.bounds toView:nil];
     if (fabs(CGRectGetMidX(r) - CGRectGetMidX(w.bounds)) > 24) return;
     NSString *cls = NSStringFromClass(object_getClass(v));
-    BOOL known = [gWCGToastClasses containsObject:cls];
+    BOOL generic = WCGToastGenericClass(cls);
+    BOOL known = !generic && [gWCGToastClasses containsObject:cls];
     NSString *text = WCGToastLabelText(v, 0);
     if (!text) return;
     NSString *bg = @"-";
@@ -665,7 +671,7 @@ static void WCGToastConsider(UIView *v) {
         WCGDiagLog([NSString stringWithFormat:@"toast dump cls=%@ sup=%@ win=%@ frame=%@ text=%@ bg=%@ r=%.1f hint=%d subs=%@", cls, v.superview ? NSStringFromClass(object_getClass(v.superview)) : @"-", NSStringFromClass(object_getClass(w)), NSStringFromCGRect(r), text, bg, v.layer.cornerRadius, hint, sub]);
     }
     if (!gWCGToastClasses) gWCGToastClasses = [NSMutableSet set];
-    [gWCGToastClasses addObject:cls];
+    if (!generic) [gWCGToastClasses addObject:cls];
     CGFloat rad = v.layer.cornerRadius > 1 ? v.layer.cornerRadius : v.bounds.size.height / 2.0;
     for (UIView *x in v.subviews) if (x.layer.cornerRadius > 1 && x.bounds.size.width >= v.bounds.size.width * 0.6) { rad = x.layer.cornerRadius; x.backgroundColor = [UIColor clearColor]; }
     WCGToastGlassify(v, MIN(rad, v.bounds.size.height / 2.0));
@@ -681,6 +687,17 @@ static BOOL WCGToastQuickReject(UIView *v) {
     for (UIView *x = v; x && k < 10; x = x.superview, k++) {
         if (x.tag >= 9400 && x.tag <= 9999) return YES;   // 我们的视图
         if ([x isKindOfClass:[UITableViewCell class]] || [x isKindOfClass:[UICollectionViewCell class]] || [x isKindOfClass:[UINavigationBar class]]) return YES;
+    }
+    // 0.1-4e 第 1 项：插件自己的页面 / 视图（类名 WCG 开头，或属于 WCG 开头的视图控制器：设置悬浮面板首页 / 子页 / 加号菜单项目…）一律不碰
+    k = 0;
+    for (UIView *x = v; x && k < 40; x = x.superview, k++) {
+        NSString *cn = NSStringFromClass(object_getClass(x));
+        UIResponder *nr = x.nextResponder;
+        NSString *vn = [nr isKindOfClass:[UIViewController class]] ? NSStringFromClass(object_getClass(nr)) : nil;
+        if ([cn hasPrefix:@"WCG"] || [vn hasPrefix:@"WCG"]) {
+            WCGDiagOnChange([NSString stringWithFormat:@"toast skip own vc=%@", vn ?: cn], nil);
+            return YES;
+        }
     }
     return NO;
 }
@@ -715,7 +732,7 @@ static char kWCGPressTargetsKey, kWCGPressInstalledKey;
 @interface WCGPressAnim : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
 @end
-static char kWCGPressDownKey, kWCGPressGRKey;
+static char kWCGPressDownKey, kWCGPressGRKey, kWCGPressScaleKey;
 static void WCGPressSet(UIView *trigger, BOOL down);
 // 0.1-2e 第 1 项：按下后抬起事件可能没来（按钮被微信换图 / 挪走 / 手势被别的手势抢走），缩放动画 fillMode forwards 不移除 → 卡在 0.9。
 // 按下后每 0.3 秒看一次：控件不在跟踪也不高亮、我们的手势不在 Began/Changed、或已不在窗口上 → 当抬起处理（最多 10 秒）。
@@ -747,7 +764,9 @@ static void WCGPressSet(UIView *trigger, BOOL down) {
         if (![t isKindOfClass:[UIView class]]) continue;
         CALayer *l = t.layer;
         CATransform3D model = l.transform;
-        CATransform3D to = down ? CATransform3DScale(model, 0.9, 0.9, 1) : model;
+        NSNumber *scN = objc_getAssociatedObject(trigger, &kWCGPressScaleKey);   // 0.1-4e：可按按钮设（⊕ / 标题胶囊 0.92），没设 = 0.9
+        CGFloat sc = scN ? scN.doubleValue : 0.9;
+        CATransform3D to = down ? CATransform3DScale(model, sc, sc, 1) : model;
         CATransform3D from = l.presentationLayer ? l.presentationLayer.transform : model;
         if (!down && !t.window) { [l removeAnimationForKey:@"wcgPress"]; continue; }   // 0.1-2e：不在窗口上直接拿掉
         if (down) {
@@ -794,6 +813,42 @@ static void WCGPressSet(UIView *trigger, BOOL down) {
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
 @end
+void WCGPressAnimSetScale(UIView *trigger, CGFloat scale) {
+    if (trigger) objc_setAssociatedObject(trigger, &kWCGPressScaleKey, @(scale), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+BOOL WCGPressAnimInstalled(UIView *trigger) { return trigger && objc_getAssociatedObject(trigger, &kWCGPressInstalledKey) != nil; }
+// 0.1-4e 第 3 项：来源「按一下」：缩到 scale（0.09 秒）再弹簧回来（只加动画，模型值不动）
+void WCGPressPulse(UIView *v, CGFloat scale) {
+    CALayer *l = v.layer;
+    if (!l || !v.window) return;
+    CATransform3D model = l.transform;
+    CATransform3D to = CATransform3DScale(model, scale, scale, 1);
+    CABasicAnimation *dn = [CABasicAnimation animationWithKeyPath:@"transform"];
+    dn.fromValue = [NSValue valueWithCATransform3D:model]; dn.toValue = [NSValue valueWithCATransform3D:to];
+    dn.duration = 0.09; dn.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    dn.fillMode = kCAFillModeForwards; dn.removedOnCompletion = NO;
+    CASpringAnimation *up = [CASpringAnimation animationWithKeyPath:@"transform"];
+    up.fromValue = [NSValue valueWithCATransform3D:to]; up.toValue = [NSValue valueWithCATransform3D:model];
+    up.mass = 1; up.stiffness = 500; up.damping = 0.62 * 2 * sqrt(500.0);
+    up.beginTime = 0.09; up.duration = MIN(0.55, up.settlingDuration);
+    CAAnimationGroup *g = [CAAnimationGroup animation];
+    g.animations = @[dn, up];
+    g.duration = up.beginTime + up.duration;
+    [l addAnimation:g forKey:@"wcg.pulse"];
+}
+// 0.1-4e 第 3 项：iOS 26 UIGlassContainerEffect（公开 API，运行时核对类 / init / spacing）：里面的玻璃靠近时融合、离开时分离；没有 = nil
+UIVisualEffectView *WCGMakeGlassContainer(CGFloat spacing) {
+    Class c = NSClassFromString(@"UIGlassContainerEffect");
+    if (!c || !WCGLiquidGlassEffect()) return nil;
+    id eff = nil;
+    @try { eff = [[c alloc] init]; } @catch (__unused NSException *e) { eff = nil; }
+    if (![eff isKindOfClass:[UIVisualEffect class]]) return nil;
+    SEL ss = NSSelectorFromString(@"setSpacing:");
+    if ([eff respondsToSelector:ss]) { @try { ((void (*)(id, SEL, CGFloat))objc_msgSend)(eff, ss, spacing); } @catch (__unused NSException *e) {} }
+    UIVisualEffectView *v = [[UIVisualEffectView alloc] initWithEffect:eff];
+    v.backgroundColor = [UIColor clearColor];
+    return v;
+}
 void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets) {
     if (!trigger) return;
     NSPointerArray *pa = [NSPointerArray weakObjectsPointerArray];

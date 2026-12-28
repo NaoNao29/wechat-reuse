@@ -8,6 +8,9 @@ static CGRect gWCGMenuTargetWin = {{0, 0}, {0, 0}};   // 长按目标在窗口�
 static NSTimeInterval gWCGMenuTargetAt = 0;
 static CGFloat gWCGMenuShiftApplied = 0;   // 这次菜单已经挪了多少（挪 frame 不用 transform，不然第二排按钮点不到）
 static char kWCGMenuGlassKey;
+static __weak UIView *gWCGMenuTargetView = nil;   // 0.1-4e：长按的那条消息（setTargetRect:inView: 的 view）和它里面的矩形
+static CGRect gWCGMenuTargetLocal = {{0, 0}, {0, 0}};
+static void WCGMsgMenuReanchor(UIView *cv);
 static char kWCGMenuTintKey;
 // v52：菜单现场图标真正的显示色（从第一个菜单项的图标 tint 读到，
 // 见 WCGStyleMenuContentView）；复用/小丑图标用它来染，跟别的图标一样亮。
@@ -497,6 +500,7 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
                 f.origin.y += delta;
                 contentView.frame = f;
                 gWCGMenuShiftApplied = dy;
+                @try { WCGMsgMenuReanchor(contentView); } @catch (__unused NSException *e) {}   // 0.1-4e：弹簧刚开始时挪了 → 按新位置重算来源
             }
             // 菜单窗口自己记着一份 menuFrame 做点击判定，不同步的话第二排
             // 落在原 frame 外面，点了被当成点外面把菜单关掉（第一排还在里面所以没事）。
@@ -546,21 +550,45 @@ static void WCGMsgMenuApplyPhase(MMMenuContentView *cv, NSString *phase) {
     logged = YES;
     WCGDiagLog([NSString stringWithFormat:@"msg menu apply phase=%@ win=%d", phase, cv.window != nil]);
 }
-// 0.1-4d：来源 = 长按的那条消息（setTargetRect 记下的窗口矩形）朝菜单那一边的「箭头点」：x 夹在菜单宽里，
-//   消息在菜单下面 → 消息上沿（离菜单下边 ≤30pt），在上面 → 消息下沿；大小 = min(消息, 60×30)。没有新鲜的目标 = 菜单中心 24×24。cv 自己 bounds 坐标。
-static CGRect WCGMsgMenuSource(UIView *cv) {
+// 0.1-4e 第 3 项：来源 = 长按的那条消息（setTargetRect 记下的窗口矩形）朝菜单那一边的边：菜单在消息上面 → 消息上沿，在下面 → 消息下沿；
+//   x 在消息和菜单面板横向重叠的范围里取消息中线；大小 = min(消息, 60×24)。不再夹在菜单 bounds 里（0.1-4d 夹住 + 之后菜单 frame 被往下挪，来源跑到消息下面）。
+//   没有新鲜的目标 = 菜单中心 24×24。cv 自己 bounds 坐标。
+static CGRect WCGMsgMenuSourceEx(UIView *cv, NSString **anchorOut) {
     CGRect b = cv.bounds;
     CGRect src = CGRectMake(CGRectGetMidX(b) - 12, CGRectGetMidY(b) - 12, 24, 24);
+    if (anchorOut) *anchorOut = @"center";
     BOOL fresh = gWCGMenuTargetAt > 0 && [NSDate timeIntervalSinceReferenceDate] - gWCGMenuTargetAt < 5 && !CGRectIsEmpty(gWCGMenuTargetWin);
     if (!fresh || !cv.window) return src;
-    CGRect t = [cv convertRect:gWCGMenuTargetWin fromView:nil];
-    CGFloat x = MIN(MAX(CGRectGetMidX(t), CGRectGetMinX(b) + 20), CGRectGetMaxX(b) - 20);
-    CGFloat y;
-    if (CGRectGetMidY(t) >= CGRectGetMaxY(b)) y = MAX(CGRectGetMaxY(b), MIN(CGRectGetMinY(t), CGRectGetMaxY(b) + 30));        // 消息在下面
-    else if (CGRectGetMidY(t) <= CGRectGetMinY(b)) y = MIN(CGRectGetMinY(b), MAX(CGRectGetMaxY(t), CGRectGetMinY(b) - 30));   // 消息在上面
-    else y = MIN(MAX(CGRectGetMidY(t), CGRectGetMinY(b)), CGRectGetMaxY(b));
-    CGFloat w = MAX(MIN(t.size.width, 60), 12), h = MAX(MIN(t.size.height, 30), 12);
+    UIView *tv = gWCGMenuTargetView;
+    CGRect t = (tv.window && !CGRectIsEmpty(gWCGMenuTargetLocal)) ? [tv convertRect:gWCGMenuTargetLocal toView:cv] : [cv convertRect:gWCGMenuTargetWin fromView:nil];
+    UIView *g = objc_getAssociatedObject(cv, &kWCGMenuGlassKey);
+    CGRect pnl = (g && g.superview == cv && !CGRectIsEmpty(g.frame)) ? g.frame : b;
+    CGFloat lo = MAX(CGRectGetMinX(t), CGRectGetMinX(pnl) + 16), hi = MIN(CGRectGetMaxX(t), CGRectGetMaxX(pnl) - 16);
+    CGFloat x = lo <= hi ? MIN(MAX(CGRectGetMidX(t), lo), hi) : MIN(MAX(CGRectGetMidX(t), CGRectGetMinX(pnl) + 16), CGRectGetMaxX(pnl) - 16);
+    BOOL above = CGRectGetMidY(pnl) < CGRectGetMidY(t);   // 菜单在消息上面
+    CGFloat y = above ? CGRectGetMinY(t) : CGRectGetMaxY(t);
+    CGFloat w = MAX(MIN(t.size.width, 60), 12), h = MAX(MIN(t.size.height, 24), 12);
+    if (anchorOut) *anchorOut = above ? @"top" : @"bottom";
     return CGRectMake(x - w / 2.0, y - h / 2.0, w, h);
+}
+static CGRect WCGMsgMenuSource(UIView *cv) { return WCGMsgMenuSourceEx(cv, NULL); }
+// 菜单从消息「下面」出来：动画期间把那条消息的快照放在菜单上面（同一位置，tag 9517），消息和快照一起轻按 0.97，完了快照淡掉
+static void WCGMsgMenuSrcProxy(UIView *cv) {
+    UIView *tv = gWCGMenuTargetView;
+    if (!tv.window || !cv.window || CGRectIsEmpty(gWCGMenuTargetLocal)) return;
+    WCGPressPulse(tv, 0.97);
+    for (UIView *x in [cv.window.subviews copy]) if (x.tag == kWCGTagMsgMenuSrcProxy) [x removeFromSuperview];
+    UIView *snap = [tv resizableSnapshotViewFromRect:gWCGMenuTargetLocal afterScreenUpdates:NO withCapInsets:UIEdgeInsetsZero];
+    if (!snap) return;
+    snap.frame = [tv convertRect:gWCGMenuTargetLocal toView:cv.window];
+    snap.tag = kWCGTagMsgMenuSrcProxy;
+    snap.userInteractionEnabled = NO;
+    [cv.window addSubview:snap];
+    WCGPressPulse(snap, 0.97);
+    __weak UIView *ws = snap;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.42 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.12 animations:^{ ws.alpha = 0; } completion:^(__unused BOOL f) { [ws removeFromSuperview]; }];
+    });
 }
 static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
     if (!cv || !cv.window || !WCGMenuSpringEnabled() || cv.bounds.size.width < 10) return;
@@ -568,8 +596,19 @@ static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
     CFTimeInterval now = CACurrentMediaTime();
     if (at && now - at.doubleValue < 0.5) return;
     objc_setAssociatedObject(cv, &kWCGMenuSpringAtKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    WCGGrowLayerShow(cv, WCGMsgMenuSource(cv));   // 0.1-4d：从长按的消息那里长出来
+    [cv layoutIfNeeded];   // 0.1-4e：先让我们的「贴近消息」位移做完，再按最终位置算来源
+    NSString *anchor = nil;
+    CGRect src = WCGMsgMenuSourceEx(cv, &anchor);
+    WCGGrowLayerShow(cv, src);   // 从长按的消息朝菜单那条边长出来
+    @try { WCGMsgMenuSrcProxy(cv); } @catch (__unused NSException *e) {}
     WCGDiagOnChange([NSString stringWithFormat:@"msg menu spring phase=%@", phase], nil);
+    WCGDiagOnChange(@"menu morph type=msg", [NSString stringWithFormat:@"menu morph type=msg container=0 anchor=%@ src=%@ win=%@", anchor, NSStringFromCGRect(src), NSStringFromCGRect([cv convertRect:src toView:nil])]);
+}
+static void WCGMsgMenuReanchor(UIView *cv) {
+    NSNumber *at = objc_getAssociatedObject(cv, &kWCGMenuSpringAtKey);
+    if (!at || CACurrentMediaTime() - at.doubleValue > 0.25 || ![cv.layer animationForKey:@"wcg.spring"]) return;
+    WCGGrowLayerShow(cv, WCGMsgMenuSource(cv));
+    WCGDiagOnChange(@"msg menu spring reanchor", nil);
 }
 static UIWindow *WCGMsgMenuHostWindow(UIView *cv) {
     UIWindow *best = nil;
@@ -861,6 +900,7 @@ static void WCGMenuWindowHooks(void) {
             }
         }
         if (v && v.window) {
+            gWCGMenuTargetView = v; gWCGMenuTargetLocal = rect;   // 0.1-4e
             gWCGMenuTargetWin = [v convertRect:rect toView:nil];
             gWCGMenuTargetAt = [NSDate timeIntervalSinceReferenceDate];
         }

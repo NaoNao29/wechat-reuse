@@ -1834,6 +1834,24 @@ static void WCGEdgeSystemApply(UIView *host, UITableView *tv, BOOL top) {
         }
     } @catch (__unused NSException *e) {}
 }
+static char kWCGCGEdgeSysHostKey;   // 0.1-4e：系统 bottom edge interaction 现在挂在哪个视图上（WCGWeakBox）
+static void WCGCGBotClampLog(NSString *from, CGFloat fromY, CGFloat toY) {
+    NSString *sig = [NSString stringWithFormat:@"%@|%.0f|%.0f", from, fromY, toY];
+    if (!WCGDiagChanged(@"bgclamp", sig)) return;
+    static int n = 0;
+    if (n++ < 20) WCGDiagLog([NSString stringWithFormat:@"bottom glass clamp from=%@@%.0f to=%.0f", from, fromY, toY]);
+}
+// 0.1-4e 第 6 项：键盘 / 表情面板换高度时也重算一次（输入栏自己的 layoutSubviews 不一定来）
+static void WCGCGBotKeyboardObserve(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    for (NSString *n in @[UIKeyboardDidChangeFrameNotification, UIKeyboardDidHideNotification]) {
+        [[NSNotificationCenter defaultCenter] addObserverForName:n object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+            if (WCGEdgeBlurEnabled() && WCGChatGlassEnabled()) WCGEdgeBlurRefresh();
+        }];
+    }
+}
 static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (!vc.isViewLoaded || !vc.view.window) return;
     if (!WCGEdgeBlurEnabled() || !WCGChatGlassEnabled()) { WCGCGEdgeBlurRemove(vc); return; }
@@ -1865,17 +1883,45 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
     if (P && P.clipsToBounds && P.superview && !P.superview.clipsToBounds && [P.superview isDescendantOfView:tool]) P = P.superview;
     UIView *bot = objc_getAssociatedObject(vc, &kWCGCGEdgeBotKey);
     if (!P || fg.hidden) { [bot removeFromSuperview]; return; }
+    // 0.1-4e 第 6 项：输入栏这一行的容器（胶囊往上、在输入栏视图里、高 ≤ 160：InputToolContainerView）= 底部模糊的上沿依据。
+    //   设备上 MMInputToolView 是整屏高（{0,0,440,956}），系统 bottom edge 挂在它上面时，收藏表情页等子视图一伸上来模糊就跟着升高盖住消息。
+    UIView *barHost = P;
+    while (barHost.superview && barHost.superview != tool && [barHost.superview isDescendantOfView:tool] && barHost.superview.bounds.size.height <= 160) barHost = barHost.superview;
+    if (barHost == tool || barHost.bounds.size.height > 160) barHost = nil;
+    CGFloat barTopIv = barHost ? [barHost convertPoint:CGPointZero toView:iv].y : CGFLOAT_MAX;
     if (!bot) { bot = WCGEdgeBlurMake(); objc_setAssociatedObject(vc, &kWCGCGEdgeBotKey, bot, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     // 0.1-2i：底部容器跟顶部一样挂聊天页视图、表格正上方（原来挂输入栏容器里，系统 bottom edge 没效果；顶部挂法是有效的，照它来）
     if (tA && (bot.superview != iv || [iv.subviews indexOfObject:bot] != [iv.subviews indexOfObject:tA] + 1)) [iv insertSubview:bot aboveSubview:tA];
     // 0.1-2j：底部容器往上伸到胶囊顶再往上 40（系统 effect 只画在表格底边附近，容器只在胶囊下面可能根本不和表格重叠）
     CGFloat y = [fg.superview convertPoint:CGPointMake(0, CGRectGetMinY(fg.frame) - 40) toView:iv].y;
+    if (barHost && y < barTopIv - 40 - 0.5) {   // 0.1-4e：上沿最多到输入栏这一行顶再往上 40
+        WCGCGBotClampLog(@"bot", y, barTopIv - 40);
+        y = barTopIv - 40;
+    }
     CGFloat winBottomInIv = [iv convertPoint:CGPointMake(0, win.bounds.size.height) fromView:nil].y;
     CGFloat h = winBottomInIv - y;
     if (h < 6) { [bot removeFromSuperview]; return; }   // 胶囊贴着屏幕底（键盘 / 面板顶上去时胶囊在上面，这一截在键盘后面）
     WCGSetFrameIfNeeded(bot, CGRectMake(0, y, iv.bounds.size.width, h));
     // 0.1-2k：interaction 挂输入栏本身（胶囊/按钮是它的子视图，系统按子视图形状画；空容器没子视图，底部不画。顶部有效多半是状态栏自动那套）
-    if (WCGEdgeSystemOK(tv)) { BOOL first = !objc_getAssociatedObject(tool, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(tool, tv, NO); [bot removeFromSuperview];
+    if (WCGEdgeSystemOK(tv)) {
+        // 0.1-4e 第 6 项：interaction 挂输入栏这一行的容器（不再挂整屏高的 MMInputToolView），系统模糊的上沿 = 这一行的上沿；换宿主时旧的拿掉
+        UIView *sysHost = barHost ?: tool;
+        WCGWeakBox *hb = objc_getAssociatedObject(vc, &kWCGCGEdgeSysHostKey);
+        UIView *old = hb.view;
+        if (old && old != sysHost) {
+            NSMutableDictionary *om = objc_getAssociatedObject(old, &kWCGEdgeMetaKey);
+            id inter = om[@"sys"];
+            if (inter && [old respondsToSelector:NSSelectorFromString(@"removeInteraction:")]) { @try { ((void (*)(id, SEL, id))objc_msgSend)(old, NSSelectorFromString(@"removeInteraction:"), inter); } @catch (__unused NSException *e) {} }
+            [om removeObjectForKey:@"sys"]; [om removeObjectForKey:@"via"];
+        }
+        if (old != sysHost) {
+            if (!hb) { hb = [WCGWeakBox new]; objc_setAssociatedObject(vc, &kWCGCGEdgeSysHostKey, hb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+            hb.view = sysHost;
+            CGFloat fromY = [(old ?: tool) convertPoint:CGPointZero toView:nil].y, toY = [sysHost convertPoint:CGPointZero toView:nil].y;
+            if (fabs(fromY - toY) > 4) WCGCGBotClampLog(old ? NSStringFromClass([old class]) : @"MMInputToolView", fromY, toY);
+        }
+        BOOL first = !objc_getAssociatedObject(sysHost, &kWCGEdgeMetaKey)[@"sys"]; WCGEdgeSystemApply(sysHost, tv, NO); [bot removeFromSuperview];
+        WCGCGBotKeyboardObserve();
         if (first) WCGDiagLog([NSString stringWithFormat:@"edge blur bot sys frame=%@ tvWin=%@ tvInset=%@ effHid=%@", NSStringFromCGRect([bot convertRect:bot.bounds toView:nil]), NSStringFromCGRect([tv convertRect:tv.bounds toView:nil]), NSStringFromUIEdgeInsets(tv.contentInset), [tv valueForKeyPath:@"bottomEdgeEffect.hidden"]]); }
     else if (WCGEdgeBlurShape(bot, NO)) WCGCGEdgeLog(bot, @"bot", P);
 }

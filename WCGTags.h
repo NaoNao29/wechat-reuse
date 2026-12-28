@@ -83,6 +83,9 @@ enum {
     kWCGTagToastGlass         = 9512,   // 0.1-4b：提示液态玻璃（tag 85）：贴在微信 toast / 我们自己 toast 最底下的玻璃
     kWCGTagOwnToast           = 9514,   // 0.1-4b：插件自己的 toast（WCGShowToast，加在 key window 上；截图盖着时也放在截图上面）
     kWCGTagMenuGhost          = 9513,   // 0.1-4b：消息菜单收起时的弹簧动画替身（菜单的快照，加在主窗口上，动画完拿掉）
+    kWCGTagShotBubble         = 9515,   // 0.1-4e：长按截图发送（tag 86）：⊕ 菜单左上方的最近截图玻璃气泡（加在加号菜单层里）
+    kWCGTagShotOrig           = 9516,   // 0.1-4e：同上，气泡右边的「原图」玻璃胶囊
+    kWCGTagMsgMenuSrcProxy    = 9517,   // 0.1-4e：消息菜单出现时盖在菜单上面的那条消息快照（菜单从它下面出来，动画完拿掉）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

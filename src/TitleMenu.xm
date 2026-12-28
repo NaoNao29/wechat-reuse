@@ -699,7 +699,12 @@ static void WCGTMStart(NSString *act, UIViewController *chat, NSString *room) {
 @property (nonatomic, copy) NSString *room;
 @property (nonatomic, weak) UIViewController *chat;
 @property (nonatomic) CGRect srcRect;   // 0.1-4d：标题胶囊在菜单层坐标里的位置（弹簧 84：从这里长出来 / 缩回这里）
+@property (nonatomic, weak) UIVisualEffectView *wcgMorphPanel, *wcgMorphProxy;   // 0.1-4e：容器模式（分离 / 融合）
+@property (nonatomic, weak) UIView *wcgMorphLabels;
 @end
+// 0.1-4e 第 3 项：标题菜单「分离 / 融合」：容器（UIGlassContainerEffect）里菜单玻璃在下、标题胶囊替身（同大小圆角玻璃 + 标题字快照）在上；
+//   出现 = 菜单玻璃从胶囊那块长到下面的位置（像从胶囊下面分出来），停稳后替身化掉露出真胶囊；收起 = 替身变回玻璃、菜单缩回并入、一起化掉。
+static void WCGTMMorphRows(UIVisualEffectView *panel, CGFloat a) { for (UIView *x in panel.contentView.subviews) x.alpha = a; }
 static char kWCGTitleMenuLPKey;   // 胶囊上：长按手势
 static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页视图）
 
@@ -710,6 +715,23 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
     UIView *ov = self.overlay;
     self.overlay = nil;
     if (!ov) return;
+    UIVisualEffectView *mp = self.wcgMorphPanel;
+    if (mp && [mp isDescendantOfView:ov] && WCGMenuSpringEnabled()) {
+        ov.userInteractionEnabled = NO;
+        UIVisualEffectView *px = self.wcgMorphProxy;
+        UIView *lb = self.wcgMorphLabels;
+        UIVisualEffect *eff = WCGLiquidGlassEffect();
+        if (px && eff) px.effect = eff;
+        lb.alpha = 1;
+        CGRect src = self.srcRect;
+        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ WCGTMMorphRows(mp, 0); } completion:nil];
+        [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            mp.frame = src; mp.layer.cornerRadius = src.size.height / 2.0;
+        } completion:^(__unused BOOL f) {
+            [UIView animateWithDuration:0.14 animations:^{ mp.effect = nil; px.effect = nil; lb.alpha = 0; } completion:^(__unused BOOL f2) { [ov removeFromSuperview]; }];
+        }];
+        return;
+    }
     UIView *panel = nil;
     for (UIView *x in ov.subviews) if ([x isKindOfClass:[UIVisualEffectView class]]) { panel = x; break; }
     if (WCGMenuSpringEnabled() && panel) { ov.userInteractionEnabled = NO; WCGGrowHide(panel, self.srcRect, ^{ [ov removeFromSuperview]; }); return; }   // 0.1-4d：tag 84，缩回标题胶囊
@@ -762,7 +784,17 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
         panel.clipsToBounds = YES;
         panel.layer.cornerRadius = 20;
         panel.layer.cornerCurve = kCACornerCurveContinuous;
-        [ov addSubview:panel];
+        UIVisualEffectView *ctr = WCGMenuSpringEnabled() ? WCGMakeGlassContainer(10) : nil;   // 0.1-4e 第 3 项
+        if (ctr) {
+            ctr.frame = ov.bounds;
+            ctr.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [ov addSubview:ctr];
+            [bgBtn removeFromSuperview];
+            [ctr.contentView addSubview:bgBtn];   // 点外面收起照旧（容器整屏，按钮放进去最底下）
+            [ctr.contentView addSubview:panel];
+        } else [ov addSubview:panel];
+        self.wcgMorphPanel = ctr ? panel : nil;
+        self.wcgMorphProxy = nil; self.wcgMorphLabels = nil;
         for (NSUInteger i = 0; i < items.count; i++) {
             NSArray *it = items[i];
             UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -786,7 +818,45 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
         }
         [root addSubview:ov];
         self.srcRect = pf;
-        if (WCGMenuSpringEnabled()) WCGGrowShow(panel, pf);   // 0.1-4d：tag 84，从标题胶囊长出来（不加暗层）
+        if (ctr) {
+            UIVisualEffectView *px = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
+            px.frame = pf;
+            px.layer.cornerRadius = pf.size.height / 2.0;
+            px.layer.cornerCurve = kCACornerCurveContinuous;
+            px.clipsToBounds = YES;
+            px.userInteractionEnabled = NO;
+            [ctr.contentView addSubview:px];
+            UIView *lb = [[UIView alloc] initWithFrame:px.bounds];
+            lb.userInteractionEnabled = NO;
+            NSMutableArray *q = [NSMutableArray arrayWithObject:pill];
+            NSUInteger qi = 0;
+            while (qi < q.count && qi < 60) {
+                UIView *x = q[qi++];
+                if (x.hidden || x.alpha < 0.01) continue;
+                if ([x isKindOfClass:[UILabel class]]) {
+                    UIView *sn = [x snapshotViewAfterScreenUpdates:NO];
+                    if (sn) { sn.frame = [x convertRect:x.bounds toView:pill]; [lb addSubview:sn]; }
+                    continue;
+                }
+                [q addObjectsFromArray:x.subviews];
+            }
+            [px.contentView addSubview:lb];
+            self.wcgMorphProxy = px; self.wcgMorphLabels = lb;
+            panel.frame = pf; panel.layer.cornerRadius = pf.size.height / 2.0;
+            WCGTMMorphRows(panel, 0);
+            [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+                panel.frame = mf; panel.layer.cornerRadius = 20;
+            } completion:nil];
+            [UIView animateWithDuration:0.22 delay:0.1 options:UIViewAnimationOptionAllowUserInteraction animations:^{ WCGTMMorphRows(panel, 1); } completion:nil];
+            __weak UIVisualEffectView *wpx = px; __weak UIView *wlb = lb, *wov = ov;
+            __weak WCGTitleMenuCtl *wself = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!wov || wself.overlay != wov) return;
+                [UIView animateWithDuration:0.18 animations:^{ wpx.effect = nil; wlb.alpha = 0; }];
+            });
+            WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=1 anchor=%@", NSStringFromCGRect(pf)]);
+        } else if (WCGMenuSpringEnabled()) { WCGGrowShow(panel, pf);   // 0.1-4d：tag 84，从标题胶囊长出来（不加暗层）
+            WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=0 anchor=%@", NSStringFromCGRect(pf)]); }
         else {
             ov.alpha = 0;
             panel.transform = CGAffineTransformMakeScale(0.9, 0.9);
@@ -806,6 +876,7 @@ void WCGTitleMenuAttach(UIView *pill, UIViewController *vc) {
     WCGWeakBox *box = objc_getAssociatedObject(pill, &kWCGTitleMenuVCKey);
     if (!box) { box = [WCGWeakBox new]; objc_setAssociatedObject(pill, &kWCGTitleMenuVCKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     box.view = vc.view;
+    WCGPressAnimSetScale(pill, 0.92);   // 0.1-4e 第 3 项：标题胶囊按下 0.92（按下动画是 ChatGlass 装的）
     if (objc_getAssociatedObject(pill, &kWCGTitleMenuLPKey)) return;
     UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[WCGTitleMenuCtl shared] action:@selector(onLongPress:)];
     lp.minimumPressDuration = 0.45;

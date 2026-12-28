@@ -804,7 +804,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 - (void)didMoveToWindow {
     %orig;
     @try {
-        if (!self.window) return;
+        if (!self.window) { @try { WCGPlusMenuToolLeft(self); } @catch (__unused NSException *e) {} return; }   // 0.1-4e 第 5 项：离开聊天页清 ⊕ 菜单滚动位置
         // v35：给输入框装平滑光标（SmoothCursor 风格，光标平滑滑动），
         // 跟「+」按钮无关，放前面，免得按钮没找到就直接 return 跳过了。
         // v36：输入框可能还没建好，0.5 秒后再试一次（Setup 自带去重，重复调没事）。

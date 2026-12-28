@@ -583,6 +583,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             // 0.1-4b：加号菜单里显示哪些、什么顺序（第一次在聊天里点加号读到微信面板后才有）
             @{@"k": @"nav", @"t": @"加号菜单项目", @"i": @"list.number", @"c": green, @"sel": @"wcgOpenPlusMenuItems",
               @"detail": ^NSString * { NSUInteger n = WCGPlusMenuSavedOrder().count, h = WCGPlusMenuHiddenSet().count; return n ? (h ? [NSString stringWithFormat:@"%lu 项 · 隐藏 %lu", (unsigned long)n, (unsigned long)h] : [NSString stringWithFormat:@"%lu 项", (unsigned long)n]) : @"未读取"; }},
+            // 0.1-4e：截图后点 ⊕，把微信的最近截图建议放到菜单左上方（玻璃气泡 + 原图），长按图片发送；依赖 81，默认关
+            @{@"k": @"sw", @"t": @"长按截图发送", @"i": @"photo.badge.arrow.down", @"c": green, @"tag": @86, @"key": kWCGKeyShotSend, @"on": ^BOOL { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyShotSend]; },
+              @"dep": ^BOOL { return WCGPlusMenuEnabled(); }},
             @{@"k": @"sw", @"t": @"双指长按打开设置", @"i": @"hand.point.up.left.and.text", @"c": green, @"tag": @67, @"key": kWCGKeyTwoFingerPanel, @"on": ^BOOL { return WCGTwoFingerPanelEnabled(); }},   // 0.1-2k 第 6 项，默认关
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
             @{@"k": @"sw", @"t": @"加号下滑换行", @"i": @"arrow.turn.down.left", @"c": green, @"tag": @73, @"key": kWCGKeyEmojiSwipeNewline, @"on": ^BOOL { return WCGEmojiSwipeNewlineEnabled(); }},   // 0.1-2s 表情按钮下滑换行 → 0.1-2t 挪到加号、挪进「手势」（键 / tag 不变，已开的照旧开），默认关：在加号上往下滑 = 输入框光标处插一个换行（不发送）
@@ -2714,7 +2717,9 @@ NSString *WCGSwitchStatesString(void) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.navigationController.view.backgroundColor = [UIColor clearColor];   // 0.1-4c：自己弹出的导航不垫白底（推进来的不动外层）
+    // 0.1-4c：自己弹出的导航不垫白底。0.1-4e：只动「我们自己弹出、根就是这一页」的导航；推进别人的导航（微信设置 / 悬浮面板）时外层一概不碰
+    UINavigationController *nav = self.navigationController;
+    if (nav && nav.viewControllers.firstObject == self && nav.presentingViewController) nav.view.backgroundColor = [UIColor clearColor];
 }
 - (void)wcgEmptyState {
     UIView *bg = [[UIView alloc] initWithFrame:self.tableView.bounds];

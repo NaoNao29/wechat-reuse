@@ -121,3 +121,4 @@
 #define kWCGKeyToastGlass                   @"WCGlowToastGlass"             // 0.1-4b：tag 85，提示液态玻璃（微信自己的深色 toast + 插件自己的 toast 换液态玻璃），默认关
 #define kWCGKeyPlusMenuOrder                @"WCGlowPlusMenuOrder"          // 0.1-4b：加号菜单项顺序（标题数组；第一次读到微信面板后存，新项追加在后面）
 #define kWCGKeyPlusMenuHidden               @"WCGlowPlusMenuHidden"         // 0.1-4b：加号菜单里隐藏的项（标题数组）
+#define kWCGKeyShotSend                     @"WCGlowShotSend"               // 0.1-4e：tag 86，长按截图发送（⊕ 菜单开着时把微信的最近截图建议挪到菜单左上方，长按发送 + 原图开关），默认关
