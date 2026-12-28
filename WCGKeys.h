@@ -52,6 +52,7 @@
 #define kWCGKeySearchPanel                  @"WCGlowSearchPanel"
 #define kWCGKeySearchPanelAnim              @"WCGlowSearchPanelAnim"
 #define kWCGKeySearchPanelRadius            @"WCGlowSearchPanelRadius"
+#define kWCGKeySearchZoomGuard              @"WCGlowSearchZoomGuard"     // 0.1-4j 第 1 项：原生缩放面板试过但没走完（上次进程中途退出）= 以后不再试
 #define kWCGKeySearchPanelSwipeBack         @"WCGlowSearchPanelSwipeBack"
 #define kWCGKeySmoothCursorEnabled          @"WCGlowSmoothCursorEnabled"
 #define kWCGKeySortDiag                     @"WCGlowSortDiag"   // 0.1-2n：不再写；%ctor 清掉存过的值

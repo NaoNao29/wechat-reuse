@@ -230,6 +230,18 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
             // r9：照原样不带动画弹出，聊天页截图挪到面板下面垫着，再改成面板样子
             // r18：截图一直盖在窗口最上面（原生横向滑入看不到），Restyle 开始打开动画时才和暗层一起淡出；键盘等动画完
             WCGSearchFocusHoldStart(vc);
+            // 0.1-4j 第 1 项：系统 sheet + 从 🔍 zoom（设不上 = 下面原来的面板）
+            BOOL zoom = NO;
+            @try { zoom = WCGSearchNativeZoomPrepare(vc); } @catch (__unused NSException *e) { zoom = NO; }
+            if (zoom) {
+                %orig(vc, YES, ^{
+                    if (completion) completion();
+                    WCGSearchSheetRestyleZoom(wvc);
+                });
+                gWCGSearchShown = YES;
+                WCGSearchWatch(2000);
+                return;
+            }
             %orig(vc, NO, ^{
                 if (completion) completion();
                 UIView *cover = gWCGSearchCover;
@@ -295,6 +307,30 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
     // r3：点「取消」关搜索页：不带动画关掉，同一刻直接回聊天页，不再露出过渡页
     if (gWCGSearchShown && info && (self == info || self == info.navigationController || self == info.presentedViewController)) {
         UIViewController *sv = gWCGSearchSheetVC;
+        // 0.1-4j 第 1 项：系统 sheet：带动画关（系统缩回 🔍 替身），关完越过群详情回聊天页（聊天截图一直在 sheet 下面）
+        if (gWCGSearchSheetZoom && sv && sv.view.window && !sv.isBeingDismissed) {
+            UIViewController *pr = sv.presentingViewController;
+            UINavigationController *pn = [pr isKindOfClass:[UINavigationController class]] ? (UINavigationController *)pr : pr.navigationController;
+            if (!pn) pn = info.navigationController;
+            __weak UINavigationController *wpn = pn;
+            gWCGSearchShown = NO;
+            gWCGSearchPreClosed = NO;
+            WCGSearchSheetZoomWillDismiss(sv);
+            __block BOOL landed = NO;
+            void (^land)(void) = ^{
+                if (landed) return;
+                landed = YES;
+                WCGSearchCloseToChatNav(wpn, @"search sheet zoom dismiss: back to chat");
+            };
+            static int zn = 0;
+            if (zn++ < 10) WCGDiagLog([NSString stringWithFormat:@"search sheet zoom dismiss anim=%d", animated]);
+            %orig(YES, ^{
+                if (completion) completion();
+                land();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (!landed) WCGDiagLog(@"search zoom close land fallback"); land(); });
+            return;
+        }
         if (gWCGSearchSheet && sv && sv.view.superview) {
             // r9：面板自己往下收，收完不带动画关掉，再越过群详情回聊天页（聊天页截图一直垫在下面）
             // r18：截图在 SlideOut 一开始就垫到暗层/面板正下面（WCGSearchCloseUnderlay），这里不再先盖到窗口最上面（会把收起动画整个挡住）

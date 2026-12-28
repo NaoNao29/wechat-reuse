@@ -1354,3 +1354,27 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 系统菜单：标题胶囊里的玻璃按钮和我们的导航容器不融合（胶囊放回浮层）；⊕ 透明宿主按钮弹的菜单 morph 来源是透明的圆（看起来可能只是从 ⊕ 位置出来）；iOS < 17.4 没 performPrimaryAction = 一直我们的菜单。
 - 序号直接调：微信若在没建过面板的输入栏里 didSelectAttachmentAtIndex: 不做事 → 0.8 秒后兜底，这个标题这次进程就不再试序号。
 - 重置只认 1 秒内刚按过的那块：别处原因卡住的玻璃（不是我们按出来的）不再被顺手清掉。
+
+## 0.1-4j（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4i `25990ad`）
+依据：0.1-4i 三段录屏（⊕ 菜单：只有点外面关时和来源融合，点 ⊕ 开 / 关、长按标题开时来源玻璃处在系统按下（抬起 / 放大）状态，不融合；标题菜单仍从胶囊下面滑出来；
+搜索面板从 🔍 长出是一块独立形状、关后右胶囊白块 / 只剩头像（0.1-4i 换新玻璃看得见）、按 🔍 有白圈、胶囊还会卡在高亮）。新键 `WCGlowSearchZoomGuard`（内部用，没有设置行）。没有新开关、新 tag。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 搜索面板 = 系统 sheet：微信从（看不见的）群详情页弹搜索页前，`WCGSearchNativeZoomPrepare` 在 @try 里设 pageSheet + 自定义 detent（= 原面板高度，最多 最大值 − 1，iOS 26 保持浮起玻璃）+ prefersGrabberVisible + `preferredTransition = [UIViewControllerTransition zoomWithOptions:sourceViewProvider:]`（运行时核对类 / 选择子；UIZoomTransitionOptions.interactiveDismissShouldBegin = NO）+ modalInPresentation（下拉 = 系统回弹 → `presentationControllerDidAttemptToDismiss:` → `WCGSearchSheetCloseAll` → 带动画关 = 缩回 🔍；原 delegate 转发）。带动画弹出，弹完 `WCGSearchSheetRestyleZoom` 只做内容（取消→✕、清底色、自己的搜索胶囊、聚焦；没有我们的玻璃 / 暗层 / 拖动条 / 下拉手势 / 开关动画 / 右滑关；ApplyFrame 不写 frame；PanelRect 在 sheet 里 = 搜索页那块）。关（✕ / 取消 / 下拉）：dismiss hook 新分支收键盘 → `%orig(YES)`（系统缩回）→ 完成回调 `WCGSearchCloseToChatNav`（1.5 秒保底）。来源：聊天页这时被群详情页盖住不在窗口里 → 用窗口里聊天截图（gWCGSearchCover，sheet 下面）上 🔍 那块的裁图当替身（同位置、圆角），截图不再每帧提到最上面。r7 设 pageSheet 抛过 UIKit 异常：异常 → 样式换回、走原来的面板；试之前写 guard = 1、弹完清掉，中途闪退过 → 以后 why=prevcrash 不再试（删 `WCGlowSearchZoomGuard` 重置）。没 API / 没来源（4 秒内没点玻璃 🔍）/ 异常 = 0.1-4i 原面板 | SearchSheet.xm `WCGSearchNativeZoomPrepare`、`WCGSearchSheetRestyleZoom`、`WCGSearchSheetZoomWillDismiss`、`WCGSearchZoomDelegate`、`WCGSearchSheetPanelRect`、`WCGSearchSheetApplyFrame`、`WCGSearchSheetPreClose`；UIKitHooks.xm present / dismiss | 低中（WCSearchController 能不能设 pageSheet 只有设备知道；看 `search sheet native zoom=`） |
+| 2 | 右胶囊玻璃静态：不可交互、不挪按钮进玻璃（`WCGGlassMakeStatic`：放回原父视图、移出可交互表），0.1-4i 整块换新（`WCGChatRightCapRenew` / `WCGCGRightCapRenewOv`）和它的所有调用删掉（点 🔍 / … / 重置 / 面板关后）。按下：🔍 / 头像（…）各自 0.92，目标 = 胶囊 + 玻璃（同中心，不漂）；白层全关（`WCGPressAnimNoHighlightAll`）；两个 UIButton isa 换 `WCGNoHLButton`（setHighlighted 永远 NO = 系统按钮不压暗）+ 高亮图 = 普通图 + adjustsImageWhenHighlighted NO | ChatGlass.xm `WCGCGRightCapStatic`、`WCGCGGlassSync`；Common.xm `WCGGlassMakeStatic`、`WCGButtonNoHighlight`、`WCGPressAnimNoHighlightAll`、`WCGGlassResetSoon` | 高 |
+| 3 | 菜单开 / 关前先结束来源玻璃的按下：`WCGGlassMorphHold(glass, src, mode, after)` 把效果换成不可交互的玻璃（还在容器里），after 秒后换回可交互；期间 MakeInteractive / Reassert / 0.1-4i 重置都跳过它、也不算「刚按过的」。⊕：开（`WCGPMShow`，0.6 秒）/ 关（`WCGPMAnimateOut`，融合 / 不融合都 0.6 秒）；标题：长按开（3 秒保底，手指抬起 → 0.3 秒后换回）/ 融合关（0.6 秒）。菜单玻璃插在来源玻璃**上面**（不再从下面钻出来），开 = 从来源那块长出来（0.1-4i grow），关 = 缩回：不融合时也不看 tag 84 一律缩回来源（⊕ 缩回圆玻璃那块，不再淡出缩 0.6；标题缩回胶囊，不再淡出） | Common.xm `WCGGlassMorphHold`、`gWCGMorphHeld`；PlusMenu.xm `WCGPMShow`、`WCGPMAnimateOut`、`kPMSrcGlassHoldKey`、`kPMSrcKey`（= srcG）；TitleMenu.xm `onLongPress:`、`dismiss`、`gTMHoldGlass` | 中（换效果能否立刻结束系统按下要上机看） |
+| 4 | 常驻容器融合距离：导航栏（9518）/ 底栏（9478，⊕ 菜单融合也在它里面；标题菜单在导航栏那个）建成 14（`kWCGBarGlassSpacingWant`）；每次布局 `WCGGlassCtrTuneSpacing` 量容器里看得见的玻璃两两最小间隙（bounds + center，不算按下缩放；跳过 ⊕ 菜单玻璃 tag 1），间隙 > 14 用 14，否则 max(0, floor(间隙) − 1)；值变了才换新的 UIGlassContainerEffect；融合中不改。新消息胶囊容器仍 4 | Common.xm `WCGGlassCtrTuneSpacing`；ChatGlass.xm `WCGCGGlassSync`、导航容器创建；SearchChatEmbed.xm `WCGInCtrContent`、`WCGChatInputGlassApplyEx` | 中高（底栏按钮间隙可能 < 14 → 自动降，日志给实际值） |
+
+### 0.1-4j 诊断前缀
+- `search sheet native zoom=1|0 detent= [why=noapi|ios|prevcrash|nosrc|nowin|style|nosheet|notr|exc:<name>|nocontainer]`（变了才记）、`search sheet zoom frame= container=`、`search sheet zoom dismiss anim=`（≤10）、`search sheet zoom drag close`（≤10）、`search zoom close land fallback`、`search open focus after zoom`
+- `rightcap glass mode=static inter=0 adopted=`（一次）
+- `menu morph src=plus|title pressed_end=0|1 inCtr=0|1 mode=fusion|frame|fusion-close|frame-close|lift`（每种一次）
+- `glass ctr spacing nav= bottom= menu= minGap=nav:,bottom: want=14`（一次，两边都量到或 4 秒后）、`glass ctr spacing change who= from= to= minGap=`（变了才记）
+- 删掉：`rightcap glass renew …`
+
+### 0.1-4j 风险
+- 搜索 sheet：WCSearchController 设 pageSheet 若在弹出过程中（不是设属性那一刻）才抛异常 → 那次会闪退，下次起 guard 生效走旧面板。sheet 里微信搜索页的布局（搜索栏高度、我们 ✕ / 胶囊位置）按 sheet 坐标重算，没上机；键盘弹起时系统会把自定义高度的 sheet 往上推（和旧面板不完全一样）。🔍 替身是截图裁图：缩放时截图上原来的 🔍 还在（替身被系统藏起时露出来）。不在 zoom 模式时一切照 0.1-4i。
+- 右胶囊没有系统果冻了（要的就是这个）。
+- 来源玻璃 morph 期间不可交互：0.6 秒内再点 ⊕ 没有系统果冻（点按照常）。
+- 容器 spacing 降到很小（底栏）时菜单融合只靠「从来源那块长出来」的重叠。

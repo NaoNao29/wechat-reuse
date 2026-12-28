@@ -208,7 +208,9 @@ UIView *gWCGSearchSubBg = nil;
 CGFloat gWCGSearchSubOY = 0;
 BOOL gWCGSearchSubOYSet = NO;
 static BOOL gWCGSearchSheetOYSet = NO;
+BOOL gWCGSearchSheetZoom = NO;   // 0.1-4j 第 1 项
 CGRect WCGSearchSheetPanelRect(UIView *c) {
+    if (gWCGSearchSheetZoom && c && c == gWCGSearchSheetVC.view.superview) return gWCGSearchSheetVC.view.frame;   // 0.1-4j：系统 sheet 里 = 搜索页自己那块
     UIEdgeInsets sa = c.window ? c.window.safeAreaInsets : c.safeAreaInsets;
     CGFloat top = MAX(20, sa.top) + 4;
     CGFloat W = c.bounds.size.width, H = c.bounds.size.height;
@@ -707,7 +709,7 @@ static void WCGSearchSheetOpenPrep(UIViewController *vc) {
 @end
 static void WCGSearchSheetApplyFrame(UIViewController *vc) {
     UIView *v = vc.view, *c = v.superview;
-    if (!v || !c) return;
+    if (!v || !c || gWCGSearchSheetZoom) return;   // 0.1-4j：系统 sheet 管位置 / 圆角
     if (!CGAffineTransformIsIdentity(v.transform)) return;
     CGRect P = WCGSearchSheetPanelRect(c);
     CGFloat R = WCGSearchSheetRadius();
@@ -884,6 +886,7 @@ BOOL gWCGSearchPreClosed = NO;
 static NSUInteger gWCGSearchPreCloseSeq = 0;
 void WCGSearchSheetPreClose(void (^go)(void)) {
     UIViewController *vc = gWCGSearchSheetVC;
+    if (gWCGSearchSheetZoom && vc) { WCGSearchCloseKeyboard(vc); if (go) go(); return; }   // 0.1-4j 第 1 项：系统 sheet 自己缩回 🔍（dismiss hook 里带动画关）
     if (!vc || !vc.view.superview || gWCGSearchSheetAnimating || !gWCGSearchSheet) { if (go) go(); return; }
     NSUInteger seq = ++gWCGSearchPreCloseSeq;
     __weak UIViewController *wvc = vc;
@@ -1275,6 +1278,169 @@ void WCGSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL native) {
         gWCGSearchSheetVC = nil;
     }
 }
+// ================= 0.1-4j 第 1 项：搜索面板 = 系统 sheet（pageSheet + 自定义高度 + 拖动条）+ 从 🔍 zoom 过渡（iOS 18+ 公开 API，运行时核对）=================
+// 搜索页仍由微信从（看不见的）群详情页弹出：弹出前（present hook）在 @try 里设 modalPresentationStyle = pageSheet、detent = 原来面板的高度、prefersGrabberVisible、
+//   preferredTransition = [UIViewControllerTransition zoomWithOptions:sourceViewProvider:]、modalInPresentation（下拉 = 系统回弹 + didAttemptToDismiss → 我们的关闭 → 带动画关 = 缩回 🔍）。
+//   r7 时设 pageSheet 抛过 UIKit 异常（闪退）：这里异常就把样式换回、走原来的面板；试之前写 WCGlowSearchZoomGuard = 1，弹完清掉 → 中途闪退过的话以后不再试（why=prevcrash）。
+//   来源：聊天页这时已被群详情页盖住（不在窗口里），🔍 用聊天截图（gWCGSearchCover，窗口里、sheet 下面）上 🔍 那块的裁图当替身（同位置）；系统 sheet 加在窗口最上面，截图不再每帧提到最上面。
+//   没有 API / 没有来源 / 异常 / 上次闪退 = 原来的面板（0.1-4i 从 🔍 长出来那套）。`search sheet native zoom=1|0 detent= [why=]`（一次）
+static __weak UIView *gWCGSearchZoomSrc = nil;
+static CGFloat gWCGSearchZoomDetent = 0;
+@interface WCGSearchZoomDelegate : NSObject <UIAdaptivePresentationControllerDelegate>
+@property (nonatomic, weak) id prev;
++ (instancetype)shared;
+@end
+@implementation WCGSearchZoomDelegate
++ (instancetype)shared { static WCGSearchZoomDelegate *d; static dispatch_once_t o; dispatch_once(&o, ^{ d = [WCGSearchZoomDelegate new]; }); return d; }
+- (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)pc {
+    static int n = 0;
+    if (n++ < 10) WCGDiagLog(@"search sheet zoom drag close");
+    if (gWCGSearchSheetZoom && gWCGSearchSheetVC) { @try { WCGSearchSheetCloseAll(); } @catch (__unused NSException *e) {} }
+    id p = self.prev;
+    if ([p respondsToSelector:_cmd]) [p presentationControllerDidAttemptToDismiss:pc];
+}
+- (BOOL)respondsToSelector:(SEL)sel { return [super respondsToSelector:sel] || [self.prev respondsToSelector:sel]; }
+- (id)forwardingTargetForSelector:(SEL)sel { id p = self.prev; return [p respondsToSelector:sel] ? p : [super forwardingTargetForSelector:sel]; }
+@end
+static void WCGSearchZoomLog(BOOL ok, NSString *why) {
+    WCGDiagOnChange(@"search sheet native zoom", [NSString stringWithFormat:@"search sheet native zoom=%d detent=%.0f%@", ok, gWCGSearchZoomDetent, why.length ? [@" why=" stringByAppendingString:why] : @""]);
+}
+static void WCGSearchZoomGuard(BOOL on) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if (on) { [d setBool:YES forKey:kWCGKeySearchZoomGuard]; [d synchronize]; }
+    else if ([d boolForKey:kWCGKeySearchZoomGuard]) [d removeObjectForKey:kWCGKeySearchZoomGuard];
+}
+BOOL WCGSearchNativeZoomPrepare(UIViewController *vc) {
+    gWCGSearchSheetZoom = NO;
+    if (!vc || !WCGSearchPanelEnabled()) return NO;
+    Class TC = NSClassFromString(@"UIViewControllerTransition");
+    SEL zs = NSSelectorFromString(@"zoomWithOptions:sourceViewProvider:");
+    SEL setPT = NSSelectorFromString(@"setPreferredTransition:");
+    if (!TC || ![TC respondsToSelector:zs] || ![vc respondsToSelector:setPT]) { WCGSearchZoomLog(NO, @"noapi"); return NO; }
+    if (@available(iOS 16.0, *)) {} else { WCGSearchZoomLog(NO, @"ios"); return NO; }
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeySearchZoomGuard]) { WCGSearchZoomLog(NO, @"prevcrash"); return NO; }
+    if (!(gWCGSMSrcAt > 0 && CACurrentMediaTime() - gWCGSMSrcAt < 4.0) || CGRectIsEmpty(gWCGSMSrcWin)) { WCGSearchZoomLog(NO, @"nosrc"); return NO; }
+    UIView *cov = gWCGSearchCover;
+    UIWindow *w = cov.window;
+    if (!w) for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) if ([sc isKindOfClass:[UIWindowScene class]]) { for (UIWindow *x in ((UIWindowScene *)sc).windows) if (x.isKeyWindow) w = x; }
+    if (!w) { WCGSearchZoomLog(NO, @"nowin"); return NO; }
+    CGRect srcWin = gWCGSMSrcWin;
+    UIEdgeInsets sa = w.safeAreaInsets;
+    CGFloat top = MAX(20, sa.top) + 4;
+    CGFloat panelH = w.bounds.size.height - top - top;   // 和原来面板同高（WCGSearchSheetPanelRect）
+    UIModalPresentationStyle old = vc.modalPresentationStyle;
+    NSString *why = nil;
+    WCGSearchZoomGuard(YES);
+    @try {
+        vc.modalPresentationStyle = UIModalPresentationPageSheet;
+        if (vc.modalPresentationStyle != UIModalPresentationPageSheet) why = @"style";
+        if (!why) {
+            if (@available(iOS 16.0, *)) {
+                UISheetPresentationController *sp = vc.sheetPresentationController;
+                if (!sp) why = @"nosheet";
+            }
+        }
+        if (!why) {
+            if (@available(iOS 16.0, *)) {
+                UISheetPresentationController *sp = vc.sheetPresentationController;
+                UISheetPresentationControllerDetent *d = [UISheetPresentationControllerDetent customDetentWithIdentifier:@"wcg.search" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> ctx) {
+                    CGFloat v = MIN(panelH, ctx.maximumDetentValue - 1);   // 比最大矮一点：iOS 26 保持浮起的玻璃 sheet
+                    gWCGSearchZoomDetent = v;
+                    return v;
+                }];
+                sp.detents = @[d];
+                sp.selectedDetentIdentifier = @"wcg.search";
+                sp.prefersGrabberVisible = YES;
+                sp.prefersScrollingExpandsWhenScrolledToEdge = NO;
+                WCGSearchZoomDelegate *dl = [WCGSearchZoomDelegate shared];
+                UIPresentationController *pc = sp;
+                id pd = pc.delegate;
+                if (pd != dl) dl.prev = pd;
+                pc.delegate = dl;
+            }
+            id opts = nil;
+            Class OC = NSClassFromString(@"UIZoomTransitionOptions");
+            if (OC) {
+                opts = [OC new];
+                SEL sib = NSSelectorFromString(@"setInteractiveDismissShouldBegin:");
+                if ([opts respondsToSelector:sib]) ((void (*)(id, SEL, id))objc_msgSend)(opts, sib, ^BOOL(__unused id ctx) { return NO; });   // 只走我们的关闭（缩回 🔍）
+            }
+            UIView * (^provider)(id) = ^UIView *(__unused id ctx) { UIView *s = gWCGSearchZoomSrc; return s.window ? s : nil; };
+            id tr = ((id (*)(id, SEL, id, id))objc_msgSend)(TC, zs, opts, provider);
+            if (!tr) why = @"notr";
+            else {
+                ((void (*)(id, SEL, id))objc_msgSend)(vc, setPT, tr);
+                vc.modalInPresentation = YES;
+            }
+        }
+    } @catch (NSException *e) { why = [NSString stringWithFormat:@"exc:%@", e.name]; }
+    if (why) {
+        @try { vc.modalPresentationStyle = old; } @catch (__unused NSException *e2) {}
+        WCGSearchZoomGuard(NO);
+        WCGSearchZoomLog(NO, why);
+        return NO;
+    }
+    // 🔍 替身：聊天截图上 🔍 那块的裁图（截图在窗口里、sheet 下面）
+    UIImageView *px = [[UIImageView alloc] initWithFrame:srcWin];
+    px.userInteractionEnabled = NO;
+    UIImage *img = gWCGSearchCoverImg;
+    if (img.CGImage) {
+        CGFloat sc = img.scale;
+        CGRect pr = CGRectIntegral(CGRectMake(srcWin.origin.x * sc, srcWin.origin.y * sc, srcWin.size.width * sc, srcWin.size.height * sc));
+        CGImageRef cr = CGImageCreateWithImageInRect(img.CGImage, pr);
+        if (cr) { px.image = [UIImage imageWithCGImage:cr scale:sc orientation:UIImageOrientationUp]; CGImageRelease(cr); }
+    }
+    px.layer.cornerRadius = MIN(srcWin.size.width, srcWin.size.height) / 2.0;
+    px.layer.cornerCurve = kCACornerCurveContinuous;
+    px.clipsToBounds = YES;
+    [gWCGSearchZoomSrc removeFromSuperview];
+    if (cov.window == w) { px.frame = [cov convertRect:srcWin fromView:nil]; [cov addSubview:px]; }
+    else [w addSubview:px];
+    gWCGSearchZoomSrc = px;
+    gWCGSearchCoverHold = NO;   // 截图不再每帧提到最上面（系统 sheet 的过渡层要在它上面）
+    gWCGSMSrcAt = 0;
+    gWCGSearchSheetZoom = YES;
+    return YES;
+}
+void WCGSearchSheetZoomWillDismiss(UIViewController *vc) {
+    @try { WCGSearchCloseKeyboard(vc); [vc.view endEditing:YES]; WCGSearchPanelSettingsHide(NO); } @catch (__unused NSException *e) {}
+    if (gWCGSearchOwnCap) gWCGSearchOwnCap.hidden = YES;
+}
+void WCGSearchSheetRestyleZoom(UIViewController *vc) {
+    WCGSearchZoomGuard(NO);   // 弹出走完了
+    @try { WCGSearchResultTapInstall(); } @catch (__unused NSException *e) {}
+    UIView *v = vc.view, *c = v.superview;
+    if (!v || !c || !gWCGSearchSheetZoom) { WCGSearchZoomLog(NO, @"nocontainer"); gWCGSearchFocusHold = NO; if (v.window) WCGSearchFixCursor(vc); return; }
+    @try {
+        gWCGSearchSheetVC = vc;
+        gWCGSearchSheetNative = NO;
+        gWCGSearchUserClosed = NO;
+        WCGSearchReopenHide();
+        gWCGSearchSheetOYSet = NO;
+        WCGSearchOwnTeardown(NO);
+        [gWCGSearchSheetDim removeFromSuperview]; gWCGSearchSheetDim = nil;
+        [gWCGSearchSheetBg removeFromSuperview]; gWCGSearchSheetBg = nil;
+        [gWCGSearchSheetGrab removeFromSuperview]; gWCGSearchSheetGrab = nil;
+        WCGSearchSheetStyle(vc);   // 取消 → 玻璃 ✕；大块底色去掉（系统 sheet 玻璃透出来）
+        gWCGSearchRootCount = WCGSearchFindNav(vc).viewControllers.count;
+        gWCGSearchLastSub = nil;
+        WCGSearchSheetBarLayout(vc);
+        WCGSearchSheetClear(vc);
+        @try { [v layoutIfNeeded]; WCGSearchOwnFieldSetup(vc); } @catch (NSException *eo) { WCGDiagLog([NSString stringWithFormat:@"search own field setup fail %@", eo.name]); WCGSearchOwnTeardown(YES); }
+        WCGSearchSheetField(vc);
+        @try { WCGSearchHideCancel(vc); WCGSearchSheetFitRow(vc); WCGSearchSheetBarLayout(vc); WCGSearchSheetOpenPrep(vc); } @catch (__unused NSException *e2) {}
+        gWCGSearchSheetAnimating = NO;
+        if (gWCGSearchFocusHold) { gWCGSearchFocusHold = NO; WCGSearchFixCursor(vc); WCGDiagLog(@"search open focus after zoom"); }
+        WCGSearchSheetKeep(1000000);
+        [[WCGSearchSheetTicker shared] start];
+        WCGSearchZoomLog(YES, nil);
+        WCGDiagLog([NSString stringWithFormat:@"search sheet zoom frame=%@ container=%@", NSStringFromCGRect(v.frame), NSStringFromClass([c class])]);
+    } @catch (NSException *e) {
+        WCGDiagLog([NSString stringWithFormat:@"search sheet zoom restyle fail %@", e.reason]);
+        WCGSearchOwnTeardown(YES);
+        gWCGSearchFocusHold = NO;
+    }
+}
 // 0.0-8 B7：面板关闭时把面板的全局状态一次复位（原来就在 WCGSearchSheetForget 里的那些，外加下次打开本来也会重设的几项）。
 // 不碰：「回到查找」要用的 gWCGSearchLastCategory / gWCGSearchUserClosed、聊天截图（另有延时拿掉）、左上角按钮模式（按钮对象留着复用）。
 static void WCGSearchResetGlobals(void) {
@@ -1297,6 +1463,8 @@ static void WCGSearchResetGlobals(void) {
     gWCGSearchFitBusy = NO;
     gWCGSearchRightTop = nil;
     gWCGSMSrcInC = CGRectZero;   // 0.1-4i
+    gWCGSearchSheetZoom = NO;    // 0.1-4j
+    [gWCGSearchZoomSrc removeFromSuperview]; gWCGSearchZoomSrc = nil;
 }
 void WCGSearchSheetForget(void) {
     // r16：面板不是我们关的（「定位到聊天位置」时微信自己退回聊天页）：聊天页上给一个「回到查找」
@@ -1306,7 +1474,6 @@ void WCGSearchSheetForget(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGSearchReopenShow(w, nil); });
     }
     WCGSearchResetGlobals();   // 0.0-8 B7
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { WCGChatRightCapRenew(nil, @"sheet-close"); } @catch (__unused NSException *e) {} });   // 0.1-4i 第 5 项
 }
 // r22：关完直接落在聊天页：在弹出搜索页的那个导航（presenting 的导航，没有就群详情所在的导航）里从上往下找 BaseMsgContentViewController，
 // popToViewController:animated:NO 过去（聊天信息页照常被 pop 掉）。找不到才走原来的（记下的聊天页 / pop 一层）。

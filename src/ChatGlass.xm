@@ -490,8 +490,6 @@ static UIViewController *WCGCGChatOfOverlayCtl(UIView *b) {
     WCGDiagLog(@"chat glass tap search via=onChatSearchTap");
     WCGSearchMorphNoteSource(b);   // 0.1-4i 第 6 项：搜索面板从 🔍 长出来
     [[WCGFeatureHelper shared] onChatSearchTap:nil];
-    __weak UIViewController *wvc = vc;
-    dispatch_async(dispatch_get_main_queue(), ^{ WCGChatRightCapRenew(wvc, @"tap-search"); });   // 0.1-4i 第 5 项
 }
 - (void)more:(UIButton *)b {
     UIViewController *vc = WCGCGChatOfOverlayCtl(b);
@@ -499,8 +497,6 @@ static UIViewController *WCGCGChatOfOverlayCtl(UIView *b) {
     NSString *via = WCGChatFireMore(vc);
     WCGDiagLog([NSString stringWithFormat:@"chat glass tap more via=%@", via ?: @"none"]);
     if (!via) WCGShowToast(@"没找到原来的「…」，回传「功能诊断」给我");
-    __weak UIViewController *wvc = vc;
-    dispatch_async(dispatch_get_main_queue(), ^{ WCGChatRightCapRenew(wvc, @"tap-more"); });   // 0.1-4i 第 5 项
 }
 @end
 // 标题：titleView 里看得见的标签：大字（≥ 最大字号 − 1）按 x 连成一行，其余（小字）一行
@@ -546,6 +542,7 @@ static UIButton *WCGCGCircle(NSString *sym, SEL act) {
     [b addTarget:[WCGCGActions shared] action:act forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
+static void WCGCGRightCapStatic(WCGCGOverlay *ov, UIVisualEffectView *gv);   // 0.1-4j
 // 0.1-4f 第 2 项：容器模式下每块玻璃跟着自己的按钮（bounds + center，按下缩放的 transform 不受影响；hidden / alpha 同步）
 static void WCGCGGlassSync(WCGCGOverlay *ov) {
     UIVisualEffectView *c = ov.navCtr;
@@ -573,6 +570,11 @@ static void WCGCGGlassSync(WCGCGOverlay *ov) {
         BOOL hid = ctl.hidden;
         if (g.hidden != hid) g.hidden = hid;
         if (fabs(g.alpha - ctl.alpha) > 0.001) g.alpha = ctl.alpha;
+        if (ctl == ov.rightCap && [g isKindOfClass:[UIVisualEffectView class]]) {   // 0.1-4j 第 2 项：右胶囊静态玻璃
+            WCGGlassSetName(g, @"rightcap"); WCGGlassSetName(ctl, @"rightcap");
+            WCGCGRightCapStatic(ov, (UIVisualEffectView *)g);
+            continue;
+        }
         // 0.1-4g 第 7 项：系统可交互玻璃：控件挪进自己的玻璃（contentView 坐标 = 浮层坐标，位置 / 布局代码不变），我们的按下缩放去掉（玻璃自己会缩）
         if (WCGGlassInteractiveAvailable() && [g isKindOfClass:[UIVisualEffectView class]]) {
             UIVisualEffectView *gv = (UIVisualEffectView *)g;
@@ -580,11 +582,10 @@ static void WCGCGGlassSync(WCGCGOverlay *ov) {
             WCGGlassBtnRegister(gv, ctl, ctl == ov.back ? @"back" : (ctl == ov.titlePill ? @"title" : @"rightcap"));   // 0.1-4h 第 1 项
             BOOL was = ctl.superview == gv.contentView;
             if (WCGGlassMakeInteractive(gv) && WCGGlassAdopt(gv, ctl) && !was) {
-                if (ctl == ov.rightCap) { WCGPressAnimAttach(ov.search, @[]); WCGPressAnimAttach(ov.more, @[]); }
-                else WCGPressAnimAttach(ctl, @[]);
+                WCGPressAnimAttach(ctl, @[]);
             }
         }
-    }
+    }    @try { WCGGlassCtrTuneSpacing(c, @"nav"); } @catch (__unused NSException *e) {}   // 0.1-4j 第 4 项
 }
 static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create);
 // 0.1-4h 第 2 项：聊天页过渡完（viewDidAppear）：导航三块 + 输入栏按钮重新挪进各自玻璃，可交互效果 effect = nil 再给一次
@@ -599,57 +600,23 @@ void WCGChatGlassReadopt(UIViewController *chat, NSString *who) {
     int n = WCGGlassReassertAll(chat.view.window, who);
     WCGDiagOnChange([NSString stringWithFormat:@"glass readopt who=%@", who], [NSString stringWithFormat:@"glass readopt who=%@ nav=%d tool=%d n=%d", who, ov.window != nil, tool.window != nil, n]);
 }
-// 0.1-4i 第 5 项：右胶囊（🔍 + 头像 / …）的可交互玻璃点了以后卡在白色按下样子（0.1-4h 的 effect 换来换去没用）：整块换掉——
-//   新建一块同样的玻璃放在旧玻璃原来的位置（常驻容器里同一层序），按钮放回浮层（WCGGlassRelease）、旧玻璃拿掉，再 WCGCGGlassSync 挪进新玻璃 + 可交互。
-//   触发：点 🔍 / 头像的下一拍、它弹 / 推页时（Common `WCGGlassResetSoon` 认到 rightcap）、搜索面板关掉后。0.15 秒内重复的跳过。
-//   `rightcap glass renew why= ok=`（≤30）
-static int gCGRenewLogN = 0;
-static void WCGCGRightCapRenewOv(WCGCGOverlay *ov, NSString *why) {
-    UIVisualEffectView *old = ov.rightGlass;
-    UIVisualEffectView *c = ov.navCtr;
-    BOOL ok = NO;
-    NSString *note = @"-";
-    @try {
-        if (!old || !c || old.superview != c.contentView) note = !c ? @"noctr" : @"nosup";
-        else {
-            UIVisualEffectView *ng = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
-            ng.userInteractionEnabled = NO; ng.clipsToBounds = YES;
-            ng.layer.cornerCurve = kCACornerCurveContinuous;
-            ng.autoresizingMask = UIViewAutoresizingNone;
-            ng.bounds = old.bounds; ng.center = old.center;
-            ng.layer.cornerRadius = old.layer.cornerRadius;
-            ng.hidden = old.hidden; ng.alpha = old.alpha;
-            [UIView performWithoutAnimation:^{
-                if (WCGGlassAdoptedSup(ov.rightCap)) WCGGlassRelease(ov.rightCap);
-                [c.contentView insertSubview:ng aboveSubview:old];
-                [old removeFromSuperview];
-                ov.rightGlass = ng;
-                WCGCGGlassSync(ov);
-            }];
-            if (!WCGGlassInteractiveAvailable()) { WCGPressAnimAttach(ov.search, @[ov.rightCap, ng]); WCGPressAnimAttach(ov.more, @[ov.rightCap, ng]); }
-            ok = ov.rightCap.superview == ng.contentView || !WCGGlassInteractiveAvailable();
-            note = ok ? @"-" : @"noadopt";
-        }
-    } @catch (NSException *e) { note = [NSString stringWithFormat:@"exc:%@", e.reason]; }
-    if (gCGRenewLogN++ < 30) WCGDiagLog([NSString stringWithFormat:@"rightcap glass renew why=%@ ok=%d%@", why ?: @"-", ok, [note isEqualToString:@"-"] ? @"" : [@" note=" stringByAppendingString:note]]);
-}
-void WCGChatRightCapRenew(UIViewController *chat, NSString *why) {
-    static CFTimeInterval last = 0;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now - last < 0.15) return;
-    last = now;
-    NSMutableArray *ovs = [NSMutableArray array];
-    if (chat.isViewLoaded) { for (UIView *s in chat.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) [ovs addObject:s]; }
-    else {
-        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
-            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-                UIViewController *f = WCGFindVC(w.rootViewController, @"BaseMsgContentViewController");
-                if (f.isViewLoaded) for (UIView *s in f.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) [ovs addObject:s];
-            }
-        }
+// 0.1-4j 第 2 项：右胶囊玻璃改成静态（不可交互、没有系统果冻）：0.1-4i 的整块换新（WCGChatRightCapRenew）删掉；按下 = 我们的 0.92 缩放（胶囊 + 玻璃同中心一起缩，
+//   🔍 / 头像（…）谁按都一样），不加白层，按钮本身不高亮。`rightcap glass mode=static`（一次）
+static void WCGCGRightCapStatic(WCGCGOverlay *ov, UIVisualEffectView *gv) {
+    UIView *cap = ov.rightCap;
+    WCGGlassMakeStatic(gv, cap);
+    static char kDoneKey;
+    if (objc_getAssociatedObject(cap, &kDoneKey) == gv) return;
+    objc_setAssociatedObject(cap, &kDoneKey, gv, OBJC_ASSOCIATION_ASSIGN);
+    WCGPressAnimNoHighlightAll(cap); WCGPressAnimNoHighlightAll(gv);
+    for (UIButton *b in @[ov.search ?: [NSNull null], ov.more ?: [NSNull null]]) {
+        if (![b isKindOfClass:[UIButton class]]) continue;
+        WCGButtonNoHighlight(b);
+        WCGPressAnimNoHighlightAll(b);
+        WCGPressAnimSetScale(b, 0.92);
+        WCGPressAnimAttach(b, @[cap, gv]);
     }
-    for (WCGCGOverlay *ov in ovs) WCGCGRightCapRenewOv(ov, why);
+    WCGDiagOnChange(@"rightcap glass mode", [NSString stringWithFormat:@"rightcap glass mode=static inter=%d adopted=%d", 0, cap.superview == gv.contentView]);
 }
 UIView *WCGChatNavTitleGlass(UIView *pill) {
     for (UIView *x = pill.superview; x; x = x.superview) if ([x isKindOfClass:[WCGCGOverlay class]]) { WCGCGOverlay *ov = (WCGCGOverlay *)x; return ov.titlePill == pill ? ov.titleGlass : nil; }
@@ -1129,7 +1096,7 @@ static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     if (bg.layer.borderWidth > 0) bg.layer.borderWidth = 0;   // 0.1-4f：不要 0.5pt 描边
     ov.backGlass = bg;
     // 0.1-4f 第 2 项：三块玻璃挪进同一个常驻容器（浮层最底下），按钮 / 胶囊本身（字、图标、点按）留在上面
-    UIVisualEffectView *nctr = WCGMakeGlassContainer(kWCGBarGlassSpacing);
+    UIVisualEffectView *nctr = WCGMakeGlassContainer(kWCGBarGlassSpacingWant);   // 0.1-4j 第 4 项：4 → 14（平时间隙不够时 WCGGlassCtrTuneSpacing 再降）
     if (nctr && bg) {
         nctr.tag = kWCGTagNavGlassCtr;
         nctr.clipsToBounds = NO;

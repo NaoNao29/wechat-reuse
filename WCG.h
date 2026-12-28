@@ -319,10 +319,9 @@ UIView *WCGGlassAdoptedSup(UIView *ctl);
 void WCGGlassMarkAdopter(UIVisualEffectView *g);
 void WCGGlassReassert(UIVisualEffectView *g, NSString *who);   // 0.1-4h：effect = nil 再给可交互效果
 int WCGGlassReassertAll(UIWindow *w, NSString *who);            // 0.1-4h：窗口里所有要可交互的玻璃（w nil = 全部）
-void WCGGlassResetSoon(NSString *who);                          // 0.1-4i：只重置 1 秒内刚按过的那块（下一拍 + 0.45 秒）；右胶囊 = WCGChatRightCapRenew
+void WCGGlassResetSoon(NSString *who);                          // 0.1-4i：只重置 1 秒内刚按过的那块（下一拍 + 0.45 秒）；0.1-4j：右胶囊静态玻璃不重置
 void WCGGlassNoteTap(UIVisualEffectView *g);                    // 0.1-4i 第 8 项：探针记最后按下的玻璃
-void WCGChatRightCapRenew(UIViewController *chat, NSString *why);
-void WCGSearchMorphNoteSource(UIView *b);   // 0.1-4i 第 6 项（SearchSheet.xm）：点 🔍 时记它在窗口里的位置（搜索面板从这里长出来）   // 0.1-4i 第 5 项（ChatGlass.xm）：右胶囊换一块新的可交互玻璃（chat nil = 所有聊天页浮层）
+void WCGSearchMorphNoteSource(UIView *b);   // 0.1-4i 第 6 项（SearchSheet.xm）：点 🔍 时记它在窗口里的位置（搜索面板从这里长出来）
 void WCGGlassSetName(UIView *g, NSString *name);
 NSString *WCGGlassName(UIView *g);
 void WCGGlassBtnRegister(UIVisualEffectView *g, UIView *ctl, NSString *name);   // 0.1-4h 第 1 项：名字 + 一次性按下命中探针
@@ -355,7 +354,13 @@ WCGFusion *WCGFusionOpen(UIView *content, UIView *root, CGRect menuInRoot, NSStr
 void WCGFusionClose(WCGFusion *f);
 BOOL WCGFusionActive(UIView *ctr);
 BOOL WCGFusionFaded(UIView *v);   // 融合时我们淡掉的（找微信视图时当看得见）
-static const CGFloat kWCGBarGlassSpacing = 4;   // 0.1-4f：常驻导航栏 / 底栏玻璃容器的融合距离（平时各自分开，靠近 / 菜单才融）
+static const CGFloat kWCGBarGlassSpacing = 4;   // 0.1-4f：新消息胶囊容器的融合距离（0.1-4j 起导航栏 / 底栏用下面的 14）（平时各自分开，靠近 / 菜单才融）
+static const CGFloat kWCGBarGlassSpacingWant = 14;   // 0.1-4j 第 4 项：导航栏（9518）/ 底栏（9478）常驻容器（= 菜单融合容器）的融合距离；平时间隙 ≤ 14 时降到 最小间隙 − 1（WCGGlassCtrTuneSpacing）
+void WCGGlassCtrTuneSpacing(UIView *ctr, NSString *who);   // 0.1-4j 第 4 项（Common.xm）
+int WCGGlassMorphHold(UIView *g, NSString *src, NSString *mode, CFTimeInterval after);   // 0.1-4j 第 3 项（Common.xm）：菜单 morph 前结束来源玻璃的按下（暂时不可交互，after 秒后换回）
+void WCGGlassMakeStatic(UIVisualEffectView *g, UIView *ctl);   // 0.1-4j 第 2 项（Common.xm）：静态玻璃（不可交互，按钮放回原父视图）
+void WCGPressAnimNoHighlightAll(UIView *t);                    // 0.1-4j 第 2 项：按下连玻璃也不加白层
+void WCGButtonNoHighlight(UIButton *b);                        // 0.1-4j 第 2 项：UIButton 按下不压暗 / 不出高亮
 UIView *WCGChatNavTitleGlass(UIView *pill);
 BOOL WCGTitleSysMenuEnabled(void);            // 0.1-4i（TitleMenu.xm）：tag 87 标题系统菜单（依赖 79）
 BOOL WCGTitleSysMenuActive(UIView *pill);     // 胶囊里有系统菜单按钮
@@ -535,6 +540,10 @@ void WCGSearchPanelSettingsHide(BOOL animated);
 void WCGSearchPopTransitionWatch(UINavigationController *nav, NSString *via);
 void WCGSearchSwipeInstall(UIView *v);
 void WCGSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL native);
+extern BOOL gWCGSearchSheetZoom;                                   // 0.1-4j 第 1 项（SearchSheet.xm）：这次面板是系统 sheet + zoom 过渡
+BOOL WCGSearchNativeZoomPrepare(UIViewController *vc);             // 0.1-4j 第 1 项：弹出前把搜索页设成 pageSheet + 自定义高度 + 从 🔍 zoom（不行返回 NO = 原来的面板）
+void WCGSearchSheetRestyleZoom(UIViewController *vc);              // 0.1-4j 第 1 项：系统 sheet 弹完后只改内容（不加我们的玻璃 / 暗层 / 拖动条 / 下拉手势 / 开关动画）
+void WCGSearchSheetZoomWillDismiss(UIViewController *vc);          // 0.1-4j 第 1 项：系统缩回 🔍 之前（收键盘）
 void WCGSearchSheetForget(void);
 void WCGSearchCloseToChatNav(UINavigationController *pn, NSString *why);
 void WCGSearchCloseToChat(NSString *why);

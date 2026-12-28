@@ -51,7 +51,7 @@ static UIView *WCGInCtrContent(UIView *tool, UIView *v) {
     if (objc_getAssociatedObject(tool, &kWCGInCtrFailKey)) return nil;
     UIVisualEffectView *ctr = objc_getAssociatedObject(tool, &kWCGInCtrKey);
     if (!ctr) {
-        ctr = WCGMakeGlassContainer(kWCGBarGlassSpacing);
+        ctr = WCGMakeGlassContainer(kWCGBarGlassSpacingWant);   // 0.1-4j 第 4 项：4 → 14（平时间隙不够时再降）
         if (!ctr) { objc_setAssociatedObject(tool, &kWCGInCtrFailKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGDiagOnChange(@"chat glass ctr bottom", @"chat glass ctr bottom=0 why=noeffect"); return nil; }
         ctr.tag = kWCGTagBottomGlassCtr;
         ctr.clipsToBounds = NO;
@@ -907,6 +907,7 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     if (!tool || gWCGInApplyDepth > 0) return;
     gWCGInApplyDepth++;
     @try { WCGChatInputGlassApplyEx0(tool, forcedGate); } @catch (__unused NSException *e) {}
+    @try { UIView *ctr = objc_getAssociatedObject(tool, &kWCGInCtrKey); if (ctr.superview) WCGGlassCtrTuneSpacing(ctr, @"bottom"); } @catch (__unused NSException *e) {}   // 0.1-4j 第 4 项
     gWCGInApplyDepth--;
 }
 static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {

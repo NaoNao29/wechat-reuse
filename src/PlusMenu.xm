@@ -47,6 +47,7 @@ static NSArray<WCGPlusItem *> *gPMItems = nil;
 static NSArray<NSString *> *gPMShown = nil;      // 0.1-4d：菜单上真正显示的标题（保存的顺序 / 默认表，去掉隐藏项）
 static NSString *gPMThenTitle = nil;             // 0.1-4d：点了菜单项、要先读面板 → 读完触发这一项
 static CFTimeInterval gPMThenT0 = 0;
+static char kPMSrcGlassHoldKey;                   // 0.1-4j 第 3 项：⊕ 后面我们的圆玻璃（弱），开 / 关 morph 前结束它的按下
 static char kPMSrcKey;                           // 0.1-4d：菜单层上记 ⊕ 在菜单层坐标里的矩形（缩回去用）
 static int gPMNativeMethod = -1;                 // 0.1-4b：打开 / 收起微信原生面板证实可用的方式（0 ctl / 1 gr / 2 sel），-1 = 还没证实
 static char kPMTapKey, kPMPlusMarkKey, kPMDisabledKey, kPMToolKey;
@@ -643,16 +644,15 @@ static void WCGPMAnimateOut(UIView *ov) {
     if (!ov) return;
     ov.userInteractionEnabled = NO;
     WCGPMMorph *m = objc_getAssociatedObject(ov, &kPMMorphKey);
+    { WCGWeakBox *hb = objc_getAssociatedObject(ov, &kPMSrcGlassHoldKey); if (hb.view) WCGGlassMorphHold(hb.view, @"plus", (m.fusion && m.menuGlass.superview) ? @"fusion-close" : @"frame-close", 0.6); }   // 0.1-4j 第 3 项
     if (m.fusion && m.menuGlass.superview) { WCGPMMorphHide(ov, m); return; }   // 0.1-4f
     UIView *card = [ov viewWithTag:1];
     if (!card) { [ov removeFromSuperview]; return; }
     for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) [UIView animateWithDuration:0.12 animations:^{ x.alpha = 0; }];
-    if (WCGMenuSpringEnabled()) {   // tag 84：反着缩回 ⊕
+    {   // 0.1-4j 第 3 项：不管 tag 84 都缩回 ⊕ 圆玻璃那块（开 = 从那块长出来）
         NSValue *sv = objc_getAssociatedObject(ov, &kPMSrcKey);
         WCGGrowHide(card, sv ? sv.CGRectValue : card.frame, ^{ [ov removeFromSuperview]; });
-        return;
     }
-    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ ov.alpha = 0; card.transform = CGAffineTransformMakeScale(0.6, 0.6); } completion:^(__unused BOOL f) { [ov removeFromSuperview]; }];
 }
 static void WCGPMDismiss(BOOL animated) {
     UIView *ov = gPMOverlay;
@@ -1176,8 +1176,9 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     // 0.1-4f 第 1 项：融合目标 = ⊕ 后面我们的圆玻璃（在底栏常驻容器里）
     UIView *srcGlass = nil;
     NSString *realWhy = nil;
+    UIView *holdG = plus.window ? WCGInputGlassFor(plus) : nil;   // 0.1-4j 第 3 项：⊕ 圆玻璃（可能正被按着）
     if (spring) {
-        UIView *sg = plus.window ? WCGInputGlassFor(plus) : nil;
+        UIView *sg = holdG;
         if (!WCGLiquidGlassEffect()) realWhy = @"noglass";
         else if (!sg || !sg.window || sg.hidden || sg.alpha < 0.01) realWhy = @"nosrc";
         else if (sg.superview.superview.tag != kWCGTagBottomGlassCtr) realWhy = @"noctr";
@@ -1231,10 +1232,11 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     if (srcGlass) {
         @try { fu = WCGFusionOpen(srcGlass.superview, root, cf, &realWhy); } @catch (NSException *e) { fu = nil; realWhy = [NSString stringWithFormat:@"exc:%@", e.reason]; }
     }
-    if (fu) {   // 菜单玻璃进 ⊕ 圆玻璃的容器，插在它下面
+    if (holdG) { WCGWeakBox *hb = [WCGWeakBox new]; hb.view = holdG; objc_setAssociatedObject(ov, &kPMSrcGlassHoldKey, hb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGGlassMorphHold(holdG, @"plus", fu ? @"fusion" : @"frame", 0.6); }   // 0.1-4j 第 3 项：先结束按下再长
+    if (fu) {   // 菜单玻璃进 ⊕ 圆玻璃的容器；0.1-4j：插在它上面（从它那块长出来，不再从下面钻出来）
         UIView *content = srcGlass.superview;
         glass.tag = 1;
-        [content insertSubview:glass belowSubview:srcGlass];
+        [content insertSubview:glass aboveSubview:srcGlass];
         card = glass;
         ov.wcgFwd = glass;
         gPMFusionOv = ov;
@@ -1250,7 +1252,7 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         [card addSubview:glass];
         [ov addSubview:card];
     }
-    objc_setAssociatedObject(ov, &kPMSrcKey, [NSValue valueWithCGRect:pr], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(ov, &kPMSrcKey, [NSValue valueWithCGRect:srcG], OBJC_ASSOCIATION_RETAIN_NONATOMIC);   // 0.1-4j：缩回圆玻璃那块（和打开同一个来源）
     objc_setAssociatedObject(ov, &kPMSVKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WCGWeakBox *cb = [WCGWeakBox new]; cb.view = root;
     objc_setAssociatedObject(ov, &kPMChatViewKey, cb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

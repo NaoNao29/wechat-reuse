@@ -749,6 +749,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
         ov.userInteractionEnabled = NO;
         WCGWeakBox *sb = objc_getAssociatedObject(ov, &kWCGTMSrcGlassKey);
         UIView *sg = sb.view;
+        if (sg) WCGGlassMorphHold(sg, @"title", @"fusion-close", 0.6);   // 0.1-4j 第 3 项
         CGRect to = mp.frame;
         if (sg && sg.superview == mp.superview) to = CGRectMake(sg.center.x - sg.bounds.size.width / 2.0, sg.center.y - sg.bounds.size.height / 2.0, sg.bounds.size.width, sg.bounds.size.height);
         else to = [ov convertRect:self.srcRect toView:mp.superview];
@@ -762,7 +763,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
     }
     UIView *panel = nil;
     for (UIView *x in ov.subviews) if ([x isKindOfClass:[UIVisualEffectView class]]) { panel = x; break; }
-    if (WCGMenuSpringEnabled() && panel) { ov.userInteractionEnabled = NO; WCGGrowHide(panel, self.srcRect, ^{ [ov removeFromSuperview]; }); return; }   // 0.1-4d：tag 84，缩回标题胶囊
+    if (panel) { ov.userInteractionEnabled = NO; WCGGrowHide(panel, self.srcRect, ^{ [ov removeFromSuperview]; }); return; }   // 0.1-4d：缩回标题胶囊；0.1-4j 第 3 项：不管 tag 84 都缩回（开 = 从胶囊长出来）
     [UIView animateWithDuration:0.18 animations:^{ ov.alpha = 0; } completion:^(__unused BOOL f) { [ov removeFromSuperview]; }];
 }
 - (void)itemTap:(UIButton *)b {
@@ -774,7 +775,13 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
     [ov removeFromSuperview];   // 0.1-4：马上拿掉（下一步要截图，不能把菜单拍进去）
     @try { WCGTMStart(item, chat, room); } @catch (NSException *e) { WCGTMFinish(NO, nil, [NSString stringWithFormat:@"EXC %@", e.reason], YES, @"操作失败"); }
 }
+static __weak UIView *gTMHoldGlass = nil;   // 0.1-4j 第 3 项：长按打开时结束按下的标题玻璃；手指抬起后 0.3 秒才换回可交互（手指还按着时不换回）
 - (void)onLongPress:(UILongPressGestureRecognizer *)g {
+    if ((g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) && gTMHoldGlass) {
+        UIView *hg = gTMHoldGlass; gTMHoldGlass = nil;
+        WCGGlassMorphHold(hg, @"title", @"lift", 0.3);
+        return;
+    }
     if (g.state != UIGestureRecognizerStateBegan || !WCGTitleMenuEnabled()) return;
     @try {
         UIView *pill = g.view;
@@ -784,6 +791,8 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
         UIViewController *vc = [r isKindOfClass:[UIViewController class]] ? (UIViewController *)r : nil;
         if (!root || !pill.window || !vc) return;
         [self dismiss];
+        UIView *holdG = WCGChatNavTitleGlass(pill);   // 0.1-4j 第 3 项：标题胶囊玻璃（长按时正被按着 = 抬起 / 放大）：先结束按下
+        gTMHoldGlass = holdG;
         if (gTMFusionOv) [gTMFusionOv removeFromSuperview];   // 0.1-4f：上一个还在收起动画里：马上拿掉（换回），这次才能再融合
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
         NSString *room = nil;
@@ -854,7 +863,8 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
             UIView *content = srcGlass.superview;
             CGRect sf = CGRectMake(srcGlass.center.x - srcGlass.bounds.size.width / 2.0, srcGlass.center.y - srcGlass.bounds.size.height / 2.0, srcGlass.bounds.size.width, srcGlass.bounds.size.height);
             CGRect mfC = [root convertRect:mf toView:content];
-            [content insertSubview:panel belowSubview:srcGlass];
+            WCGGlassMorphHold(srcGlass, @"title", @"fusion", 3.0);   // 手指抬起时（上面 Ended）改成 0.3 秒后换回；3 秒保底
+            [content insertSubview:panel aboveSubview:srcGlass];   // 0.1-4j 第 3 项：从胶囊那块长出来（不再从胶囊下面滑出来）
             objc_setAssociatedObject(ov, &kWCGTMFusionKey, fu, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             WCGWeakBox *pb = [WCGWeakBox new]; pb.view = panel;
             objc_setAssociatedObject(ov, &kWCGTMPanelKey, pb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -866,6 +876,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
             WCGMorphGrowOpen(panel, panel, sf, mfC, 20, panel.contentView.subviews, @"title", @"fusion");   // 0.1-4i 第 4 项
             WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=1 anchor=%@", NSStringFromCGRect(pf)]);
         } else {
+            if (holdG) WCGGlassMorphHold(holdG, @"title", @"frame", 3.0);
             [ov addSubview:panel];
             WCGMorphGrowOpen(panel, panel, pf, mf, 20, panel.contentView.subviews, @"title", @"frame");   // 0.1-4i 第 4 项：不管 tag 84 都从标题胶囊那块长出来（收起照旧）
             if (spring) WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=0 anchor=%@", NSStringFromCGRect(pf)]);
