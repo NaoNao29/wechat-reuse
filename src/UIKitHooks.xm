@@ -20,6 +20,7 @@ CFTimeInterval gWCGCardLayoutAt = 0;   // 0.0-8 B2：卡片显示时任何表格
 CFTimeInterval gWCGSearchResultTapAt = 0;
 %hook UINavigationController
 - (void)pushViewController:(UIViewController *)vc animated:(BOOL)animated {
+    if (animated) { BOOL q = NO; @try { q = WCGShotPreviewIntercept(self, vc, YES); } @catch (__unused NSException *e) { q = NO; } if (q) animated = NO; }   // 0.1-4g：长按截图发送的预览页看不见、不带动画
     if (animated && WCGTitleMenuQuietNav()) { [self pushViewController:vc animated:NO]; return; }   // 0.1-4：长按标题菜单无感流程（截图盖着）里推页不带动画
     UIViewController *sheetVC = gWCGSearchSheetVC;
     if (sheetVC && sheetVC.view.window && vc) {
@@ -176,6 +177,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
 
 %hook UIViewController
 - (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
+    { BOOL q = NO; @try { q = WCGShotPreviewIntercept(self, vc, NO); } @catch (__unused NSException *e) { q = NO; } if (q) animated = NO; }   // 0.1-4g：长按截图发送的预览页看不见、不带动画
     // r13：从面板里的搜索页打开的功能子页，也放进卡片（只接搜索页自己打开的那一层；子页再打开的，比如看大图，保持原样）
     UIViewController *sheetVC = gWCGSearchSheetVC;
     if (sheetVC && vc && !gWCGSearchSubVC.view.window && sheetVC.view.window && !vc.isBeingPresented &&

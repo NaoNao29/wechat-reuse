@@ -310,6 +310,13 @@ void WCGBubbleApply(UIView *cell);
 void WCGBubbleRefreshVisible(void);
 void WCGStyleSlider(UISlider *slider, UIColor *color);
 UIVisualEffectView *WCGMakeGlassView(UIBlurEffectStyle fallback);
+BOOL WCGGlassInteractiveAvailable(void);                    // 0.1-4g 第 7 项（Common.xm）：iOS 26 UIGlassEffect 有 setInteractive:
+BOOL WCGGlassMakeInteractive(UIVisualEffectView *g);        // 换成 interactive 的玻璃效果 + 接触摸
+BOOL WCGGlassAdopt(UIVisualEffectView *g, UIView *ctl);      // 控件挪进玻璃 contentView（坐标系对齐原父视图）
+void WCGGlassAlign(UIVisualEffectView *g, UIView *origSup);
+void WCGGlassRelease(UIView *ctl);
+UIView *WCGGlassAdoptedSup(UIView *ctl);
+void WCGGlassMarkAdopter(UIVisualEffectView *g);
 // 0.1-2d：单个视图钉住（isa 动态子类；mask 分量换成我们的值 / 隐身 / hidden 变了回调）。KVO 过的对象钉不了返回 NO。mask 0 / NO / nil = 解钉
 enum { kWCGPinX = 1, kWCGPinY = 2, kWCGPinW = 4, kWCGPinH = 8, kWCGPinCX = 16, kWCGPinCY = 32 };
 BOOL WCGPinFrame(UIView *v, NSUInteger mask, CGRect r);
@@ -717,6 +724,9 @@ BOOL WCGShotSendEnabled(void);               // 0.1-4e src/PlusShot.xm：tag 86 
 void WCGShotMenuShown(UIView *overlay, CGRect cardInOverlay, UIView *tool);
 void WCGShotMenuHiding(void);
 void WCGShotScan(NSString *phase);
+void WCGPlusMenuChatAppear(UIViewController *chat);   // 0.1-4g 第 2 项：聊天页 viewDidAppear 调（预读挪到这里）
+void WCGShotNativeCheck(UIView *tool);       // 0.1-4g 第 6 项：MMInputToolView layoutSubviews 调（tag 86 开 = 钉住微信截图建议按钮）
+BOOL WCGShotPreviewIntercept(UIViewController *host, UIViewController *vc, BOOL push);   // 0.1-4g 第 1 项：present / push 钩子最前面调；YES = 不带动画
 // src/ScrollChase.xm（0.1-4b 第 4 / 5 项）：追到底 / 追到某一行（等懒加载、行高变化），见文件头
 @interface WCGChaseSpec : NSObject
 @property (nonatomic, copy) NSString *slot;            // 同一个 slot 再开 = 旧的停

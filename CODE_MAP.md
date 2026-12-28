@@ -1266,3 +1266,33 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 菜单玻璃在常驻容器里、伸出容器原 bounds：靠扩容器 frame + 解裁剪；若 iOS 的容器渲染仍裁到别处，会看到菜单被切 → 看截图，必要时把 `WCGFusionOpen` 失败退回 0.1-4d。
 - 融合期间淡掉的兄弟视图（引用条、置顶横幅、胶囊）在菜单收起时才回来。
 - 底栏容器挂在按钮公共父视图里；如果微信把语音 / ⊕ / 输入框放在不同父视图，容器会上移到公共祖先（不出输入栏），层次可能比原来低（看 `chat glass ctr bottom host=`）。
+
+## 0.1-4g（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4f `ed38ada`）
+依据：设备诊断 WCGlow-0.1-4-diag-88961c00d8a1（截图建议 = MMInputToolView 里的 UIButton {{360,756},{81,110}}，currentImage 165x165；控件 onSendCaptrueButtonClicked: → 弹 NSKVONotifying_MMCapturePreviewBrowserController，「原图」UIButton 可点，发送 = OnSend:，react=1；prewarm sync 69–112ms 在每个聊天第一次点 ⊕），
+截图 IMG_3132（⊕ 按下灰底）、IMG_3134 / 3136（气泡图铺满、玻璃边没了；原图横排）、IMG_3137（菜单收起后微信「你可能要发送的照片」又出来）、IMG_3128（要的竖「原图」胶囊）。没有新开关、新键、新 tag。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 长按截图发送 = 看不见的预览：触发建议按钮控件前立 1.5 秒标记；标记在时 present / push 的页面（或导航里的页）是 MMCapturePreviewBrowserController → 不带动画；present：样式 FullScreen/Automatic/PageSheet/FormSheet 改 OverFullScreen（聊天页不撤）+ 被弹的页 view.alpha 0；push：窗口快照盖住。每 0.03 秒看预览上没上窗口 → 我们「原图」开着就点它的「原图」→ 下一拍点「发送」（OnSend:），微信自己收；1 秒没发出 = 显出（alpha 1 / 拿掉快照）；发完 2 秒还没收 = 显出。长按开始中等震动（原来就有）。接管了旧的 0.1-4f 预览轮询不再动 | PlusShot.xm `WCGShotPreviewIntercept`、`WCGShotHideDrive`、`WCGShotHideReveal`、`WCGShotHideFinish`；UIKitHooks.xm push / present 钩子最前面 | 中（present 还是 push、OverFullScreen 下微信收页面要上机看 `shot preview dump` / `shot hidden intercept`） |
+| 2 | ⊕ 预读挪到聊天页 viewDidAppear（每个聊天页实例一次，0.6 秒后；键盘收着、表格没拖 / 没惯性、没弹页、菜单没开才做，不满足每 0.3 秒再看 ≤ 6 秒）。预读时：已有 SelectAttachmentView 先透明，找到面板后面板 + 它外面的专用容器（不含输入栏 / 大表格、高 < 0.6 屏，≤ 3 层）透明，收起后透明多留 0.6 秒再换回；输入栏 frame、表格 frame / contentInset 记下，收起后不一样就不带动画换回并去掉层上的动画。点 ⊕ 时有活着的面板项 = 不再预读；没有（键盘开着等）走原来的 tap 预读（同样看不见）。兜底开原生面板前先换回透明 | PlusMenu.xm `WCGPlusMenuChatAppear`、`WCGPMAppearTry`、`WCGPMPrewarmIfNeeded(…, when)`、`WCGPMHidePanelChain`、`WCGPMLockRestore`、`WCGPMRestorePanelsLater`；InputBar.xm 聊天页 viewDidAppear | 中高 |
+| 3 | 截图气泡：带尾巴的液态玻璃（容器里转 45° 小玻璃融成尾巴），图缩进 6pt（玻璃一圈当边框），图圆角 12、玻璃圆角 18。微信给的卡片图（深色圆角底 + 尾巴）先裁成里面的缩略图（≤96 边小图，按底色差的行 / 列内容框，面积 15–92%、竖长才用）；相册已授权（全部 / 有限）时换成相册 10 分钟内最新截图（PhotoKit 公开 API，类用 NSClassFromString，不链 Photos） | PlusShot.xm `WCGShotShowBubble`、`WCGShotTrimCard`、`WCGShotPhotosUpgrade` | 中（裁剪是启发式，看 `shot img trim` / `shot img src=photos`） |
+| 4 | 「原图」= 竖的窄胶囊（36 宽，「原」「图」竖排 15pt，圆圈 / 勾在下面，高 ≤ 气泡高），在气泡右边，两个一起右对齐菜单右边 | PlusShot.xm `WCGShotShowBubble`、`WCGShotOrigRefresh` | 高 |
+| 5 | 语音 / 表情 / ⊕（微信 UIButton）按下不变灰：高亮图 = 普通图、选中+高亮图 = 选中图，高亮 / 选中+高亮背景图 = 普通 / 选中背景图，adjustsImageWhenHighlighted = NO；每次输入栏布局对一遍（只在不一样时设，微信换图后自动跟上） | SearchChatEmbed.xm `WCGInBtnNoHL`（在 glassBtns 循环前） | 中高（灰底若来自别处看 `input btn hl dump`） |
+| 6 | tag 86 开着：输入栏上的截图建议按钮（target-action 含 SendCaptrue）一直钉成看不见（WCGPinInvisible + userInteractionEnabled NO；钉不了 = alpha 0）；MMInputToolView layoutSubviews 和 didAddSubview:（WCGHookOwnOrAdd，开关开着第一次用时装）时认。我们的气泡只在 ⊕ 菜单开着时出（钉住的按钮微信「想显示」= 有截图 → 用它的图），关菜单一起收；钉住的按钮不再换回 alpha。关开关 = 下一次布局解钉换回 | PlusShot.xm `WCGShotNativeCheck`、`WCGShotPinNative`、`WCGShotUnpinAll`、`WCGShotToolDidAdd`、`WCGShotTake`；InputBar.xm layoutSubviews | 中高 |
+| 7 | 系统可交互玻璃（iOS 26 UIGlassEffect setInteractive:，运行时核对）：控件挪进它自己那块玻璃的 contentView（`WCGGlassAdopt`），contentView.bounds.origin = 玻璃左上角在控件原父视图里的坐标 → contentView 坐标系 = 原父视图坐标系，frame 数值 / 屏幕位置 / 微信和我们的布局代码都不变；玻璃挪了 `WCGGlassAlign` 再对。装了控件的玻璃 isa 换 `WCGAdoptGlassView`、容器 `WCGGlassCtrView`：被拿掉前（willMoveToSuperview:nil）控件放回原父视图（按 tag 清理 / 关开关 / 换父视图都走得到）。用在：底栏按钮圆玻璃（语音 / ⊕ / 不在胶囊里的表情，只在常驻容器模式；扫描候选时把挪进去的按钮补上），导航 ‹ / 标题胶囊 / 右胶囊（容器模式）；回到最新按钮的玻璃在按钮里面 → 玻璃自己接触摸 + 点按手势（和系统交互同时认）调 wcgTap。可交互时这些按钮的按下缩放目标清空（不再 0.92）；没有 iOS 26 = 原样 0.92 | Common.xm `WCGGlassMakeInteractive`、`WCGGlassAdopt`、`WCGGlassAlign`、`WCGGlassRelease`；SearchChatEmbed.xm `WCGInputGlassBehind`、`WCGInAdopted`；ChatGlass.xm `WCGCGGlassSync`；JumpLatest.xm `wcgGlassTap:` | 中低（果冻要上机看；输入框胶囊没做） |
+| 8 | 右边胶囊收起往左漂：容器 / 胶囊钉位置的 setFrame: 改成先换成要的再交给原实现（以前先设微信算的、再拉回 = 动画块里起一段往左的动画）；容器 setCenter / setFrame：动画块里微信要的中心比上一次往右挪 > 2pt，或挪出屏幕 = 在收 → 送到屏幕右边外面（左边 ≥ 屏宽 + 6，同一段动画，淡出照旧），之后都留在外面；往左回来 = 又出来照常钉住；收着时我们自己的摆放不做（`gEdgeOwnSet` 区分自己的调用） | JumpLatest.xm `WCGEdgeFilter`、`WCGContSetCenter`、`WCGContSetFrame`、`WCGStackSetFrame`、`WCG_TOP_HOOKS` | 中 |
+| 9 | 预读不跳表格：保存位置前先停惯性（setContentOffset:当前 animated:NO）；预读期间 + 收起后 0.5 秒吞 BaseMsgContentViewController ScrollToBottomAnimated: / ScrollToBottomAnimatedAndLoadMoreNode（%hook，只在标记在时不调原方法）；收起后内容没变就放回原位置；聊天页出现时的预读本来就不在滚动时做 | PlusMenu.xm `WCGPMTableSave`、`WCGPMTableRestore`、`WCGPMShouldSuppressScroll` | 中高 |
+
+### 0.1-4g 诊断前缀
+- `shot hidden intercept mode=present|push vc= host=`（每种一次）、`shot preview dump cls= present= host= style= ctls=`（一次）、`shot sent via=hidden-preview ms= orig= mode= ctl=`（≤20）、`shot hidden reveal why=timeout|sendgone|exc|notdismissed mode= ms=`、`shot hidden gone before send`
+- `shot native hook didAddSubview=`（一次）、`shot native hidden pin= cls= frame=`（变了才记）、`shot native hidden off`、`shot found phase= cls= pinned=1`
+- `shot img trim from= to=`、`shot img src=photos size=` / `shot img photos=noauth|none|nocls`、`shot bubble layout bub= pill= inset=`（变了才记）
+- `plus prewarm ok= ms= mode= n= when=appear|tap`（≤30）、`plus prewarm ok=0 ms=0 mode=skip why=kb|scroll|busy when=`、`plus prewarm keep offset from= to= suppressed= when=`（≤20）、`plus prewarm lock restored tool,table,inset,`、`plus prewarm suppressed scroll`
+- `input btn hl dump cls= frame= img n= h= s= sh= bg … sel=`（前 3 个按钮各一次）、`input btn hl applied cls=`
+- `glass interactive n= reparent=`（第一次后 2 秒一行）
+- `edge tip hide start who= off= anim= dx=`、`edge tip hide seq who= req= anim= | t= c= pres= tf= a= pa= p= ptf= …`（一次）、`edge tip show again who=`
+
+### 0.1-4g 风险
+- 看不见的预览：present 改 OverFullScreen 后聊天页收回时不走 viewWillAppear / viewDidAppear；微信若在预览里异步才启用「发送」，1 秒内没发 = 显出来让用户自己点。
+- 可交互玻璃挪了微信按钮：微信若对这几个按钮用约束 / 把它们 addSubview 回原父视图，下一次布局会再挪进去（位置不跳）；若出问题，可把 SearchChatEmbed `WCGInputGlassBehind` 里那段 adopt 去掉（导航 / 回到最新只动我们自己的控件）。
+- 胶囊收起判断靠「动画里往右挪」，若微信改用 transform 收，会照它自己的方向走（`edge tip hide seq` 会看到 tf）。

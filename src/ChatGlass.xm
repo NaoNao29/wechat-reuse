@@ -563,6 +563,16 @@ static void WCGCGGlassSync(WCGCGOverlay *ov) {
         BOOL hid = ctl.hidden;
         if (g.hidden != hid) g.hidden = hid;
         if (fabs(g.alpha - ctl.alpha) > 0.001) g.alpha = ctl.alpha;
+        // 0.1-4g 第 7 项：系统可交互玻璃：控件挪进自己的玻璃（contentView 坐标 = 浮层坐标，位置 / 布局代码不变），我们的按下缩放去掉（玻璃自己会缩）
+        if (WCGGlassInteractiveAvailable() && [g isKindOfClass:[UIVisualEffectView class]]) {
+            UIVisualEffectView *gv = (UIVisualEffectView *)g;
+            WCGGlassMarkAdopter(gv);
+            BOOL was = ctl.superview == gv.contentView;
+            if (WCGGlassMakeInteractive(gv) && WCGGlassAdopt(gv, ctl) && !was) {
+                if (ctl == ov.rightCap) { WCGPressAnimAttach(ov.search, @[]); WCGPressAnimAttach(ov.more, @[]); }
+                else WCGPressAnimAttach(ctl, @[]);
+            }
+        }
     }
 }
 UIView *WCGChatNavTitleGlass(UIView *pill) {

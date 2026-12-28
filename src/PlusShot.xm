@@ -16,7 +16,18 @@
 //   • 气泡：图铺满整块玻璃（圆角裁剪，不再有内框），和「原图」横胶囊（字 + 圆圈一行）一起右对齐到菜单右边（胶囊在气泡右边），尾巴朝下；
 //   • 微信那块缩略图：菜单开着期间 alpha 0（每 0.25 秒再压一次，防微信动画设回来、从菜单玻璃里透出来），菜单收起马上换回（发过了 = 等微信自己收走再换回）；
 //   • 发完：1.5 秒内看聊天表格行数 / 最上层页面变没变 → `shot sent via=ctl react=`；出预览页 = 走原来的预览「原图」/「发送」；直接发了且选了原图 = `shot original unsupported`。
+// 0.1-4g（设备诊断 88961c00d8a1：onSendCaptrueButtonClicked: → 弹 MMCapturePreviewBrowserController，「原图」= UIButton，发送 = OnSend:）：
+//   • 第 1 项：长按发送 = 看不见的预览：我们触发控件前立一个 1.5 秒的标记；标记在时微信 present / push 的页面（或导航里的根页）是
+//     MMCapturePreviewBrowserController → 不带动画；present = 改 OverFullScreen（下面聊天页不撤）+ 整页 alpha 0；push = 窗口快照盖住。
+//     页面上窗口后（每 0.03 秒看）：我们的「原图」开着 → 点它的「原图」，下一拍点「发送」（OnSend:），微信自己收；1 秒没发出去 = 显出预览（alpha 1 / 拿掉快照）。
+//     `shot preview dump cls= present=present|push ctls=`（一次）、`shot sent via=hidden-preview ms= orig=`、`shot hidden reveal why=`。
+//   • 第 3 项：气泡 = 带尾巴的液态玻璃，图缩进 6pt（玻璃一圈当边框），图自己圆角 12；微信的卡片图（深色底 + 尾巴）先裁成里面的缩略图；
+//     相册已授权时换成相册最新截图原图（PhotoKit 公开 API，`shot img src=photos`）。
+//   • 第 4 项：「原图」= 竖的窄胶囊（36 宽：「原」「图」竖排、圆圈在下），在气泡右边，一起右对齐菜单右边。
+//   • 第 6 项：tag 86 开着时微信输入栏上的截图建议按钮（target-action 含 SendCaptrue）一直钉成看不见（WCGPinInvisible + 不接触摸），
+//     MMInputToolView layoutSubviews / didAddSubview: 时认；关掉开关 = 解钉换回。我们的气泡只跟 ⊕ 菜单一起出现 / 收起。
 #import "WCG.h"
+#import <Photos/Photos.h>
 
 static BOOL WCGShotSendRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyShotSend]; }
 BOOL WCGShotSendEnabled(void) { WCG_PREF_CACHED(BOOL, WCGShotSendRead() && WCGPlusMenuEnabled()); }
@@ -29,6 +40,8 @@ static CGFloat gShotWeChatAlpha = 1;
 static UIImage *gShotImage = nil;
 static BOOL gShotOriginal = NO;
 static NSUInteger gShotGen = 0;
+static NSHashTable *gShotPinned = nil;      // 我们钉过的建议按钮
+static __weak UIButton *gShotNative = nil;  // 最近认到的那个
 static BOOL gShotSent = NO;               // 0.1-4f：这次菜单里发过（缩略图等微信自己收走再换回）
 
 static NSString *WCGShotGRAction(UIGestureRecognizer *g) {   // 只从 description 里读（action=xxx, target=<Cls …>）
@@ -208,7 +221,7 @@ static UIImage *WCGShotPickImage(UIView *c, NSString **srcOut) {
 static void WCGShotSend(void);
 static void WCGShotOrigRefresh(UIView *pill) {
     UIImageView *mark = (UIImageView *)[pill viewWithTag:3];
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
     mark.image = [UIImage systemImageNamed:gShotOriginal ? @"checkmark.circle.fill" : @"circle" withConfiguration:cfg];
     mark.tintColor = gShotOriginal ? [UIColor colorWithRed:0.03 green:0.76 blue:0.38 alpha:1] : [UIColor secondaryLabelColor];
     pill.accessibilityValue = gShotOriginal ? @"已选" : @"未选";
@@ -232,16 +245,99 @@ static UIVisualEffectView *WCGShotGlass(CGRect f, CGFloat r) {
     g.clipsToBounds = YES;
     return g;
 }
+// 0.1-4g 第 3 项：微信给的是整张卡片图（深色圆角底 + 尾巴，里面才是缩略图）→ 裁出里面的缩略图：
+//   画成 ≤ 96 边的小图，底色 = 上边中间 / 左边中间里不透明的那个点；某一列 / 一行里和底色差得多（> 40）的不透明点 ≥ 6% 才算内容；
+//   内容框比原图小（面积 15%–92%）、竖长（高 / 宽 1.1–2.8）才用，否则原图。`shot img trim from= to=`（变了才记）
+static UIImage *WCGShotTrimCard(UIImage *img) {
+    if (!img.CGImage || img.size.width < 20 || img.size.height < 20) return img;
+    CGFloat k = MIN(1.0, 96.0 / MAX(img.size.width, img.size.height));
+    int W = MAX((int)round(img.size.width * k), 8), H = MAX((int)round(img.size.height * k), 8);
+    uint8_t *px = (uint8_t *)calloc((size_t)W * H * 4, 1);
+    if (!px) return img;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, W * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(px); return img; }
+    UIGraphicsPushContext(ctx);
+    CGContextTranslateCTM(ctx, 0, H); CGContextScaleCTM(ctx, 1, -1);
+    [img drawInRect:CGRectMake(0, 0, W, H)];
+    UIGraphicsPopContext();
+    CGContextRelease(ctx);
+    #define WCG_PX(x, y) (px + ((size_t)(y) * W + (x)) * 4)
+    uint8_t *bgp = NULL;
+    int probes[4][2] = {{W / 2, MAX(H / 30, 1)}, {MAX(W / 30, 1), H / 2}, {W / 2, MAX(H / 12, 2)}, {MAX(W / 12, 2), H / 2}};
+    for (int i = 0; i < 4 && !bgp; i++) { uint8_t *q = WCG_PX(probes[i][0], probes[i][1]); if (q[3] > 230) bgp = q; }
+    UIImage *out = img;
+    if (bgp) {
+        int br = bgp[0], bg = bgp[1], bb = bgp[2];
+        int *col = (int *)calloc(W, sizeof(int)), *row = (int *)calloc(H, sizeof(int));
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            uint8_t *q = WCG_PX(x, y);
+            if (q[3] < 200) continue;
+            int d = abs(q[0] - br) + abs(q[1] - bg) + abs(q[2] - bb);
+            if (d > 40) { col[x]++; row[y]++; }
+        }
+        int x0 = -1, x1 = -1, y0 = -1, y1 = -1;
+        for (int x = 0; x < W; x++) if (col[x] >= H * 0.06) { if (x0 < 0) x0 = x; x1 = x; }
+        for (int y = 0; y < H; y++) if (row[y] >= W * 0.06) { if (y0 < 0) y0 = y; y1 = y; }
+        free(col); free(row);
+        if (x0 >= 0 && y0 >= 0 && x1 > x0 && y1 > y0) {
+            CGFloat cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+            CGFloat area = cw * ch / (CGFloat)(W * H), ar = ch / cw;
+            if (area >= 0.15 && area <= 0.92 && ar >= 1.1 && ar <= 2.8) {
+                CGFloat sx = img.CGImage ? CGImageGetWidth(img.CGImage) / (CGFloat)W : 1, sy = img.CGImage ? CGImageGetHeight(img.CGImage) / (CGFloat)H : 1;
+                CGRect cr = CGRectIntegral(CGRectMake((x0 + 0.5) * sx, (y0 + 0.5) * sy, (cw - 1) * sx, (ch - 1) * sy));
+                CGImageRef sub = CGImageCreateWithImageInRect(img.CGImage, cr);
+                if (sub) { out = [UIImage imageWithCGImage:sub scale:img.scale orientation:img.imageOrientation]; CGImageRelease(sub); }
+            }
+        }
+    }
+    #undef WCG_PX
+    free(px);
+    NSString *tl = [NSString stringWithFormat:@"shot img trim from=%@ to=%@", NSStringFromCGSize(img.size), NSStringFromCGSize(out.size)];
+    WCGDiagOnChange(tl, tl);
+    return out;
+}
+// 0.1-4g 第 3 项：相册已授权（全部 / 有限）→ 最新一张截图（10 分钟内）的清晰图换上（PhotoKit 公开 API；类用 NSClassFromString，不链 Photos）
+static void WCGShotPhotosUpgrade(UIImageView *iv, NSUInteger gen) {
+    Class lib = NSClassFromString(@"PHPhotoLibrary"), asc = NSClassFromString(@"PHAsset"), foc = NSClassFromString(@"PHFetchOptions"), imc = NSClassFromString(@"PHImageManager"), roc = NSClassFromString(@"PHImageRequestOptions");
+    if (!lib || !asc || !foc || !imc || !roc) { WCGDiagOnChange(@"shot img photos=nocls", nil); return; }
+    PHAuthorizationStatus st = ((PHAuthorizationStatus (*)(id, SEL))objc_msgSend)(lib, @selector(authorizationStatus));
+    if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) { WCGDiagOnChange([NSString stringWithFormat:@"shot img photos=noauth st=%ld", (long)st], nil); return; }
+    PHFetchOptions *fo = [foc new];
+    fo.predicate = [NSPredicate predicateWithFormat:@"(mediaSubtypes & %d) != 0", (int)PHAssetMediaSubtypePhotoScreenshot];
+    fo.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]];
+    fo.fetchLimit = 1;
+    PHFetchResult *r = [asc fetchAssetsWithMediaType:PHAssetMediaTypeImage options:fo];
+    PHAsset *a = r.firstObject;
+    if (!a || !a.creationDate || -[a.creationDate timeIntervalSinceNow] > 600) { WCGDiagOnChange(@"shot img photos=none", nil); return; }
+    PHImageRequestOptions *ro = [roc new];
+    ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    ro.networkAccessAllowed = NO;
+    ro.synchronous = NO;
+    CGFloat sc = MAX(UIScreen.mainScreen.scale, 2);
+    __weak UIImageView *wiv = iv;
+    PHImageManager *mgr = ((id (*)(id, SEL))objc_msgSend)(imc, @selector(defaultManager));
+    [mgr requestImageForAsset:a targetSize:CGSizeMake(84 * sc, 180 * sc) contentMode:PHImageContentModeAspectFill options:ro resultHandler:^(UIImage *res, __unused NSDictionary *info) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIImageView *v = wiv;
+            if (!res || !v.window || gen != gShotGen) return;
+            v.image = res;
+            WCGDiagOnChange(@"shot img src=photos", [NSString stringWithFormat:@"shot img src=photos size=%@", NSStringFromCGSize(res.size)]);
+        });
+    }];
+}
 static void WCGShotShowBubble(UIView *ov, CGRect card, UIImage *img) {
     if (!ov.superview || !img) return;
     for (UIView *x in [ov.subviews copy]) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) [x removeFromSuperview];
-    // 0.1-4f：图铺满整块玻璃；「原图」横胶囊在气泡右边，两个一起右对齐到菜单右边，尾巴朝下
-    const CGFloat iw = 84, tail = 8, gap = 8, pillH = 34;
+    img = WCGShotTrimCard(img);
+    // 0.1-4g 第 3 / 4 项：带尾巴的玻璃气泡，图缩进 6pt（玻璃一圈当边框）、图圆角 12；「原图」竖窄胶囊在气泡右边，两个一起右对齐到菜单右边
+    const CGFloat inset = 6, iw = 84, tail = 8, gap = 8, pillW = 36, bodyR = 18, imgR = 12;
     CGFloat ih = MIN(MAX(round(iw * img.size.height / MAX(img.size.width, 1)), 110), 170);
-    CGFloat bw = iw, bh = ih;
-    UIFont *pf = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    CGFloat tw = ceil([@"原图" sizeWithAttributes:@{NSFontAttributeName: pf}].width);
-    CGFloat pillW = 12 + tw + 6 + 20 + 10;
+    CGFloat bw = iw + inset * 2, bh = ih + inset * 2;
+    UIFont *pf = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    const CGFloat chH = 20, markH = 24;
+    CGFloat pillH = MIN(bh, 10 + chH * 2 + 8 + markH + 12);
     CGFloat right = CGRectGetMaxX(card);
     CGFloat pillX = right - pillW;
     CGFloat x0 = pillX - gap - bw;
@@ -249,13 +345,13 @@ static void WCGShotShowBubble(UIView *ov, CGRect card, UIImage *img) {
     CGFloat yBottom = CGRectGetMinY(card) - 4;   // 尾巴尖离菜单 4pt
     CGFloat top = yBottom - tail - bh;
     if (top < ov.safeAreaInsets.top + 56) { WCGDiagOnChange(@"shot none phase=nospace", nil); return; }
-    CGFloat tailX = bw - 24;   // 尾巴靠右（指向菜单右边、⊕ 那边）
+    CGFloat tailX = bw - 26;   // 尾巴靠右（指向菜单右边、⊕ 那边）
     UIView *bub = [[UIView alloc] initWithFrame:CGRectMake(x0, top, bw, bh + tail)];
     bub.tag = kWCGTagShotBubble;
     UIVisualEffectView *ctr = WCGMakeGlassContainer(0);
     UIView *host = bub;
     if (ctr) { ctr.frame = bub.bounds; ctr.userInteractionEnabled = YES; [bub addSubview:ctr]; host = ctr.contentView; }
-    UIVisualEffectView *body = WCGShotGlass(CGRectMake(0, 0, bw, bh), 16);
+    UIVisualEffectView *body = WCGShotGlass(CGRectMake(0, 0, bw, bh), bodyR);
     if (ctr) {   // 尾巴：一小块转 45° 的玻璃，容器里和气泡融成一体
         UIVisualEffectView *t = WCGShotGlass(CGRectMake(0, 0, 14, 14), 3);
         t.center = CGPointMake(tailX, bh - 1);
@@ -267,7 +363,7 @@ static void WCGShotShowBubble(UIView *ov, CGRect card, UIImage *img) {
         body.frame = bub.bounds;
         body.layer.cornerRadius = 0;
         body.clipsToBounds = NO;
-        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, bw, bh) cornerRadius:16];
+        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, bw, bh) cornerRadius:bodyR];
         UIBezierPath *tri = [UIBezierPath bezierPath];
         [tri moveToPoint:CGPointMake(tailX - 8, bh - 0.5)]; [tri addLineToPoint:CGPointMake(tailX, bh + tail)]; [tri addLineToPoint:CGPointMake(tailX + 8, bh - 0.5)]; [tri closePath];
         [p appendPath:tri];
@@ -276,32 +372,37 @@ static void WCGShotShowBubble(UIView *ov, CGRect card, UIImage *img) {
         body.maskView = mv;
         [host addSubview:body];
     }
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, bw, bh)];
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(inset, inset, iw, ih)];
     iv.image = img;
     iv.contentMode = UIViewContentModeScaleAspectFill;
     iv.clipsToBounds = YES;
-    iv.layer.cornerRadius = 16;
+    iv.layer.cornerRadius = imgR;
     iv.layer.cornerCurve = kCACornerCurveContinuous;
+    iv.backgroundColor = [UIColor clearColor];
     iv.userInteractionEnabled = YES;
     iv.accessibilityLabel = @"长按发送最近截图";
     UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[WCGShotTarget shared] action:@selector(lp:)];
     lp.minimumPressDuration = 0.35;
     [iv addGestureRecognizer:lp];
     [body.contentView addSubview:iv];
+    @try { WCGShotPhotosUpgrade(iv, gShotGen); } @catch (__unused NSException *e) {}
     UIView *pill = [[UIView alloc] initWithFrame:CGRectMake(pillX, top + bh - pillH, pillW, pillH)];
     pill.tag = kWCGTagShotOrig;
     pill.isAccessibilityElement = YES;
     pill.accessibilityLabel = @"原图";
-    UIVisualEffectView *pg = WCGShotGlass(pill.bounds, pillH / 2.0);
+    UIVisualEffectView *pg = WCGShotGlass(pill.bounds, pillW / 2.0);
     pg.userInteractionEnabled = NO;
     [pill addSubview:pg];
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(12, 0, tw, pillH)];
-    l.text = @"原图";
-    l.numberOfLines = 1;
-    l.font = pf;
-    l.textColor = [UIColor labelColor];
-    [pg.contentView addSubview:l];
-    UIImageView *mark = [[UIImageView alloc] initWithFrame:CGRectMake(12 + tw + 6, (pillH - 20) / 2.0, 20, 20)];
+    NSArray *chars = @[@"原", @"图"];
+    for (NSUInteger i = 0; i < chars.count; i++) {
+        UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(0, 10 + i * chH, pillW, chH)];
+        l.text = chars[i];
+        l.textAlignment = NSTextAlignmentCenter;
+        l.font = pf;
+        l.textColor = [UIColor labelColor];
+        [pg.contentView addSubview:l];
+    }
+    UIImageView *mark = [[UIImageView alloc] initWithFrame:CGRectMake((pillW - markH) / 2.0, pillH - 12 - markH, markH, markH)];
     mark.tag = 3;
     mark.contentMode = UIViewContentModeCenter;
     [pill addSubview:mark];
@@ -309,6 +410,7 @@ static void WCGShotShowBubble(UIView *ov, CGRect card, UIImage *img) {
     [pill addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[WCGShotTarget shared] action:@selector(origTap:)]];
     [ov addSubview:bub];
     [ov addSubview:pill];
+    WCGDiagOnChange(@"shot bubble layout", [NSString stringWithFormat:@"shot bubble layout bub=%@ pill=%@ inset=%.0f", NSStringFromCGRect(bub.frame), NSStringFromCGRect(pill.frame), inset]);
     // 出现：从尾巴尖那里长出来
     for (UIView *v in @[bub, pill]) {
         v.alpha = 0;
@@ -322,9 +424,62 @@ static void WCGShotShowBubble(UIView *ov, CGRect card, UIImage *img) {
 static void WCGShotKeepHidden(NSUInteger gen) {
     if (gen != gShotGen || !gShotOverlay.superview) return;
     UIView *c = gShotWeChat;
-    if (c && c.alpha > 0.001) c.alpha = 0;
+    if (c && ![gShotPinned containsObject:c] && c.alpha > 0.001) c.alpha = 0;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGShotKeepHidden(gen); });
 }
+// ---------------- 0.1-4g 第 6 项：微信截图建议按钮一直钉成看不见 ----------------
+static BOOL WCGShotIsCaptureBtn(UIView *v) {
+    if (![v isKindOfClass:[UIButton class]]) return NO;
+    for (id t in ((UIControl *)v).allTargets)
+        for (NSString *a in [(UIControl *)v actionsForTarget:t forControlEvent:UIControlEventTouchUpInside]) if ([a rangeOfString:@"SendCaptrue"].location != NSNotFound || [a rangeOfString:@"SendCapture"].location != NSNotFound) return YES;
+    return NO;
+}
+static void WCGShotPinNative(UIButton *b) {
+    if (!gShotPinned) gShotPinned = [NSHashTable weakObjectsHashTable];
+    gShotNative = b;
+    if ([gShotPinned containsObject:b] && (WCGPinIsInvisible(b) || b.alpha < 0.01)) { if (b.userInteractionEnabled) b.userInteractionEnabled = NO; return; }
+    BOOL pinned = WCGPinInvisible(b, YES);
+    if (!pinned) b.alpha = 0;   // 钉不了（KVO 过）：每次布局再压
+    b.userInteractionEnabled = NO;
+    [gShotPinned addObject:b];
+    WCGDiagOnChange([NSString stringWithFormat:@"shot native hidden pin=%d", pinned], [NSString stringWithFormat:@"shot native hidden pin=%d cls=%@ frame=%@", pinned, NSStringFromClass(object_getClass(b)), NSStringFromCGRect(b.frame)]);
+}
+static void WCGShotUnpinAll(void) {
+    for (UIButton *b in [gShotPinned.allObjects copy]) {
+        if (WCGPinIsInvisible(b)) WCGPinInvisible(b, NO); else b.alpha = 1;
+        b.userInteractionEnabled = YES;
+    }
+    [gShotPinned removeAllObjects];
+    gShotNative = nil;
+}
+void WCGShotNativeInstall(void);
+void WCGShotNativeCheck(UIView *tool) {
+    if (!tool) return;
+    if (!WCGShotSendEnabled()) { if (gShotPinned.count) { WCGShotUnpinAll(); WCGDiagOnChange(@"shot native hidden off", nil); } return; }
+    WCGShotNativeInstall();
+    for (UIView *s in tool.subviews) if (WCGShotIsCaptureBtn(s)) WCGShotPinNative((UIButton *)s);
+}
+static IMP gShotOrigDidAdd = NULL;
+static void WCGShotToolDidAdd(UIView *self, SEL _cmd, UIView *sub) {
+    if (gShotOrigDidAdd) ((void (*)(id, SEL, UIView *))gShotOrigDidAdd)(self, _cmd, sub);
+    if (![sub isKindOfClass:[UIButton class]] || !WCGShotSendEnabled()) return;
+    @try {
+        if (WCGShotIsCaptureBtn(sub)) { WCGShotPinNative((UIButton *)sub); return; }
+        // target 可能加完 subview 才设：下一拍再认
+        __weak UIView *wt = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGShotNativeCheck(wt); } @catch (__unused NSException *e) {} });
+    } @catch (__unused NSException *e) {}
+}
+void WCGShotNativeInstall(void) {
+    static BOOL done = NO;
+    if (done || !WCGShotSendEnabled()) return;
+    done = YES;
+    Class c = NSClassFromString(@"MMInputToolView");
+    NSString *how = nil;
+    gShotOrigDidAdd = WCGHookOwnOrAdd(c, @selector(didAddSubview:), (IMP)WCGShotToolDidAdd, &how);
+    WCGDiagOnChange(@"shot native hook", [NSString stringWithFormat:@"shot native hook didAddSubview=%@", how ?: @"-"]);
+}
+
 // 找到微信的建议 → 记下、它那块透明、我们的气泡出来
 static BOOL WCGShotTake(NSString *phase) {
     UIView *ov = gShotOverlay;
@@ -335,6 +490,18 @@ static BOOL WCGShotTake(NSString *phase) {
         NSString *isrc = nil;
         UIImage *img = WCGShotPickImage(gShotWeChat, &isrc);
         if (img) { { NSString *il = [NSString stringWithFormat:@"shot img src=%@ size=%@", isrc ?: @"-", NSStringFromCGSize(img.size)]; WCGDiagOnChange(il, il); } gShotImage = img; WCGShotShowBubble(ov, gShotCard, img); }
+        return YES;
+    }
+    UIButton *nb = gShotNative;   // 0.1-4g：钉住的微信建议按钮（看不见，但微信想让它显示 = 有新截图）
+    if (nb.window && [gShotPinned containsObject:nb] && WCGPinWantsVisible(nb)) {
+        if (gShotWeChat != nb) { gShotWeChat = nb; gShotWeChatAlpha = 1; }
+        NSString *isrc = nil;
+        UIImage *img = WCGShotPickImage(nb, &isrc);
+        { NSString *il = [NSString stringWithFormat:@"shot img src=%@ size=%@", isrc ?: @"-", img ? NSStringFromCGSize(img.size) : @"-"]; WCGDiagOnChange(il, il); }
+        WCGDiagOnChange([NSString stringWithFormat:@"shot found phase=%@ cls=%@ pinned=1", phase, NSStringFromClass(object_getClass(nb))], nil);
+        if (!img) { WCGDiagOnChange(@"shot img none", @"shot img none (no bubble)"); return YES; }
+        gShotImage = img;
+        WCGShotShowBubble(ov, gShotCard, img);
         return YES;
     }
     UIWindow *w0 = tool.window;
@@ -384,6 +551,7 @@ static void WCGShotRestoreWeChat(void) {
     gShotWeChat = nil;
     gShotImage = nil;
     if (!c) return;
+    if ([gShotPinned containsObject:c]) return;   // 0.1-4g 第 6 项：钉着的建议按钮一直看不见，不换回
     CGFloat a = gShotWeChatAlpha;
     if (!gShotSent) { c.alpha = a; return; }   // 0.1-4f：没发：菜单收起马上换回
     __block int left = 10;
@@ -427,13 +595,129 @@ static UIControl *WCGShotFindCtl(UIView *root, BOOL (^match)(NSString *)) {
     NSUInteger i = 0;
     while (i < q.count && i < 3000) {
         UIView *x = q[i++];
-        if (x.hidden || x.alpha < 0.01) continue;
+        if (x != root && (x.hidden || x.alpha < 0.01)) continue;   // 0.1-4g：根（看不见的预览页）本身 alpha 0 不算
         if ([x isKindOfClass:[UIControl class]] && ((UIControl *)x).allTargets.count) { NSString *t = WCGShotCtlTitle(x); if (t.length && match(t)) return (UIControl *)x; }
         [q addObjectsFromArray:x.subviews];
     }
     return nil;
 }
+
+// ---------------- 0.1-4g 第 1 项：看不见的预览 ----------------
+static CFTimeInterval gShotHideUntil = 0;       // 我们触发了建议按钮：这段时间里弹出的预览页走看不见
+static BOOL gShotHideOrig = NO;
+static BOOL gShotHideActive = NO;               // 这次已经接管（WCGShotAfterRoute 不再动）
+static BOOL gShotHideSentFlag = NO;
+static BOOL gShotHideTook = NO;                 // 这次按下的预览被我们接管过（看不见 / 已显出）
+static CFTimeInterval gShotHideT0 = 0;
+static NSString *gShotHideMode = nil;           // present / push
+static __weak UIViewController *gShotHidePreview = nil;
+static __weak UIViewController *gShotHideHostVC = nil;   // present：被弹的那个（可能是包着预览的导航）
+static UIView *gShotHideCover = nil;            // push：窗口快照
+static UIViewController *WCGShotPreviewIn(UIViewController *vc) {
+    Class pc = NSClassFromString(@"MMCapturePreviewBrowserController");
+    if (!pc || !vc) return nil;
+    if ([vc isKindOfClass:pc]) return vc;
+    if ([vc isKindOfClass:[UINavigationController class]]) for (UIViewController *c in ((UINavigationController *)vc).viewControllers) if ([c isKindOfClass:pc]) return c;
+    return nil;
+}
+static void WCGShotHideReveal(NSString *why) {
+    UIViewController *h = gShotHideHostVC;
+    if (h.isViewLoaded) h.view.alpha = 1;
+    UIViewController *pv = gShotHidePreview;
+    if (pv.isViewLoaded && pv.view.alpha < 0.01) pv.view.alpha = 1;
+    if (gShotHideCover) { [gShotHideCover removeFromSuperview]; gShotHideCover = nil; }
+    gShotHideActive = NO;
+    if (why) WCGDiagLog([NSString stringWithFormat:@"shot hidden reveal why=%@ mode=%@ ms=%.0f", why, gShotHideMode ?: @"-", (CACurrentMediaTime() - gShotHideT0) * 1000]);
+}
+static void WCGShotPreviewDump(UIViewController *pv) {
+    static BOOL done = NO;
+    if (done || !pv.isViewLoaded) return;
+    done = YES;
+    NSMutableString *m = [NSMutableString stringWithFormat:@"shot preview dump cls=%@ present=%@ host=%@ style=%ld ctls=", NSStringFromClass(object_getClass(pv)), gShotHideMode ?: @"-",
+        gShotHideHostVC ? NSStringFromClass(object_getClass(gShotHideHostVC)) : @"-", (long)gShotHideHostVC.modalPresentationStyle];
+    NSMutableArray *q = [NSMutableArray arrayWithObject:pv.view];
+    NSUInteger i = 0, k = 0;
+    while (i < q.count && i < 2000 && k < 20) {
+        UIView *x = q[i++];
+        if ([x isKindOfClass:[UIControl class]] && ((UIControl *)x).allTargets.count) [m appendFormat:@"%@%@[%@]%@", k++ ? @"," : @"", NSStringFromClass(object_getClass(x)), WCGShotCtlTitle(x) ?: @"", WCGShotCtlActions((UIControl *)x)];
+        [q addObjectsFromArray:x.subviews];
+    }
+    if (!k) [m appendString:@"-"];
+    WCGDiagLog(m);
+}
+static void WCGShotHideFinish(int left) {   // 发完：等预览被微信收走再拿掉快照（push）
+    UIViewController *pv = gShotHidePreview;
+    BOOL gone = !pv || !pv.isViewLoaded || !pv.view.window;
+    if (gone || left <= 0) {
+        if (gShotHideCover) { UIView *cv = gShotHideCover; gShotHideCover = nil; [UIView animateWithDuration:0.15 animations:^{ cv.alpha = 0; } completion:^(__unused BOOL f) { [cv removeFromSuperview]; }]; }
+        if (!gone) WCGShotHideReveal(@"notdismissed");
+        gShotHideActive = NO;
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGShotHideFinish(left - 1); });
+}
+static void WCGShotHideDrive(void) {
+    if (!gShotHideActive || gShotHideSentFlag) return;
+    UIViewController *pv = gShotHidePreview;
+    double ms = (CACurrentMediaTime() - gShotHideT0) * 1000;
+    if (!pv) { gShotHideActive = NO; if (gShotHideCover) { [gShotHideCover removeFromSuperview]; gShotHideCover = nil; } WCGDiagLog(@"shot hidden gone before send"); return; }
+    if (ms > 1000) { WCGShotHideReveal(@"timeout"); return; }
+    if (pv.isViewLoaded && pv.view.window) {
+        WCGShotPreviewDump(pv);
+        UIControl *send = WCGShotFindCtl(pv.view, ^BOOL(NSString *t) { return [t hasPrefix:@"发送"] || [t isEqualToString:@"Send"]; });
+        if (send && send.enabled) {
+            BOOL orig = NO;
+            if (gShotHideOrig) {
+                UIControl *oc = WCGShotFindCtl(pv.view, ^BOOL(NSString *t) { return [t rangeOfString:@"原图"].location != NSNotFound || [t rangeOfString:@"Full Image"].location != NSNotFound; });
+                if (oc) { if (!oc.isSelected) [oc sendActionsForControlEvents:UIControlEventTouchUpInside]; orig = oc.isSelected; }
+                else WCGDiagLog(@"shot original unsupported (no 原图 control in hidden preview)");
+            }
+            gShotHideSentFlag = YES;
+            __weak UIControl *ws = send;
+            BOOL origSel = orig;
+            dispatch_async(dispatch_get_main_queue(), ^{   // 原图选上后下一拍再发
+                UIControl *s2 = ws;
+                if (!s2 || !s2.window) { WCGShotHideReveal(@"sendgone"); return; }
+                @try { [s2 sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"shot hidden send EXC %@", e.reason]); WCGShotHideReveal(@"exc"); return; }
+                static int n = 0;
+                if (n++ < 20) WCGDiagLog([NSString stringWithFormat:@"shot sent via=hidden-preview ms=%.0f orig=%d mode=%@ ctl=%@", (CACurrentMediaTime() - gShotHideT0) * 1000, origSel, gShotHideMode ?: @"-", WCGShotCtlActions(s2)]);
+                WCGShotHideFinish(40);
+            });
+            return;
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGShotHideDrive(); });
+}
+// UIKitHooks.xm 的 present / push 钩子最前面调：返回 YES = 调用方把 animated 改成 NO
+BOOL WCGShotPreviewIntercept(UIViewController *host, UIViewController *vc, BOOL push) {
+    if (gShotHideUntil <= 0 || !vc) return NO;
+    if (CACurrentMediaTime() > gShotHideUntil) { gShotHideUntil = 0; return NO; }
+    UIViewController *pv = nil;
+    @try { pv = WCGShotPreviewIn(vc); } @catch (__unused NSException *e) { pv = nil; }
+    if (!pv) return NO;
+    gShotHideUntil = 0;
+    gShotHideActive = YES; gShotHideSentFlag = NO; gShotHideTook = YES;
+    gShotHidePreview = pv;
+    gShotHideMode = push ? @"push" : @"present";
+    @try {
+        if (push) {
+            gShotHideHostVC = nil;
+            UIWindow *w = host.view.window;
+            UIView *snap = w ? [w snapshotViewAfterScreenUpdates:NO] : nil;
+            if (snap) { snap.frame = w.bounds; snap.userInteractionEnabled = YES; [w addSubview:snap]; gShotHideCover = snap; }
+        } else {
+            gShotHideHostVC = vc;
+            UIModalPresentationStyle st = vc.modalPresentationStyle;
+            if (st == UIModalPresentationFullScreen || st == UIModalPresentationAutomatic || st == UIModalPresentationPageSheet || st == UIModalPresentationFormSheet) vc.modalPresentationStyle = UIModalPresentationOverFullScreen;   // 下面的聊天页不撤
+            vc.view.alpha = 0;
+        }
+    } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"shot hidden setup EXC %@", e.reason]); }
+    WCGDiagOnChange([NSString stringWithFormat:@"shot hidden intercept mode=%@", gShotHideMode], [NSString stringWithFormat:@"shot hidden intercept mode=%@ vc=%@ host=%@", gShotHideMode, NSStringFromClass(object_getClass(vc)), NSStringFromClass(object_getClass(host))]);
+    dispatch_async(dispatch_get_main_queue(), ^{ WCGShotHideDrive(); });
+    return YES;
+}
 static void WCGShotAfterRoute(UIWindow *w, UIViewController *before, BOOL wantOriginal, int left) {
+    if (gShotHideTook) return;   // 0.1-4g：看不见的预览接管了（显出后也不再自动点）
     UIViewController *top = w ? WCGShotTopVC(w) : nil;
     if (top && top != before && top.isViewLoaded) {
         UIControl *send = WCGShotFindCtl(top.view, ^BOOL(NSString *t) { return [t hasPrefix:@"发送"] || [t isEqualToString:@"Send"]; });
@@ -498,6 +782,8 @@ static void WCGShotSend(void) {
     NSString *acts = @"-";
     if (ctl) {
         acts = WCGShotCtlActions(ctl);
+        gShotHideUntil = CACurrentMediaTime() + 1.5; gShotHideOrig = wantOriginal; gShotHideT0 = CACurrentMediaTime();   // 0.1-4g 第 1 项
+        gShotHideActive = NO; gShotHideSentFlag = NO; gShotHideTook = NO;
         @try { [ctl sendActionsForControlEvents:UIControlEventTouchUpInside]; fired = YES; } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"shot route EXC %@", e.reason]); }
     }
     static int n = 0;

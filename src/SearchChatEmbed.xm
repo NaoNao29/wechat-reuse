@@ -97,8 +97,14 @@ static void WCGInCtrRemove(UIView *tool) {
     UIVisualEffectView *ctr = objc_getAssociatedObject(tool, &kWCGInCtrKey);
     if (ctr) { [ctr removeFromSuperview]; objc_setAssociatedObject(tool, &kWCGInCtrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
 }
+static char kWCGInAdoptedKey;   // 0.1-4g 第 7 项：输入栏上：挪进玻璃的按钮（弱）
+static NSHashTable *WCGInAdopted(UIView *tool, BOOL create) {
+    NSHashTable *t = objc_getAssociatedObject(tool, &kWCGInAdoptedKey);
+    if (!t && create) { t = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(tool, &kWCGInAdoptedKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    return t;
+}
 static UIVisualEffectView *WCGInputGlassBehind(UIView *tool, UIView *v, NSInteger tag, CGRect fr, CGFloat radius) {
-    UIView *sup = v.superview;
+    UIView *sup = WCGGlassAdoptedSup(v) ?: v.superview;   // 0.1-4g：挪进玻璃的按钮按原父视图算
     if (!sup) return nil;
     UIVisualEffectView *gv = objc_getAssociatedObject(v, &kWCGInGlassKey);
     if (!gv) {
@@ -118,7 +124,13 @@ static UIVisualEffectView *WCGInputGlassBehind(UIView *tool, UIView *v, NSIntege
         if (!CGRectEqualToRect(gv.bounds, b)) gv.bounds = b;
         CGPoint c = CGPointMake(CGRectGetMidX(f2), CGRectGetMidY(f2));
         if (fabs(gv.center.x - c.x) > 0.25 || fabs(gv.center.y - c.y) > 0.25) gv.center = c;
+        // 0.1-4g 第 7 项：按钮圆玻璃（语音 / ⊕ / 不在胶囊里的表情）：系统可交互玻璃 + 按钮挪进玻璃（坐标系对齐原父视图，位置不变）
+        if (tag == kWCGTagInputBtnGlass && WCGGlassInteractiveAvailable() && [v isKindOfClass:[UIControl class]]) {
+            WCGGlassMarkAdopter(gv);
+            if (WCGGlassMakeInteractive(gv) && WCGGlassAdopt(gv, v)) [WCGInAdopted(tool, YES) addObject:v];
+        }
     } else {
+        if (WCGGlassAdoptedSup(v)) { WCGGlassRelease(v); [WCGInAdopted(tool, NO) removeObject:v]; }   // 0.1-4g：没有容器 = 放回原处
         if (gv.superview != sup) { [gv removeFromSuperview]; [sup insertSubview:gv belowSubview:v]; }
         else if ([sup.subviews indexOfObject:gv] > [sup.subviews indexOfObject:v]) [sup insertSubview:gv belowSubview:v];
         WCGSetFrameIfNeeded(gv, fr);
@@ -861,6 +873,34 @@ static void WCGInExpandApply(UIView *tool, UIView *grow, UIView *voice, UIView *
 static void WCGChatInputGlassApply(UIView *tool) { WCGChatInputGlassApplyEx(tool, nil); }
 static int gWCGInApplyDepth = 0;   // 0.1-2e：hidden 回调改成同步后防重入
 static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate);
+// 0.1-4g 第 5 项：语音 / 表情 / ⊕（微信 UIButton）按下不再变灰：高亮图 = 普通图、选中+高亮图 = 选中图，高亮背景图 = 对应状态的背景图，不自动压暗；
+//   微信换图（切语音 / 键盘）后下一次布局再对齐（只在不一样时设）。一次性 `input btn hl dump` 记改之前每个状态的图尺寸。
+static NSString *WCGInImgSz(UIImage *i) { return i ? [NSString stringWithFormat:@"%.0fx%.0f", i.size.width, i.size.height] : @"-"; }
+static void WCGInBtnNoHL(UIButton *b) {
+    static int dumped = 0;
+    static char kDumpKey;
+    if (dumped < 3 && !objc_getAssociatedObject(b, &kDumpKey)) {
+        objc_setAssociatedObject(b, &kDumpKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        dumped++;
+        UIControlState sh = UIControlStateSelected | UIControlStateHighlighted;
+        WCGDiagLog([NSString stringWithFormat:@"input btn hl dump cls=%@ frame=%@ img n=%@ h=%@ s=%@ sh=%@ bg n=%@ h=%@ s=%@ sh=%@ sel=%d", NSStringFromClass(object_getClass(b)), NSStringFromCGRect(b.frame),
+            WCGInImgSz([b imageForState:UIControlStateNormal]), WCGInImgSz([b imageForState:UIControlStateHighlighted]), WCGInImgSz([b imageForState:UIControlStateSelected]), WCGInImgSz([b imageForState:sh]),
+            WCGInImgSz([b backgroundImageForState:UIControlStateNormal]), WCGInImgSz([b backgroundImageForState:UIControlStateHighlighted]), WCGInImgSz([b backgroundImageForState:UIControlStateSelected]), WCGInImgSz([b backgroundImageForState:sh]), b.selected]);
+    }
+    UIControlState sh = UIControlStateSelected | UIControlStateHighlighted;
+    UIImage *n = [b imageForState:UIControlStateNormal], *sel = [b imageForState:UIControlStateSelected];
+    int ch = 0;
+    if (n && [b imageForState:UIControlStateHighlighted] != n) { [b setImage:n forState:UIControlStateHighlighted]; ch++; }
+    if (sel && [b imageForState:sh] != sel) { [b setImage:sel forState:sh]; ch++; }
+    UIImage *bn = [b backgroundImageForState:UIControlStateNormal], *bs = [b backgroundImageForState:UIControlStateSelected];
+    if ([b backgroundImageForState:UIControlStateHighlighted] != bn) { [b setBackgroundImage:bn forState:UIControlStateHighlighted]; ch++; }
+    if ([b backgroundImageForState:sh] != (bs ?: bn)) { [b setBackgroundImage:(bs ?: bn) forState:sh]; ch++; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (b.adjustsImageWhenHighlighted) { b.adjustsImageWhenHighlighted = NO; ch++; }
+#pragma clang diagnostic pop
+    if (ch) WCGDiagOnChange([NSString stringWithFormat:@"input btn hl applied cls=%@", NSStringFromClass(object_getClass(b))], nil);
+}
 void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     if (!tool || gWCGInApplyDepth > 0) return;
     gWCGInApplyDepth++;
@@ -894,6 +934,9 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
             }
             if (d < 2 && ![c isKindOfClass:[UIScrollView class]]) [bst addObject:@[c, @(d + 1)]];
         }
+    }
+    for (UIView *c in WCGInAdopted(tool, NO).allObjects) {   // 0.1-4g：挪进容器玻璃里的按钮（容器在跳过区间里，上面扫不到）
+        if (c.window && !c.hidden && c.alpha >= 0.01 && [c isDescendantOfView:tool] && ![cands containsObject:c]) [cands addObject:c];
     }
     CGRect growR = grow ? [grow.superview convertRect:grow.frame toView:tool] : CGRectNull;
     NSMutableArray *row = [NSMutableArray array];
@@ -1015,6 +1058,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     if (msgLogN < 3 && [gate isEqualToString:@"chatglass"]) { msgLogN++; UITextView *ltv = grow ? WCGFindTextViewInView(grow) : nil;
         WCGDiagLog([NSString stringWithFormat:@"chat input msg-style on=%d pill=%@ grow=%@ emoji=%@ tv=%@ inset=%@ pinned=%lu", msgStyle, NSStringFromCGRect(msgPill), grow ? NSStringFromCGRect(grow.frame) : @"-", emoji ? NSStringFromCGRect(emoji.frame) : @"-",
             ltv ? NSStringFromCGRect(ltv.frame) : @"-", ltv ? NSStringFromUIEdgeInsets(ltv.textContainerInset) : @"-", (unsigned long)[(NSHashTable *)objc_getAssociatedObject(tool, &kWCGInPinnedKey) count]]); }
+    for (UIView *b in glassBtns) if ([b isKindOfClass:[UIButton class]]) { @try { WCGInBtnNoHL((UIButton *)b); } @catch (__unused NSException *e) {} }   // 0.1-4g 第 5 项
     for (UIView *b in glassBtns) {
         CGSize z = b.bounds.size;
         CGFloat side = MAX(36, MAX(z.width, z.height));
@@ -1030,7 +1074,8 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
         if (CGAffineTransformIsIdentity(b.transform)) fr = CGRectMake(b.center.x - side / 2.0, b.center.y - side / 2.0, side, side);
         UIView *bgl = WCGInputGlassBehind(tool, b, kWCGTagInputBtnGlass, fr, side / 2.0);
         if (bgl && !b.hidden && b.alpha >= 0.01) nb++;
-        WCGPressAnimAttach(b, bgl ? @[b, bgl] : @[b]);   // 0.1-2c 第 6 项：按钮和它后面的玻璃一起缩（0.1-2d：各自图层 transform，中心重合 = 整体缩）
+        if (bgl && b.superview == ((UIVisualEffectView *)bgl).contentView) WCGPressAnimAttach(b, @[]);   // 0.1-4g：系统可交互玻璃自己会缩，不再叠我们的 0.92
+        else WCGPressAnimAttach(b, bgl ? @[b, bgl] : @[b]);   // 0.1-2c 第 6 项：按钮和它后面的玻璃一起缩（0.1-2d：各自图层 transform，中心重合 = 整体缩）
         // 按钮自己的底图 / 底色（白圆）去掉，图标留着
         if ([b isKindOfClass:[UIButton class]]) {
             UIButton *bb = (UIButton *)b;

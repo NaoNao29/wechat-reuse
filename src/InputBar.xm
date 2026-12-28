@@ -834,6 +834,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     if (gWCGChatGlassTouchedN || WCGChatGlassEnabled()) { @try { WCGChatGlassBarHook(self); } @catch (__unused NSException *e) {} }   // 0.1-0：聊天页液态玻璃：输入栏灰底（关掉时换回）
     @try { WCGEmojiSearchEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.0-9：表情按钮长按（开关关着时只拿掉我们的手势）
     @try { WCGPlusSwipeNLEnsure(self, NO); } @catch (__unused NSException *e) {}   // 0.1-2t：加号下滑换行（开关关着时只拿掉我们的手势）
+    @try { WCGShotNativeCheck(self); } @catch (__unused NSException *e) {}   // 0.1-4g 第 6 项：tag 86 开着时微信截图建议按钮一直看不见
     @try { WCGPlusEnsureThrottled(self); } @catch (__unused NSException *e) {}   // r21：「+」被重建 / 换了也能重新装（节流）；r27：手势缺了不受 1 秒节流
     if (WCGJumpLatestEnabled() || WCGAtMeEnabled() || WCGTopPillEnabled()) { @try { WCGJumpToolTick(self); } @catch (__unused NSException *e) {} }   // 0.1-2w：@我提示同一套   // 0.1-2u：回到最新消息按钮跟着输入栏（变高）
     @try {
@@ -886,7 +887,8 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     %orig;
     @try { WCGInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
     @try { WCGLeaveRoomAppear(self); } @catch (__unused NSException *e) {}   // 0.1-2i 第 3 项：只记时间 + 一次性列候选，不调没证实的刷新方法
-    @try { WCGJumpLatestAppear(self); } @catch (__unused NSException *e) {}   // 0.1-2u：回到最新消息按钮（开关关着 = 拿掉）
+    @try { WCGJumpLatestAppear(self); } @catch (__unused NSException *e) {}
+    @try { WCGPlusMenuChatAppear(self); } @catch (__unused NSException *e) {}   // 0.1-4g 第 2 项：⊕ 菜单预读挪到聊天页出现后（每个聊天页一次）   // 0.1-2u：回到最新消息按钮（开关关着 = 拿掉）
     __weak typeof(self) weakChat = self;   // 0.1-2t：分段整条玻璃的补一遍已删（每段 cell 自己一块玻璃）
     // r27：输入栏自愈 + 审计（「+」长按 / 左滑、输入框滑动的手势是否在看得见的视图上）
     @try { UIView *t0 = WCGChatToolOf(self); if (t0) WCGInputBarHeal(t0, @"appear0"); } @catch (__unused NSException *e) {}
