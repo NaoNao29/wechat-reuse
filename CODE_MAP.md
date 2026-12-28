@@ -1198,3 +1198,19 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 ### 0.1-4c 诊断前缀
 - `plus menu show n= list w= h= scroll=`（变了才记，替换以前的 `cols= rows=`）
 - `plus menu nosym title=… [sym=…]`（每个标题一次：没对上映射；带 sym= = 映射了但系统没有这个符号）
+
+## 0.1-4d（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4c `ce448d8`）
+依据：截图 IMG_3109（⊕ 竖列表深色，滑不动）、录屏（iOS 文件 App 长按菜单：从按住的那项弹簧长出来，收起缩回去）。没有新开关 / 新键 / 新视图 tag。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | ⊕ 第一次点卡 / 没反应：以前每个聊天第一次点要在截图下面开收一次微信面板读项。现在点 ⊕ **马上弹**：标题 = `WCGlowPlusMenuOrder` 去掉隐藏项；从没读过 = 默认表（照片 / 拍摄 / 语音通话 / 位置 / 红包 / 礼物 / 转账 / 收藏 / 文件，只显示不存）。读面板挪到**点菜单项时**：这个输入栏有活着的面板项且有这个标题 → 直接触发（src=live）；没有 → 菜单层先藏起来拍截图（afterScreenUpdates:YES）、盖截图、菜单层挪到截图上面照样缩回 ⊕ → 照旧开面板 / 读 / 收（存顺序，新项追加）→ 触发点的那一项（src=harvest）。兜底不变：读不到 / 项少 = 原生面板留着；标题不在面板里（默认表里有、这个聊天没有）/ 触发不了 / 0.6s 没反应 = 打开原生面板。每个标题第一次触发记 `plus item route`（delegate 类 + didSelect / 控件 target:action / 手势 target:action，外加格子里的手势和控件），一次性 `plus api dump`（只读方法名） | PlusMenu.xm `WCGPMDisplayTitles`、`WCGPMShow`、`-[WCGPMTarget itemTap:]`、`WCGPMLiveItem`、`WCGPMFireTitle`、`WCGPMHarvest(…thenTitle, t0, ghost)`、`WCGPMSnapNow`、`WCGPMSaveHarvestOrder`、`WCGPMRouteLog`、`WCGPMApiDump` | 中高（弹菜单纯我们自己的视图；隐藏状态下触发仍靠 react=） |
+| 2 | 弹簧（84）改成「从来源长出来」：`WCGGrowShow/Hide`（UIView：平移到来源中心 + 等比缩到来源大小 0.06–0.6，阻尼 0.8 / 0.45s，透明 0→1 0.16s；收起阻尼 1.0 / 0.36s 缩回来源、0.1s 后淡出）、`WCGGrowLayerShow`（CA 版，只加动画不改模型值）。⊕ 菜单来源 = ⊕；消息菜单 MMMenuContentView 来源 = 长按那条消息朝菜单一边的箭头点（`WCGMsgMenuSource`，x 夹在菜单宽里，大小 ≤60×30），收起快照缩回同一点；标题菜单来源 = 标题胶囊。没有暗层 / 模糊 / 按住滑选。改名弹窗不变（仍 `WCGSpringShow/Hide`）。84 关着 = 原样。删了 `WCGSpringLayerShow` | Common.xm；Menu.xm `WCGMsgMenuSpringOnce`、`WCGMsgMenuGhostOut`；TitleMenu.xm `srcRect`；PlusMenu.xm `WCGPMAnimateOut` | 中高（消息菜单来源依赖 setTargetRect 记下的矩形，5s 内有效） |
+| 3 | ⊕ 菜单滑不动：行是 UIButton，系统 `touchesShouldCancelInContentView:` 对 UIControl 返回 NO，按在行上一拖被按钮吃掉。现在：整屏透明底层（菜单层本身）挂点按手势，`gestureRecognizer:shouldReceiveTouch:` 菜单里返回 NO；行放在 `WCGPMScrollView`（touchesShouldCancelInContentView: 一律 YES，delaysContentTouches / canCancelContentTouches YES），竖向弹跳、显示滚动条（能滚时弹出闪一下） | PlusMenu.xm `WCGPMScrollView`、`-[WCGPMTarget gestureRecognizer:shouldReceiveTouch:]` | 高 |
+
+### 0.1-4d 诊断前缀
+- `plus menu open ms= src=saved|default n=`（点 ⊕ 到菜单建好，≤30 行）
+- `plus menu tap title= via= ms= src=live|harvest react=0|1`（ms = 点项到真触发；via=none 时带 why=notitle / kind=，≤40 行）
+- `plus item route title= cls= sel= kind= [ip= ds= cell= gr=类:动作 ctl=类:动作 view=]`（每个标题一次）
+- `plus api dump cls=类<父类 n=N: 方法名…`（每个进程一次，一类一行，长了 `cont:` 续行）
+- 去掉：harvest 后自动弹菜单（`plus menu harvest` 仍记，读面板只在点项时发生）

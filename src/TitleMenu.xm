@@ -698,6 +698,7 @@ static void WCGTMStart(NSString *act, UIViewController *chat, NSString *room) {
 @property (nonatomic, weak) UIView *overlay;
 @property (nonatomic, copy) NSString *room;
 @property (nonatomic, weak) UIViewController *chat;
+@property (nonatomic) CGRect srcRect;   // 0.1-4d：标题胶囊在菜单层坐标里的位置（弹簧 84：从这里长出来 / 缩回这里）
 @end
 static char kWCGTitleMenuLPKey;   // 胶囊上：长按手势
 static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页视图）
@@ -711,7 +712,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
     if (!ov) return;
     UIView *panel = nil;
     for (UIView *x in ov.subviews) if ([x isKindOfClass:[UIVisualEffectView class]]) { panel = x; break; }
-    if (WCGMenuSpringEnabled() && panel) { WCGSpringHide(panel, CGPointMake(CGRectGetMidX(panel.bounds), 0), ov, ^{ [ov removeFromSuperview]; }); return; }   // 0.1-4b：tag 84
+    if (WCGMenuSpringEnabled() && panel) { ov.userInteractionEnabled = NO; WCGGrowHide(panel, self.srcRect, ^{ [ov removeFromSuperview]; }); return; }   // 0.1-4d：tag 84，缩回标题胶囊
     [UIView animateWithDuration:0.18 animations:^{ ov.alpha = 0; } completion:^(__unused BOOL f) { [ov removeFromSuperview]; }];
 }
 - (void)itemTap:(UIButton *)b {
@@ -784,7 +785,8 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
             }
         }
         [root addSubview:ov];
-        if (WCGMenuSpringEnabled()) WCGSpringShow(panel, CGPointMake(MIN(MAX(CGRectGetMidX(pf) - x, 20), W - 20), 0), ov);   // 0.1-4b：tag 84，从标题胶囊那边长出来
+        self.srcRect = pf;
+        if (WCGMenuSpringEnabled()) WCGGrowShow(panel, pf);   // 0.1-4d：tag 84，从标题胶囊长出来（不加暗层）
         else {
             ov.alpha = 0;
             panel.transform = CGAffineTransformMakeScale(0.9, 0.9);

@@ -479,20 +479,52 @@ void WCGSpringHide(UIView *v, CGPoint anchor, UIView *fade, void (^done)(void)) 
         if (fade && fade != v) fade.alpha = 0;
     } completion:^(__unused BOOL f) { if (done) done(); }];
 }
-// CA 弹簧：阻尼比 0.78、周期 0.45 秒 → stiffness = (2π/0.45)²，damping = 2·0.78·√stiffness（质量 1）
-void WCGSpringLayerShow(UIView *v, CGPoint anchor) {
+// ---- 0.1-4d：从来源长出来 / 缩回来源（tag 84；iOS 26 / 文件 App 长按菜单式）----
+// 变换 = 平移到来源中心 + 等比缩到来源大小（0.06–0.6 倍），以视图中心为锚（anchorPoint 0.5）。不加背景暗层 / 模糊。
+static CGAffineTransform WCGGrowXform(CGRect frame, CGRect src) {
+    CGFloat W = MAX(frame.size.width, 1), H = MAX(frame.size.height, 1);
+    CGFloat s = MIN(src.size.width / W, src.size.height / H);
+    s = MIN(MAX(s, 0.06), 0.6);
+    CGAffineTransform t = CGAffineTransformMakeTranslation(CGRectGetMidX(src) - CGRectGetMidX(frame), CGRectGetMidY(src) - CGRectGetMidY(frame));
+    return CGAffineTransformScale(t, s, s);
+}
+static CGRect WCGGrowModelFrame(UIView *v) {   // 不算 transform 的 frame（父视图坐标）
+    CGSize z = v.bounds.size;
+    CGPoint ap = v.layer.anchorPoint, c = v.center;
+    return CGRectMake(c.x - z.width * ap.x, c.y - z.height * ap.y, z.width, z.height);
+}
+void WCGGrowShow(UIView *v, CGRect src) {
+    if (!v) return;
+    v.layer.anchorPoint = CGPointMake(0.5, 0.5);   // 先放回中心锚（调用方 frame 已定好）
+    v.transform = CGAffineTransformIdentity;
+    v.transform = WCGGrowXform(WCGGrowModelFrame(v), src);
+    v.alpha = 0;
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        v.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{ v.alpha = 1; } completion:nil];
+}
+void WCGGrowHide(UIView *v, CGRect src, void (^done)(void)) {
+    if (!v) { if (done) done(); return; }
+    v.userInteractionEnabled = NO;
+    CGAffineTransform to = WCGGrowXform(WCGGrowModelFrame(v), src);
+    [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        v.transform = to;
+    } completion:^(__unused BOOL f) { if (done) done(); }];
+    [UIView animateWithDuration:0.2 delay:0.1 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ v.alpha = 0; } completion:nil];
+}
+// CA 版（只加动画、模型值不动：给微信的视图用）。src = v 自己 bounds 坐标里的来源；弹簧阻尼比 0.8、周期 0.45 秒：
+// stiffness = (2π/0.45)²，damping = 2·0.8·√stiffness（质量 1）
+void WCGGrowLayerShow(UIView *v, CGRect src) {
     CALayer *l = v.layer;
     if (!l) return;
-    CGFloat ox = anchor.x - CGRectGetMidX(v.bounds), oy = anchor.y - CGRectGetMidY(v.bounds);
-    CATransform3D from = CATransform3DMakeTranslation(ox, oy, 0);
-    from = CATransform3DScale(from, 0.85, 0.85, 1);
-    from = CATransform3DTranslate(from, -ox, -oy, 0);
     CATransform3D model = l.transform;
+    CATransform3D from = CATransform3DMakeAffineTransform(WCGGrowXform(v.bounds, src));
     CASpringAnimation *sp = [CASpringAnimation animationWithKeyPath:@"transform"];
     sp.mass = 1;
     sp.stiffness = pow(2 * M_PI / 0.45, 2);
-    sp.damping = 2 * 0.78 * sqrt(sp.stiffness);
-    sp.initialVelocity = 0.6;
+    sp.damping = 2 * 0.8 * sqrt(sp.stiffness);
+    sp.initialVelocity = 0;
     sp.fromValue = [NSValue valueWithCATransform3D:CATransform3DConcat(from, model)];
     sp.toValue = [NSValue valueWithCATransform3D:model];
     sp.duration = sp.settlingDuration;
@@ -500,7 +532,7 @@ void WCGSpringLayerShow(UIView *v, CGPoint anchor) {
     CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
     op.fromValue = @0;
     op.toValue = @(l.opacity);
-    op.duration = 0.18;
+    op.duration = 0.16;
     op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     [l addAnimation:op forKey:@"wcg.spring.op"];
 }

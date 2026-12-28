@@ -546,17 +546,21 @@ static void WCGMsgMenuApplyPhase(MMMenuContentView *cv, NSString *phase) {
     logged = YES;
     WCGDiagLog([NSString stringWithFormat:@"msg menu apply phase=%@ win=%d", phase, cv.window != nil]);
 }
-static CGPoint WCGMsgMenuAnchor(UIView *cv) {
+// 0.1-4d：来源 = 长按的那条消息（setTargetRect 记下的窗口矩形）朝菜单那一边的「箭头点」：x 夹在菜单宽里，
+//   消息在菜单下面 → 消息上沿（离菜单下边 ≤30pt），在上面 → 消息下沿；大小 = min(消息, 60×30)。没有新鲜的目标 = 菜单中心 24×24。cv 自己 bounds 坐标。
+static CGRect WCGMsgMenuSource(UIView *cv) {
     CGRect b = cv.bounds;
-    CGPoint p = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+    CGRect src = CGRectMake(CGRectGetMidX(b) - 12, CGRectGetMidY(b) - 12, 24, 24);
     BOOL fresh = gWCGMenuTargetAt > 0 && [NSDate timeIntervalSinceReferenceDate] - gWCGMenuTargetAt < 5 && !CGRectIsEmpty(gWCGMenuTargetWin);
-    if (fresh && cv.window) {
-        CGRect t = [cv convertRect:gWCGMenuTargetWin fromView:nil];
-        p.x = MIN(MAX(CGRectGetMidX(t), CGRectGetMinX(b) + 20), CGRectGetMaxX(b) - 20);
-        if (CGRectGetMinY(t) >= CGRectGetMidY(b)) p.y = CGRectGetMaxY(b);        // 消息在菜单下面：从下边长出来
-        else if (CGRectGetMaxY(t) <= CGRectGetMidY(b)) p.y = CGRectGetMinY(b);   // 消息在上面：从上边
-    }
-    return p;
+    if (!fresh || !cv.window) return src;
+    CGRect t = [cv convertRect:gWCGMenuTargetWin fromView:nil];
+    CGFloat x = MIN(MAX(CGRectGetMidX(t), CGRectGetMinX(b) + 20), CGRectGetMaxX(b) - 20);
+    CGFloat y;
+    if (CGRectGetMidY(t) >= CGRectGetMaxY(b)) y = MAX(CGRectGetMaxY(b), MIN(CGRectGetMinY(t), CGRectGetMaxY(b) + 30));        // 消息在下面
+    else if (CGRectGetMidY(t) <= CGRectGetMinY(b)) y = MIN(CGRectGetMinY(b), MAX(CGRectGetMaxY(t), CGRectGetMinY(b) - 30));   // 消息在上面
+    else y = MIN(MAX(CGRectGetMidY(t), CGRectGetMinY(b)), CGRectGetMaxY(b));
+    CGFloat w = MAX(MIN(t.size.width, 60), 12), h = MAX(MIN(t.size.height, 30), 12);
+    return CGRectMake(x - w / 2.0, y - h / 2.0, w, h);
 }
 static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
     if (!cv || !cv.window || !WCGMenuSpringEnabled() || cv.bounds.size.width < 10) return;
@@ -564,7 +568,7 @@ static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
     CFTimeInterval now = CACurrentMediaTime();
     if (at && now - at.doubleValue < 0.5) return;
     objc_setAssociatedObject(cv, &kWCGMenuSpringAtKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    WCGSpringLayerShow(cv, WCGMsgMenuAnchor(cv));
+    WCGGrowLayerShow(cv, WCGMsgMenuSource(cv));   // 0.1-4d：从长按的消息那里长出来
     WCGDiagOnChange([NSString stringWithFormat:@"msg menu spring phase=%@", phase], nil);
 }
 static UIWindow *WCGMsgMenuHostWindow(UIView *cv) {
@@ -583,12 +587,12 @@ static void WCGMsgMenuGhostOut(MMMenuContentView *cv) {
     if (!host) return;
     UIView *snap = [cv snapshotViewAfterScreenUpdates:NO];
     if (!snap) return;
-    CGPoint anchor = WCGMsgMenuAnchor(cv);
+    CGRect src = [cv convertRect:WCGMsgMenuSource(cv) toView:host];
     snap.frame = [cv convertRect:cv.bounds toView:host];
     snap.tag = kWCGTagMenuGhost;
     snap.userInteractionEnabled = NO;
     [host addSubview:snap];
-    WCGSpringHide(snap, anchor, nil, ^{ [snap removeFromSuperview]; });
+    WCGGrowHide(snap, src, ^{ [snap removeFromSuperview]; });   // 0.1-4d：缩回那条消息
 }
 static IMP gWCGMenuWillMoveOrig = NULL, gWCGMenuDidMoveOrig = NULL;
 static void WCGMenuWillMoveToWindow(UIView *self, SEL _cmd, UIWindow *w) {

@@ -679,8 +679,11 @@ void WCGToastGlassRefresh(void);      // src/Common.xm：拨 85 时装钩子
 // 弹簧：v 从 0.85 → 1、透明 → 不透明（UIView 动画，改 v.transform，只给我们自己的视图用）；anchor = v 自己 bounds 里的点（往这里缩 / 从这里长出来）
 void WCGSpringShow(UIView *v, CGPoint anchor, UIView *fade);
 void WCGSpringHide(UIView *v, CGPoint anchor, UIView *fade, void (^done)(void));
-// 弹簧（只加 CA 动画、模型值不动：给微信的视图用，不跟它的 frame / transform 抢）
-void WCGSpringLayerShow(UIView *v, CGPoint anchor);
+// 0.1-4d：从来源长出来 / 缩回来源（src = v 父视图坐标里的来源矩形；平移 + 等比缩 0.06–0.6，弹簧阻尼 0.8 / 0.45 秒；收起阻尼 1.0）
+void WCGGrowShow(UIView *v, CGRect src);
+void WCGGrowHide(UIView *v, CGRect src, void (^done)(void));
+// 同上的 CA 版（只加动画、模型值不动：给微信的视图用）；src = v 自己 bounds 坐标
+void WCGGrowLayerShow(UIView *v, CGRect src);
 NSArray<NSString *> *WCGPlusMenuSavedOrder(void);   // src/PlusMenu.xm：设置子页用
 NSSet<NSString *> *WCGPlusMenuHiddenSet(void);
 void WCGPlusMenuSaveOrder(NSArray<NSString *> *order, NSSet<NSString *> *hidden);
