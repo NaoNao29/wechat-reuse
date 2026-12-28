@@ -3,6 +3,7 @@
 // 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
 #import "WCG.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>
 
 // ---------- 工具 ----------
 
@@ -842,8 +843,9 @@ void WCGPressAnimNoHighlight(UIView *t) { if (t) objc_setAssociatedObject(t, &kW
 // 触摸要落到玻璃里面它才会「果冻」：把按钮挪进玻璃的 contentView（WCGGlassAdopt）。为了不改任何人的坐标，contentView.bounds.origin 设成
 // 「玻璃左上角在按钮原父视图里的坐标」→ contentView 的坐标系 = 原父视图坐标系：按钮 frame 数值不变、屏幕位置不变，微信 / 我们照旧按原父视图坐标设 frame。
 // 玻璃挪了就 WCGGlassAlign 再对一次。按钮原父视图弱引用记在按钮上；玻璃 / 容器被拿掉（willMoveToSuperview:nil）或 WCGGlassRelease 时放回原父视图（最上面）。
-static char kWCGAdoptSupKey;
+static char kWCGAdoptSupKey, kWCGGlassNameKey;
 static int gWCGGlassInterN = 0, gWCGGlassAdoptN = 0;
+static NSHashTable *gWCGInterGlasses = nil;   // 0.1-4h：要可交互的玻璃（弱）：进窗口 / 聊天页出现 / 弹页收页时重新给效果
 static void WCGGlassInterLogSoon(void) {
     static BOOL sched = NO;
     if (sched) return;
@@ -855,21 +857,90 @@ BOOL WCGGlassInteractiveAvailable(void) {
     if (avail < 0) { UIVisualEffect *e = WCGLiquidGlassEffect(); avail = e && [e respondsToSelector:NSSelectorFromString(@"setInteractive:")] ? 1 : 0; }
     return avail == 1;
 }
-BOOL WCGGlassMakeInteractive(UIVisualEffectView *g) {
-    if (!g || !WCGGlassInteractiveAvailable()) return NO;
+static UIVisualEffect *WCGGlassEffectInter(BOOL on) {
+    UIVisualEffect *e = WCGLiquidGlassEffect();
+    if (!e) return nil;
+    @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(e, NSSelectorFromString(@"setInteractive:"), on); } @catch (__unused NSException *x) { return nil; }
+    return e;
+}
+static BOOL WCGGlassIsInter(UIVisualEffectView *g) {
     Class gc = NSClassFromString(@"UIGlassEffect");
     if (!gc || ![g.effect isKindOfClass:gc]) return NO;
     SEL gi = NSSelectorFromString(@"isInteractive");
-    BOOL already = [g.effect respondsToSelector:gi] && ((BOOL (*)(id, SEL))objc_msgSend)(g.effect, gi);
-    if (!already) {
-        UIVisualEffect *e = WCGLiquidGlassEffect();
-        @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(e, NSSelectorFromString(@"setInteractive:"), YES); } @catch (__unused NSException *x) { return NO; }
+    return [g.effect respondsToSelector:gi] && ((BOOL (*)(id, SEL))objc_msgSend)(g.effect, gi);
+}
+NSString *WCGGlassName(UIView *g) { NSString *n = g ? objc_getAssociatedObject(g, &kWCGGlassNameKey) : nil; return n ?: @"-"; }
+void WCGGlassSetName(UIView *g, NSString *name) { if (g && name && ![WCGGlassName(g) isEqualToString:name]) objc_setAssociatedObject(g, &kWCGGlassNameKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC); }
+static CFTimeInterval gWCGGlassResetAt = 0;
+static void WCGGlassLostLog(UIVisualEffectView *g, NSString *why) {
+    if ([why isEqualToString:@"effect"] && CACurrentMediaTime() - gWCGGlassResetAt < 0.3) return;   // 我们自己在重置
+    static int n = 0;
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (n < 12 || now - last > 5) { n++; last = now; WCGDiagLog([NSString stringWithFormat:@"glass interactive lost who=%@ why=%@ win=%d", WCGGlassName(g), why, g.window != nil]); }
+}
+BOOL WCGGlassMakeInteractive(UIVisualEffectView *g) {
+    if (!g || !WCGGlassInteractiveAvailable()) return NO;
+    Class gc = NSClassFromString(@"UIGlassEffect");
+    if (!gc || ![g.effect isKindOfClass:gc]) {
+        if (![gWCGInterGlasses containsObject:g]) return NO;   // 从没是过玻璃效果：不动
+        WCGGlassLostLog(g, @"effect");   // 0.1-4h：被换成了别的效果（主题 / 重用）
+    }
+    if (!WCGGlassIsInter(g)) {
+        if ([gWCGInterGlasses containsObject:g] && g.effect && [g.effect isKindOfClass:gc]) WCGGlassLostLog(g, @"effect");
+        UIVisualEffect *e = WCGGlassEffectInter(YES);
+        if (!e) return NO;
         g.effect = e;
         gWCGGlassInterN++;
         WCGGlassInterLogSoon();
     }
+    if (!gWCGInterGlasses) gWCGInterGlasses = [NSHashTable weakObjectsHashTable];
+    [gWCGInterGlasses addObject:g];
     if (!g.userInteractionEnabled) g.userInteractionEnabled = YES;
     return YES;
+}
+// 0.1-4h 第 2 项：重新给可交互效果（effect = nil 再给新的 interactive）。进窗口时 / 推页动画中给的效果在设备上不果冻（回前台才好），过渡完再给一次
+void WCGGlassReassert(UIVisualEffectView *g, NSString *who) {
+    if (!g || !g.window || ![gWCGInterGlasses containsObject:g]) return;
+    UIVisualEffect *e = WCGGlassEffectInter(YES);
+    if (!e) return;
+    g.effect = nil;
+    g.effect = e;
+    if (!g.userInteractionEnabled) g.userInteractionEnabled = YES;
+    WCGDiagOnChange([NSString stringWithFormat:@"glass interactive reassert who=%@ g=%@", who, WCGGlassName(g)], nil);
+}
+int WCGGlassReassertAll(UIWindow *w, NSString *who) {
+    int n = 0;
+    for (UIVisualEffectView *g in gWCGInterGlasses.allObjects) {
+        if (!g.window || (w && g.window != w)) continue;
+        WCGGlassReassert(g, who); n++;
+    }
+    return n;
+}
+// 0.1-4h 第 6 项：弹页 / 收页 / 推页后可交互玻璃卡在按下的样子：先换成不可交互，下一拍再换回可交互（等于取消它的按下状态）
+void WCGGlassResetAll(NSString *who) {
+    if (!gWCGInterGlasses.count) return;
+    NSArray *gs = gWCGInterGlasses.allObjects;
+    gWCGGlassResetAt = CACurrentMediaTime();
+    int n = 0;
+    for (UIVisualEffectView *g in gs) {
+        if (!g.window) continue;
+        UIVisualEffect *e = WCGGlassEffectInter(NO);
+        if (!e) return;
+        g.effect = e; n++;
+    }
+    if (!n) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (UIVisualEffectView *g in gs) { if (![gWCGInterGlasses containsObject:g]) continue; UIVisualEffect *e = WCGGlassEffectInter(YES); if (e) g.effect = e; }
+    });
+    static int ln = 0;
+    if (ln < 20) { ln++; WCGDiagLog([NSString stringWithFormat:@"glass reset who=%@ n=%d", who, n]); }
+}
+void WCGGlassResetSoon(NSString *who) {
+    if (!gWCGInterGlasses.count) return;
+    NSString *w = [who copy];
+    dispatch_async(dispatch_get_main_queue(), ^{ WCGGlassResetAll(w); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGGlassResetAll([w stringByAppendingString:@"+0.45"]); });
 }
 UIView *WCGGlassAdoptedSup(UIView *ctl) { WCGWeakBox *b = ctl ? objc_getAssociatedObject(ctl, &kWCGAdoptSupKey) : nil; return b.view; }
 void WCGGlassAlign(UIVisualEffectView *g, UIView *origSup) {
@@ -886,7 +957,12 @@ BOOL WCGGlassAdopt(UIVisualEffectView *g, UIView *ctl) {
     UIView *cv = g.contentView;
     if (ctl.superview == cv) { WCGGlassAlign(g, WCGGlassAdoptedSup(ctl)); return YES; }
     UIView *sup = ctl.superview;
-    if (!sup || !g.superview || !g.window || sup.window != g.window || [g isDescendantOfView:ctl]) return NO;
+    if (WCGGlassAdoptedSup(ctl)) WCGGlassLostLog(g, @"parent");   // 0.1-4h：挪进去过、现在不在玻璃里（微信 addSubview 回去 / 别人挪走）
+    // 0.1-4h 第 2 项：推页过渡中两边窗口不一样 → 不挪（以前这里静默失败，要等回前台才再来），过渡完 viewDidAppear / 进窗口会再来
+    if (!sup || !g.superview || !g.window || sup.window != g.window || [g isDescendantOfView:ctl]) {
+        WCGDiagOnChange([NSString stringWithFormat:@"glass adopt wait who=%@ why=%@", WCGGlassName(g), !sup ? @"nosup" : !g.window ? @"nowin" : sup.window != g.window ? @"win" : @"other"], nil);
+        return NO;
+    }
     WCGWeakBox *bx = [WCGWeakBox new]; bx.view = sup;
     objc_setAssociatedObject(ctl, &kWCGAdoptSupKey, bx, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WCGGlassAlign(g, sup);
@@ -930,7 +1006,7 @@ static void WCGGlassReleaseIn(UIView *root) {   // root 里面（玻璃 contentV
     [super willMoveToSuperview:ns];
 }
 @end
-// 0.1-4g：装了按钮的玻璃（isa 换成它）被拿掉前同样放回
+// 0.1-4g：装了按钮的玻璃（isa 换成它）被拿掉前同样放回；0.1-4h：进窗口后（下一拍）重新给可交互效果
 @interface WCGAdoptGlassView : UIVisualEffectView
 @end
 @implementation WCGAdoptGlassView
@@ -938,9 +1014,58 @@ static void WCGGlassReleaseIn(UIView *root) {   // root 里面（玻璃 contentV
     if (!ns) { @try { WCGGlassReleaseIn(self.contentView); } @catch (__unused NSException *e) {} }
     [super willMoveToSuperview:ns];
 }
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window || ![gWCGInterGlasses containsObject:self]) return;
+    __weak UIVisualEffectView *ws = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGGlassReassert(ws, @"window"); } @catch (__unused NSException *e) {} });
+}
 @end
 void WCGGlassMarkAdopter(UIVisualEffectView *g) {
     if (g && object_getClass(g) == [UIVisualEffectView class]) object_setClass(g, [WCGAdoptGlassView class]);
+}
+// 0.1-4h 第 1 项：每颗玻璃按钮一次性 `glass btn name= inter= adopted= path= hit=`：第一次按下时触摸真正落到的视图（探针手势：只看 touchesBegan，马上失败，不吞触摸）
+@interface WCGHitProbe : UIGestureRecognizer <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIVisualEffectView *glass;
+@property (nonatomic, weak) UIView *ctl;
+@end
+static NSMutableSet *gWCGHitLogged = nil;
+@implementation WCGHitProbe
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    @try {
+        UITouch *t = touches.anyObject;
+        UIVisualEffectView *g = self.glass;
+        UIView *c = self.ctl;
+        NSString *name = WCGGlassName(g ?: c);
+        if (!gWCGHitLogged) gWCGHitLogged = [NSMutableSet set];
+        if (![gWCGHitLogged containsObject:name] && gWCGHitLogged.count < 16) {
+            [gWCGHitLogged addObject:name];
+            UIView *hv = t.view;
+            NSString *rel = !hv ? @"-" : (hv == c ? @"ctl" : (c && [hv isDescendantOfView:c]) ? @"inCtl" : (g && hv == g) ? @"glass" : (g && [hv isDescendantOfView:g]) ? @"inGlass" : @"other");
+            BOOL adopted = g && c && c.superview == g.contentView;
+            NSString *path = !g ? @"-" : ([g.superview.superview isKindOfClass:[UIVisualEffectView class]] ? @"ctr" : @"solo");
+            WCGDiagLog([NSString stringWithFormat:@"glass btn name=%@ inter=%d adopted=%d path=%@ hit=%@(%@) uie=%d", name, g ? WCGGlassIsInter(g) : 0, adopted, path, hv ? NSStringFromClass(object_getClass(hv)) : @"-", rel, g.userInteractionEnabled]);
+        }
+    } @catch (__unused NSException *e) {}
+    self.state = UIGestureRecognizerStateFailed;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
+@end
+static char kWCGHitProbeKey;
+void WCGGlassBtnRegister(UIVisualEffectView *g, UIView *ctl, NSString *name) {
+    if (!name) return;
+    if (g) WCGGlassSetName(g, name);
+    if (ctl) WCGGlassSetName(ctl, name);
+    if ([gWCGHitLogged containsObject:name]) return;
+    for (UIView *v in @[ctl ?: [NSNull null], g ?: [NSNull null]]) {
+        if (![v isKindOfClass:[UIView class]] || objc_getAssociatedObject(v, &kWCGHitProbeKey)) continue;
+        WCGHitProbe *p = [[WCGHitProbe alloc] initWithTarget:nil action:NULL];
+        p.glass = g; p.ctl = ctl;
+        p.cancelsTouchesInView = NO; p.delaysTouchesBegan = NO; p.delaysTouchesEnded = NO;
+        p.delegate = p;
+        [v addGestureRecognizer:p];
+        objc_setAssociatedObject(v, &kWCGHitProbeKey, p, OBJC_ASSOCIATION_ASSIGN);
+    }
 }
 // 0.1-4e 第 3 项：iOS 26 UIGlassContainerEffect（公开 API，运行时核对类 / init / spacing）：里面的玻璃靠近时融合、离开时分离；没有 = nil
 UIVisualEffectView *WCGMakeGlassContainer(CGFloat spacing) {

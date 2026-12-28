@@ -447,6 +447,7 @@ static void WCGShotPinNative(UIButton *b) {
 static void WCGShotUnpinAll(void) {
     for (UIButton *b in [gShotPinned.allObjects copy]) {
         if (WCGPinIsInvisible(b)) WCGPinInvisible(b, NO); else b.alpha = 1;
+        b.layer.hidden = b.hidden;   // 0.1-4h：我们压过 layer.hidden
         b.userInteractionEnabled = YES;
     }
     [gShotPinned removeAllObjects];
@@ -470,6 +471,65 @@ static void WCGShotToolDidAdd(UIView *self, SEL _cmd, UIView *sub) {
         dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGShotNativeCheck(wt); } @catch (__unused NSException *e) {} });
     } @catch (__unused NSException *e) {}
 }
+// 0.1-4h 第 4 项：微信自己显示 / 摆截图建议（MMInputToolView showSendCaptrueViewAnimated: / layoutSendCaptrueView / layoutSendCaptrueViewAnimated:，
+//   名字在 api dump 里证实过）：原实现之后（动画已经在原实现里开始）把建议按钮（target-action onSendCaptrueButtonClicked:）再压成看不见 + 不接触摸 +
+//   去掉层上的动画，下一拍再压一次（动画完成回调可能设回）。显示 / 收起记成「微信想显示」，我们的气泡（⊕ 菜单开着时）用它的图。tag 86 关着：什么都不做
+static BOOL gShotNativeWant = NO;
+static IMP gShotOrigShowA = NULL, gShotOrigLayout = NULL, gShotOrigLayoutA = NULL, gShotOrigHideA = NULL, gShotOrigHide = NULL;
+static void WCGShotNativeHideIn(UIView *tool, NSString *via) {
+    if (!tool || !WCGShotSendEnabled()) return;
+    UIButton *hit = nil;
+    for (UIView *s in tool.subviews) {
+        if (WCGShotIsCaptureBtn(s)) { hit = (UIButton *)s; break; }
+        for (UIView *s2 in s.subviews) if (WCGShotIsCaptureBtn(s2)) { hit = (UIButton *)s2; break; }
+        if (hit) break;
+    }
+    if (!hit) { WCGDiagOnChange([NSString stringWithFormat:@"shot native hidden via=%@ found=0", via], nil); return; }
+    WCGShotPinNative(hit);
+    if (!WCGPinIsInvisible(hit)) { if (hit.alpha > 0.001) hit.alpha = 0; }   // 钉住时不经 setAlpha:（会被记成微信想要的值）
+    if (!hit.layer.hidden) hit.layer.hidden = YES;
+    if (hit.userInteractionEnabled) hit.userInteractionEnabled = NO;
+    [hit.layer removeAllAnimations];
+    WCGDiagOnChange([NSString stringWithFormat:@"shot native hidden via=%@", via], [NSString stringWithFormat:@"shot native hidden via=%@ pin=%d want=%d frame=%@", via, WCGPinIsInvisible(hit), gShotNativeWant, NSStringFromCGRect(hit.frame)]);
+}
+static void WCGShotNativeAfter(UIView *tool, NSString *via) {
+    @try { WCGShotNativeHideIn(tool, via); } @catch (__unused NSException *e) {}
+    __weak UIView *wt = tool;
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGShotNativeHideIn(wt, [via stringByAppendingString:@"+1"]); } @catch (__unused NSException *e) {} });
+}
+static void WCGShotHookShowA(UIView *self, SEL _cmd, BOOL a) {
+    if (gShotOrigShowA) ((void (*)(id, SEL, BOOL))gShotOrigShowA)(self, _cmd, a);
+    if (!WCGShotSendEnabled()) return;
+    gShotNativeWant = YES;
+    WCGShotNativeAfter(self, @"show");
+}
+static void WCGShotHookLayout(UIView *self, SEL _cmd) {
+    if (gShotOrigLayout) ((void (*)(id, SEL))gShotOrigLayout)(self, _cmd);
+    if (WCGShotSendEnabled()) WCGShotNativeAfter(self, @"layout");
+}
+static void WCGShotHookLayoutA(UIView *self, SEL _cmd, BOOL a) {
+    if (gShotOrigLayoutA) ((void (*)(id, SEL, BOOL))gShotOrigLayoutA)(self, _cmd, a);
+    if (WCGShotSendEnabled()) WCGShotNativeAfter(self, @"layoutAnim");
+}
+static void WCGShotHookHideA(UIView *self, SEL _cmd, BOOL a) {
+    gShotNativeWant = NO;
+    if (gShotOrigHideA) ((void (*)(id, SEL, BOOL))gShotOrigHideA)(self, _cmd, a);
+}
+static void WCGShotHookHide(UIView *self, SEL _cmd) {
+    gShotNativeWant = NO;
+    if (gShotOrigHide) ((void (*)(id, SEL))gShotOrigHide)(self, _cmd);
+}
+// 参数个数 / 类型对得上才钩（BOOL = 'B' 或 'c'）
+static BOOL WCGShotSigOK(Class c, SEL s, BOOL boolArg) {
+    Method m = c ? class_getInstanceMethod(c, s) : NULL;
+    if (!m) return NO;
+    unsigned int n = method_getNumberOfArguments(m);
+    if (!boolArg) return n == 2;
+    if (n != 3) return NO;
+    char t[16] = {0};
+    method_getArgumentType(m, 2, t, sizeof(t));
+    return t[0] == 'B' || t[0] == 'c';
+}
 void WCGShotNativeInstall(void) {
     static BOOL done = NO;
     if (done || !WCGShotSendEnabled()) return;
@@ -477,7 +537,24 @@ void WCGShotNativeInstall(void) {
     Class c = NSClassFromString(@"MMInputToolView");
     NSString *how = nil;
     gShotOrigDidAdd = WCGHookOwnOrAdd(c, @selector(didAddSubview:), (IMP)WCGShotToolDidAdd, &how);
-    WCGDiagOnChange(@"shot native hook", [NSString stringWithFormat:@"shot native hook didAddSubview=%@", how ?: @"-"]);
+    NSMutableString *hs = [NSMutableString string];
+    struct { const char *name; IMP repl; IMP *orig; BOOL b; } tab[] = {
+        {"showSendCaptrueViewAnimated:", (IMP)WCGShotHookShowA, &gShotOrigShowA, YES},
+        {"layoutSendCaptrueView", (IMP)WCGShotHookLayout, &gShotOrigLayout, NO},
+        {"layoutSendCaptrueViewAnimated:", (IMP)WCGShotHookLayoutA, &gShotOrigLayoutA, YES},
+        {"hideSendCaptrueViewAnimated:", (IMP)WCGShotHookHideA, &gShotOrigHideA, YES},
+        {"hideSendCaptrueView", (IMP)WCGShotHookHide, &gShotOrigHide, NO},
+    };
+    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+        SEL s = sel_registerName(tab[i].name);
+        NSString *h = @"missing";
+        if (class_getInstanceMethod(c, s)) {
+            if (!WCGShotSigOK(c, s, tab[i].b)) h = @"sig";
+            else { NSString *h2 = nil; *tab[i].orig = WCGHookOwnOrAdd(c, s, tab[i].repl, &h2); h = h2 ?: @"-"; }
+        }
+        [hs appendFormat:@" %s=%@", tab[i].name, h];
+    }
+    WCGDiagOnChange(@"shot native hook", [NSString stringWithFormat:@"shot native hook didAddSubview=%@%@", how ?: @"-", hs]);
 }
 
 // 找到微信的建议 → 记下、它那块透明、我们的气泡出来
@@ -493,7 +570,7 @@ static BOOL WCGShotTake(NSString *phase) {
         return YES;
     }
     UIButton *nb = gShotNative;   // 0.1-4g：钉住的微信建议按钮（看不见，但微信想让它显示 = 有新截图）
-    if (nb.window && [gShotPinned containsObject:nb] && WCGPinWantsVisible(nb)) {
+    if (nb.window && [gShotPinned containsObject:nb] && (WCGPinWantsVisible(nb) || gShotNativeWant)) {   // 0.1-4h：或微信刚 show 过（钉不住时看 show / hide 钩子）
         if (gShotWeChat != nb) { gShotWeChat = nb; gShotWeChatAlpha = 1; }
         NSString *isrc = nil;
         UIImage *img = WCGShotPickImage(nb, &isrc);

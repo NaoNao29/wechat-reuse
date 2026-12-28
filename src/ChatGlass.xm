@@ -567,6 +567,7 @@ static void WCGCGGlassSync(WCGCGOverlay *ov) {
         if (WCGGlassInteractiveAvailable() && [g isKindOfClass:[UIVisualEffectView class]]) {
             UIVisualEffectView *gv = (UIVisualEffectView *)g;
             WCGGlassMarkAdopter(gv);
+            WCGGlassBtnRegister(gv, ctl, ctl == ov.back ? @"back" : (ctl == ov.titlePill ? @"title" : @"rightcap"));   // 0.1-4h 第 1 项
             BOOL was = ctl.superview == gv.contentView;
             if (WCGGlassMakeInteractive(gv) && WCGGlassAdopt(gv, ctl) && !was) {
                 if (ctl == ov.rightCap) { WCGPressAnimAttach(ov.search, @[]); WCGPressAnimAttach(ov.more, @[]); }
@@ -574,6 +575,19 @@ static void WCGCGGlassSync(WCGCGOverlay *ov) {
             }
         }
     }
+}
+static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create);
+// 0.1-4h 第 2 项：聊天页过渡完（viewDidAppear）：导航三块 + 输入栏按钮重新挪进各自玻璃，可交互效果 effect = nil 再给一次
+//   （推页过渡中挪 / 给效果：设备上从列表进来不果冻，回前台才好）。who = appear / appear+0.35
+void WCGChatGlassReadopt(UIViewController *chat, NSString *who) {
+    if (!chat.isViewLoaded || !chat.view.window || !WCGGlassInteractiveAvailable()) return;
+    WCGCGOverlay *ov = nil;
+    @try { ov = WCGCGOverlayOf(chat, NO); } @catch (__unused NSException *e) { ov = nil; }
+    if (ov.window) { @try { WCGCGGlassSync(ov); WCGCGBackBadgeApply(ov); } @catch (__unused NSException *e) {} }
+    UIView *tool = WCGChatToolOf(chat);
+    if (tool.window) { @try { WCGChatInputGlassApplyEx(tool, nil); } @catch (__unused NSException *e) {} }
+    int n = WCGGlassReassertAll(chat.view.window, who);
+    WCGDiagOnChange([NSString stringWithFormat:@"glass readopt who=%@", who], [NSString stringWithFormat:@"glass readopt who=%@ nav=%d tool=%d n=%d", who, ov.window != nil, tool.window != nil, n]);
 }
 UIView *WCGChatNavTitleGlass(UIView *pill) {
     for (UIView *x = pill.superview; x; x = x.superview) if ([x isKindOfClass:[WCGCGOverlay class]]) { WCGCGOverlay *ov = (WCGCGOverlay *)x; return ov.titlePill == pill ? ov.titleGlass : nil; }
@@ -870,12 +884,15 @@ static void WCGCGBackBadgeApply(WCGCGOverlay *ov) {
         bd.layer.masksToBounds = YES;
         objc_setAssociatedObject(b, &kWCGCGBackBadgeKey, bd, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (bd.superview != b.superview) { [bd removeFromSuperview]; [b.superview addSubview:bd]; }
-    else if (b.superview.subviews.lastObject != bd) [b.superview bringSubviewToFront:bd];
+    // 0.1-4h 第 3 项：‹ 挪进了它的玻璃（contentView 裁圆）→ 角标放在原父视图（浮层）最上面，不跟着被裁；坐标系一样（contentView 对齐原父视图）
+    UIView *bhost = WCGGlassAdoptedSup(b) ?: b.superview;
+    if (!bhost) return;
+    if (bd.superview != bhost) { [bd removeFromSuperview]; [bhost addSubview:bd]; WCGDiagOnChange([NSString stringWithFormat:@"chat back badge host=%@", NSStringFromClass(object_getClass(bhost))], nil); }
+    else if (bhost.subviews.lastObject != bd) [bhost bringSubviewToFront:bd];
     if (![bd.text isEqualToString:txt]) bd.text = txt;
     CGFloat h = 18, w = txt.length <= 1 ? h : ceil([txt sizeWithAttributes:@{NSFontAttributeName: bd.font}].width) + 10;
     w = MAX(h, w);
-    CGRect bf = b.frame;
+    CGRect bf = b.superview == bhost ? b.frame : [b.superview convertRect:b.frame toView:bhost];
     CGFloat cx = CGRectGetMaxX(bf) - bf.size.width * 0.146, cy = CGRectGetMinY(bf) + bf.size.height * 0.146;   // 圆上右上 45° 点
     WCGSetFrameIfNeeded(bd, CGRectMake(round(cx - h / 2.0), round(cy - h / 2.0 - 2), w, h));
     if (bd.hidden) bd.hidden = NO;

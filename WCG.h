@@ -317,6 +317,14 @@ void WCGGlassAlign(UIVisualEffectView *g, UIView *origSup);
 void WCGGlassRelease(UIView *ctl);
 UIView *WCGGlassAdoptedSup(UIView *ctl);
 void WCGGlassMarkAdopter(UIVisualEffectView *g);
+void WCGGlassReassert(UIVisualEffectView *g, NSString *who);   // 0.1-4h：effect = nil 再给可交互效果
+int WCGGlassReassertAll(UIWindow *w, NSString *who);            // 0.1-4h：窗口里所有要可交互的玻璃（w nil = 全部）
+void WCGGlassResetAll(NSString *who);                           // 0.1-4h 第 6 项：不可交互 → 下一拍可交互（取消卡住的按下）
+void WCGGlassResetSoon(NSString *who);                          // 下一拍 + 0.45 秒各一次
+void WCGGlassSetName(UIView *g, NSString *name);
+NSString *WCGGlassName(UIView *g);
+void WCGGlassBtnRegister(UIVisualEffectView *g, UIView *ctl, NSString *name);   // 0.1-4h 第 1 项：名字 + 一次性按下命中探针
+void WCGChatGlassReadopt(UIViewController *chat, NSString *who);   // 0.1-4h 第 2 项（ChatGlass.xm）：导航 + 输入栏按钮重新挪进玻璃并重给可交互效果
 // 0.1-2d：单个视图钉住（isa 动态子类；mask 分量换成我们的值 / 隐身 / hidden 变了回调）。KVO 过的对象钉不了返回 NO。mask 0 / NO / nil = 解钉
 enum { kWCGPinX = 1, kWCGPinY = 2, kWCGPinW = 4, kWCGPinH = 8, kWCGPinCX = 16, kWCGPinCY = 32 };
 BOOL WCGPinFrame(UIView *v, NSUInteger mask, CGRect r);
@@ -724,7 +732,6 @@ BOOL WCGShotSendEnabled(void);               // 0.1-4e src/PlusShot.xm：tag 86 
 void WCGShotMenuShown(UIView *overlay, CGRect cardInOverlay, UIView *tool);
 void WCGShotMenuHiding(void);
 void WCGShotScan(NSString *phase);
-void WCGPlusMenuChatAppear(UIViewController *chat);   // 0.1-4g 第 2 项：聊天页 viewDidAppear 调（预读挪到这里）
 void WCGShotNativeCheck(UIView *tool);       // 0.1-4g 第 6 项：MMInputToolView layoutSubviews 调（tag 86 开 = 钉住微信截图建议按钮）
 BOOL WCGShotPreviewIntercept(UIViewController *host, UIViewController *vc, BOOL push);   // 0.1-4g 第 1 项：present / push 钩子最前面调；YES = 不带动画
 // src/ScrollChase.xm（0.1-4b 第 4 / 5 项）：追到底 / 追到某一行（等懒加载、行高变化），见文件头

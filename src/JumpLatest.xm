@@ -494,10 +494,16 @@ static void WCGJumpApiDump(UITableView *tv) {
     WCGDiagLog(m.length > 3600 ? [m substringToIndex:3600] : m);
 }
 @implementation WCGJumpButton
-// 0.1-4g 第 7 项：玻璃是可交互玻璃时它自己接触摸（按钮里的子视图接触摸 = 控件事件不来），点按手势在玻璃上，和系统玻璃的交互同时认
-- (void)wcgGlassTap:(UITapGestureRecognizer *)g { if (g.state == UIGestureRecognizerStateEnded) [self wcgTap]; }
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
-- (void)wcgTap {
+// 0.1-4h 第 8 项：玻璃不接触摸，按钮里的子视图都不接触摸 → 触摸一定落到按钮自己（hitTest 兜底：落到子视图也算按钮）
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    UIView *h = [super hitTest:p withEvent:e];
+    return (h && h != self && [h isDescendantOfView:self]) ? self : h;
+}
+- (void)wcgTapCtl { [self wcgTapVia:@"ctl"]; }
+- (void)wcgTap { [self wcgTapVia:@"call"]; }
+- (void)wcgTapVia:(NSString *)via {
+    static int tapLogN = 0;
+    if (tapLogN < 20) { tapLogN++; WCGDiagLog([NSString stringWithFormat:@"jump tap via=%@ ok=%d", via, self.wcgTable != nil && self.wcgTable.window != nil]); }
     @try {
         UITableView *tv = self.wcgTable;
         if (!tv) return;
@@ -575,13 +581,10 @@ static WCGJumpButton *WCGJumpEnsure(UIViewController *vc) {
         b.layer.shadowOpacity = 0.12;
         b.layer.shadowRadius = 8;
         b.layer.shadowOffset = CGSizeMake(0, 2);
-        [b addTarget:b action:@selector(wcgTap) forControlEvents:UIControlEventTouchUpInside];
-        if (WCGGlassMakeInteractive(g)) {   // 0.1-4g 第 7 项：系统可交互玻璃（果冻），不再叠我们的 0.92
-            UITapGestureRecognizer *tg = [[UITapGestureRecognizer alloc] initWithTarget:b action:@selector(wcgGlassTap:)];
-            tg.delegate = b;
-            [g addGestureRecognizer:tg];
-            WCGPressAnimAttach(b, @[]);
-        } else WCGPressAnimAttach(b, @[b]);
+        // 0.1-4h 第 8 项：0.1-4g 让里面的玻璃可交互、自己接触摸 + 点按手势 → 设备上点不动了。改回：玻璃不接触摸（不可交互），按钮自己接 TouchUpInside → wcgTap，我们的 0.92 缩放
+        [b addTarget:b action:@selector(wcgTapCtl) forControlEvents:UIControlEventTouchUpInside];
+        WCGPressAnimAttach(b, @[b]);
+        WCGGlassBtnRegister(g, b, @"jump");
         objc_setAssociatedObject(vc, &kWCGJumpBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         WCGDiagOnChange(@"jump btn install", [NSString stringWithFormat:@"jump btn install glass=%d", WCGLiquidGlassEffect() != nil]);
     }

@@ -888,8 +888,13 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     @try { WCGInstallChatSearchButton(self); } @catch (__unused NSException *e) {}
     @try { WCGLeaveRoomAppear(self); } @catch (__unused NSException *e) {}   // 0.1-2i 第 3 项：只记时间 + 一次性列候选，不调没证实的刷新方法
     @try { WCGJumpLatestAppear(self); } @catch (__unused NSException *e) {}
-    @try { WCGPlusMenuChatAppear(self); } @catch (__unused NSException *e) {}   // 0.1-4g 第 2 项：⊕ 菜单预读挪到聊天页出现后（每个聊天页一次）   // 0.1-2u：回到最新消息按钮（开关关着 = 拿掉）
-    __weak typeof(self) weakChat = self;   // 0.1-2t：分段整条玻璃的补一遍已删（每段 cell 自己一块玻璃）
+    __weak typeof(self) weakChat = self;   // 0.1-4h 第 7 项：⊕ 预读整个去掉（不再在聊天页出现后开收原生面板）
+    // 0.1-4h 第 2 项：过渡完：导航 / 输入栏按钮重新挪进玻璃、可交互效果重给（推页过渡中给的不果冻）；0.35 秒后再一次（输入栏晚一拍布局）
+    @try { WCGChatGlassReadopt(self, @"appear"); } @catch (__unused NSException *e) {}
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakChat) sc = weakChat;
+        if (sc && sc.view.window) { @try { WCGChatGlassReadopt(sc, @"appear+0.35"); } @catch (__unused NSException *e) {} }
+    });   // 0.1-2t：分段整条玻璃的补一遍已删（每段 cell 自己一块玻璃）
     // r27：输入栏自愈 + 审计（「+」长按 / 左滑、输入框滑动的手势是否在看得见的视图上）
     @try { UIView *t0 = WCGChatToolOf(self); if (t0) WCGInputBarHeal(t0, @"appear0"); } @catch (__unused NSException *e) {}
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

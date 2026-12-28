@@ -20,6 +20,7 @@ CFTimeInterval gWCGCardLayoutAt = 0;   // 0.0-8 B2：卡片显示时任何表格
 CFTimeInterval gWCGSearchResultTapAt = 0;
 %hook UINavigationController
 - (void)pushViewController:(UIViewController *)vc animated:(BOOL)animated {
+    WCGGlassResetSoon(@"push");   // 0.1-4h 第 6 项：按钮推了页，可交互玻璃别卡在按下
     if (animated) { BOOL q = NO; @try { q = WCGShotPreviewIntercept(self, vc, YES); } @catch (__unused NSException *e) { q = NO; } if (q) animated = NO; }   // 0.1-4g：长按截图发送的预览页看不见、不带动画
     if (animated && WCGTitleMenuQuietNav()) { [self pushViewController:vc animated:NO]; return; }   // 0.1-4：长按标题菜单无感流程（截图盖着）里推页不带动画
     UIViewController *sheetVC = gWCGSearchSheetVC;
@@ -177,6 +178,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
 
 %hook UIViewController
 - (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
+    WCGGlassResetSoon(@"present");   // 0.1-4h 第 6 项：按钮弹了页（搜索面板等），可交互玻璃别卡在按下
     { BOOL q = NO; @try { q = WCGShotPreviewIntercept(self, vc, NO); } @catch (__unused NSException *e) { q = NO; } if (q) animated = NO; }   // 0.1-4g：长按截图发送的预览页看不见、不带动画
     // r13：从面板里的搜索页打开的功能子页，也放进卡片（只接搜索页自己打开的那一层；子页再打开的，比如看大图，保持原样）
     UIViewController *sheetVC = gWCGSearchSheetVC;
@@ -268,6 +270,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
 }
 // r6：搜索页关掉时，把聊天页截图垫在搜索页下面，收起动画露出来的是聊天页而不是群详情页
 - (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion {
+    WCGGlassResetSoon(@"dismiss");   // 0.1-4h 第 6 项
     // 0.1-2k 第 5 项：我们接管弹出的表情搜索页：先自己往下收 + 淡出，再不带动画关
     @try {
         __weak UIViewController *wself = self;

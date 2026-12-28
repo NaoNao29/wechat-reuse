@@ -103,6 +103,7 @@ static NSHashTable *WCGInAdopted(UIView *tool, BOOL create) {
     if (!t && create) { t = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(tool, &kWCGInAdoptedKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     return t;
 }
+static void WCGInBtnNoHL(UIButton *b);   // 0.1-4h
 static UIVisualEffectView *WCGInputGlassBehind(UIView *tool, UIView *v, NSInteger tag, CGRect fr, CGFloat radius) {
     UIView *sup = WCGGlassAdoptedSup(v) ?: v.superview;   // 0.1-4g：挪进玻璃的按钮按原父视图算
     if (!sup) return nil;
@@ -128,6 +129,7 @@ static UIVisualEffectView *WCGInputGlassBehind(UIView *tool, UIView *v, NSIntege
         if (tag == kWCGTagInputBtnGlass && WCGGlassInteractiveAvailable() && [v isKindOfClass:[UIControl class]]) {
             WCGGlassMarkAdopter(gv);
             if (WCGGlassMakeInteractive(gv) && WCGGlassAdopt(gv, v)) [WCGInAdopted(tool, YES) addObject:v];
+            if ([v isKindOfClass:[UIButton class]]) { @try { WCGInBtnNoHL((UIButton *)v); } @catch (__unused NSException *e) {} }   // 0.1-4h 第 5 项：挪进玻璃的按钮直接做
         }
     } else {
         if (WCGGlassAdoptedSup(v)) { WCGGlassRelease(v); [WCGInAdopted(tool, NO) removeObject:v]; }   // 0.1-4g：没有容器 = 放回原处
@@ -1058,7 +1060,14 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     if (msgLogN < 3 && [gate isEqualToString:@"chatglass"]) { msgLogN++; UITextView *ltv = grow ? WCGFindTextViewInView(grow) : nil;
         WCGDiagLog([NSString stringWithFormat:@"chat input msg-style on=%d pill=%@ grow=%@ emoji=%@ tv=%@ inset=%@ pinned=%lu", msgStyle, NSStringFromCGRect(msgPill), grow ? NSStringFromCGRect(grow.frame) : @"-", emoji ? NSStringFromCGRect(emoji.frame) : @"-",
             ltv ? NSStringFromCGRect(ltv.frame) : @"-", ltv ? NSStringFromUIEdgeInsets(ltv.textContainerInset) : @"-", (unsigned long)[(NSHashTable *)objc_getAssociatedObject(tool, &kWCGInPinnedKey) count]]); }
-    for (UIView *b in glassBtns) if ([b isKindOfClass:[UIButton class]]) { @try { WCGInBtnNoHL((UIButton *)b); } @catch (__unused NSException *e) {} }   // 0.1-4g 第 5 项
+    // 0.1-4g 第 5 项；0.1-4h：上面按位置认的三颗 + 挪进玻璃的按钮（WCGInAdopted）+ 认得出的「+」都直接做（挪进玻璃 contentView 后位置认法可能漏）
+    {
+        NSMutableArray *hlBtns = [NSMutableArray arrayWithArray:glassBtns];
+        for (UIView *c in WCGInAdopted(tool, NO).allObjects) if (![hlBtns containsObject:c]) [hlBtns addObject:c];
+        if (plus && ![hlBtns containsObject:plus]) [hlBtns addObject:plus];
+        if (emoji && ![hlBtns containsObject:emoji]) [hlBtns addObject:emoji];
+        for (UIView *b in hlBtns) if ([b isKindOfClass:[UIButton class]]) { @try { WCGInBtnNoHL((UIButton *)b); } @catch (__unused NSException *e) {} }
+    }
     for (UIView *b in glassBtns) {
         CGSize z = b.bounds.size;
         CGFloat side = MAX(36, MAX(z.width, z.height));
@@ -1074,6 +1083,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
         if (CGAffineTransformIsIdentity(b.transform)) fr = CGRectMake(b.center.x - side / 2.0, b.center.y - side / 2.0, side, side);
         UIView *bgl = WCGInputGlassBehind(tool, b, kWCGTagInputBtnGlass, fr, side / 2.0);
         if (bgl && !b.hidden && b.alpha >= 0.01) nb++;
+        if ([bgl isKindOfClass:[UIVisualEffectView class]]) WCGGlassBtnRegister((UIVisualEffectView *)bgl, b, b == plus ? @"plus" : (b == voice ? @"voice" : @"emoji"));   // 0.1-4h 第 1 项
         if (bgl && b.superview == ((UIVisualEffectView *)bgl).contentView) WCGPressAnimAttach(b, @[]);   // 0.1-4g：系统可交互玻璃自己会缩，不再叠我们的 0.92
         else WCGPressAnimAttach(b, bgl ? @[b, bgl] : @[b]);   // 0.1-2c 第 6 项：按钮和它后面的玻璃一起缩（0.1-2d：各自图层 transform，中心重合 = 整体缩）
         // 按钮自己的底图 / 底色（白圆）去掉，图标留着

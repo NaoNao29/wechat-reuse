@@ -1296,3 +1296,31 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 看不见的预览：present 改 OverFullScreen 后聊天页收回时不走 viewWillAppear / viewDidAppear；微信若在预览里异步才启用「发送」，1 秒内没发 = 显出来让用户自己点。
 - 可交互玻璃挪了微信按钮：微信若对这几个按钮用约束 / 把它们 addSubview 回原父视图，下一次布局会再挪进去（位置不跳）；若出问题，可把 SearchChatEmbed `WCGInputGlassBehind` 里那段 adopt 去掉（导航 / 回到最新只动我们自己的控件）。
 - 胶囊收起判断靠「动画里往右挪」，若微信改用 transform 收，会照它自己的方向走（`edge tip hide seq` 会看到 tf）。
+
+## 0.1-4h（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4g `33a7e7c`）
+依据：设备诊断 WCGlow-0.1-4-diag-447a84ccf284（`glass interactive n=6 reparent=5`；`menu morph real` plus/title container=1；`plus prewarm … when=appear` 100–122ms；没有 `shot native` / `input btn hl dump` 行——
+注意诊断环 40000 字，进程开头的一次性 dump 可能已被挤掉），截图 IMG_3146（‹ 角标被裁成白块、菜单关着时微信「你可能要发送的照片」还在）、IMG_3145（右胶囊玻璃在搜索面板后面卡在按下）、
+录屏（进聊天 ~1.6 秒原生面板闪一下、列表上移 = 出现后预读看得见；回到最新按钮点不动）。没有新开关、新键、新 tag。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 每颗玻璃按钮一次性 `glass btn name=voice/plus/emoji/back/title/rightcap/jump inter= adopted= path=ctr\|solo hit=<类>(ctl\|inCtl\|glass\|inGlass\|other) uie=`：按钮和玻璃上各挂一个探针手势（只看 touchesBegan，马上失败，不吞触摸、和别的手势同时认），第一次按下记触摸真正落到的视图 | Common.xm `WCGHitProbe`、`WCGGlassBtnRegister`、`WCGGlassSetName/WCGGlassName`；ChatGlass.xm `WCGCGGlassSync`；SearchChatEmbed.xm glassBtns 循环；JumpLatest.xm | 高 |
+| 2 | 从列表进聊天不果冻：要可交互的玻璃记在 `gWCGInterGlasses`（弱）。聊天页 viewDidAppear（+0.35 秒再一次）`WCGChatGlassReadopt`：导航三块 `WCGCGGlassSync` + 输入栏 `WCGChatInputGlassApplyEx` 重新挪进玻璃，再 `WCGGlassReassertAll`（effect = nil 再给新的 interactive UIGlassEffect）；装了按钮的玻璃（`WCGAdoptGlassView`）didMoveToWindow 下一拍也重给。每次布局 `WCGGlassMakeInteractive` 发现效果被换掉 / 不再可交互 → 换回 + `glass interactive lost who= why=effect`；挪进去过的按钮不在玻璃里了 → 重新挪 + `why=parent`（限频）。`WCGGlassAdopt` 窗口对不上（推页过渡中）时不再静默：`glass adopt wait who= why=nowin\|win\|nosup`（每种一次）。找过：没有别的代码给这几块玻璃换 effect（Settings 面板 / 消息菜单 / 提示玻璃只动自己的视图）。按钮玻璃仍在常驻容器里（回前台就好 = 容器里能接触摸），没做「平时移出容器」那条（看 `glass btn … path=ctr hit=`） | Common.xm `WCGGlassReassert`、`WCGGlassReassertAll`、`WCGGlassMakeInteractive`、`WCGGlassAdopt`、`WCGAdoptGlassView didMoveToWindow`；ChatGlass.xm `WCGChatGlassReadopt`；InputBar.xm 聊天页 viewDidAppear | 中（是不是这个原因要上机看 `glass readopt` + 果冻） |
+| 3 | ‹ 角标不再被裁：‹ 挪进玻璃后角标的父视图 = 按钮原父视图（浮层，`WCGGlassAdoptedSup`），永远在最上面；坐标按原父视图算（contentView 坐标系对齐，数值一样） | ChatGlass.xm `WCGCGBackBadgeApply`（`chat back badge host=`） | 高 |
+| 4 | tag 86 开着：钩 MMInputToolView `showSendCaptrueViewAnimated:` / `layoutSendCaptrueView` / `layoutSendCaptrueViewAnimated:`（原实现之后）把建议按钮（target-action onSendCaptrueButtonClicked:，输入栏下 1–2 层）钉成看不见 + alpha 0（没钉住时）+ layer.hidden + 不接触摸 + 去掉层动画，下一拍再一次；`hideSendCaptrueViewAnimated:` / `hideSendCaptrueView` 记「微信不想显示」。show 记「想显示」→ ⊕ 菜单开着时气泡用它的图（钉不住时也认）。签名（参数个数 / BOOL）对得上才钩。关开关 = 什么都不做（解钉照旧，layer.hidden 跟回 hidden） | PlusShot.xm `WCGShotNativeInstall`、`WCGShotNativeHideIn`、`WCGShotNativeAfter`、`WCGShotHook*`、`gShotNativeWant` | 中高 |
+| 5 | 按下不变灰：除了按位置认的三颗，挪进玻璃的按钮（`WCGInAdopted`）、认到的 ⊕ / 表情都直接 `WCGInBtnNoHL`；`WCGInputGlassBehind` 挪进玻璃时也做一次。dump 仍是前 3 颗各一次 | SearchChatEmbed.xm | 中（灰若来自系统可交互玻璃自己的按下高亮，这里管不到；看 `input btn hl dump`） |
+| 6 | 可交互玻璃卡在按下：任何 present / dismiss / push（UIKitHooks 钩子最前面）→ `WCGGlassResetSoon`：下一拍 + 0.45 秒各一次，窗口里要可交互的玻璃先换成不可交互、再下一拍换回可交互（取消卡住的按下）；`glass reset who=present\|dismiss\|push[+0.45] n=`（≤20） | Common.xm `WCGGlassResetAll`、`WCGGlassResetSoon`；UIKitHooks.xm | 中 |
+| 7 | ⊕ 预读整个去掉（聊天页出现后 / 第一次点 ⊕ 都不再开收原生面板；`WCGPlusMenuChatAppear`、`WCGPMAppearTry`、`WCGPMPrewarmIfNeeded`、`WCGPMHasLive` 删）。点菜单项：固定 标题 → MMInputToolView 方法（文件 onFileBrowserClicked:、拍摄 onCameraControllerClicked:、语音通话 onVoiceVoipButtonClicked:、视频通话 onVideoVoipButtonClicked:、位置 onLocationButtonClicked:、转账 onTransferButtonClicked:、收藏 onMyFavoritesButtonClicked:、名片 / 个人名片 onShareCardButtonClicked:、礼物 onGiftButtonClicked:、卡券 onCardPkgButtonClicked:），respondsToSelector 才调，参数 nil；0.8 秒内顶层页 / 导航层数 / 窗口数 / 窗口子视图数 / presented 变了 = react=1。react=0（或抛异常）→ 这次进程记住、以后直接兜底。兜底（没映射：照片 / 红包 / 小程序…，或 react=0）：读过的活项直接触发；否则等菜单收起动画（0.22 秒）→ 窗口静态截图（UIGraphicsImageRenderer + drawViewHierarchyInRect，UIImageView tag 9508 挡触摸）盖住 → 照旧开原生面板读项（原预读那套锁：面板透明、输入栏 frame / 表格 offset+inset 换回、吞 ScrollToBottom，标记改名 `gPMRunLocked`）→ 收好后先拿掉截图再触发这一项；截图最多 1.5 秒（不忙了就拿掉）。读不到项时原生面板留着（= 微信原样）。第一次弹 ⊕ 菜单时一次性 `plus sav api dump`（SelectAttachmentViewController / SelectAttachmentView 自己的方法名，每类 ≤4 段 × 1400 字） | PlusMenu.xm `WCGPMDirectSel`、`WCGPMDirect`、`WCGPMDirectWatch`、`WCGPMReactSig`、`WCGPMFallback`、`WCGPMCoverOn/Off/Watch`、`WCGPMSavApiDump`、`WCGPMTarget itemTap:`、`WCGPMHarvestDone` | 中（方法名证实存在，参数 nil 下行为没证实） |
+| 8 | 回到最新按钮点不动：0.1-4g 的「里面玻璃可交互 + 玻璃上点按手势」去掉，玻璃不接触摸、不可交互，按钮自己接 TouchUpInside（hitTest 落到子视图也算按钮）→ 原来的 wcgTap 逻辑（滚到最后一行 + ScrollChase 追底）；按下 0.92 缩放回来；`jump tap via=ctl ok=`（≤20） | JumpLatest.xm `WCGJumpButton hitTest:`、`wcgTapCtl`、`wcgTapVia:` | 高 |
+
+### 0.1-4h 诊断前缀
+- `glass btn name= inter= adopted= path= hit= uie=`（每颗一次）、`glass readopt who=appear|appear+0.35 nav= tool= n=`（每种一次）、`glass interactive reassert who= g=`（每种一次）、`glass interactive lost who= why=effect|parent win=`（限频）、`glass adopt wait who= why=`、`glass reset who= n=`（≤20）
+- `chat back badge host=`
+- `shot native hook didAddSubview= showSendCaptrueViewAnimated:=hook|add|sig|missing …`（一次）、`shot native hidden via=show|layout|layoutAnim[+1] pin= want= frame=`（每种一次）、`shot native hidden via=… found=0`
+- `plus direct title= sel= arg=nil react= top= ms=`（每个标题第一次）、`plus direct title= sel= missing|exc=`、`plus fallback title= why=nomap|nosel|noreact|noreact-known|exc`、`plus fallback cover off ms= why=done|idle|timeout|exc|replace`（≤20）、`plus fallback harvest ok= ms= mode= n=`（≤30）、`plus fallback keep offset …`、`plus fallback lock restored …`、`plus sav api dump cls= n= part=k/N: …`
+- `jump tap via=ctl ok=`
+
+### 0.1-4h 风险
+- 直接调的方法参数传 nil：微信若靠 sender 判断（比如语音 / 视频通话要按钮来定位动作表），可能没反应 → 0.8 秒后自动兜底（这次进程记住）。反应慢于 0.8 秒的（权限弹窗前的异步检查）会被当成 react=0 再走兜底 → 可能出两次。
+- 兜底截图盖着时（≤ 1.5 秒）点不动；截图拿掉后才触发那一项。
+- 重置可交互玻璃（present / dismiss / push 时）若刚好在按另一颗按钮，那次果冻会被打断。
