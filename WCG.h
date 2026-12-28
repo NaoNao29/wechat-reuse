@@ -684,6 +684,8 @@ void WCGSpringLayerShow(UIView *v, CGPoint anchor);
 NSArray<NSString *> *WCGPlusMenuSavedOrder(void);   // src/PlusMenu.xm：设置子页用
 NSSet<NSString *> *WCGPlusMenuHiddenSet(void);
 void WCGPlusMenuSaveOrder(NSArray<NSString *> *order, NSSet<NSString *> *hidden);
+NSString *WCGPlusMenuSymbolName(NSString *title);              // 0.1-4c src/PlusMenu.xm：标题 → SF Symbol 名（包含匹配，没对上 = nil）
+UIImage *WCGPlusMenuSymbol(NSString *title, CGFloat pointSize);  // 0.1-4c：模板图（medium），没对上 / 系统没有 = square.grid.2x2（记一次 nosym）
 void WCGPlusMenuTapEnsure(UIView *tool, UIView *plus);   // src/PlusMenu.xm：InputBar 找到 / 核对加号时调
 // src/ScrollChase.xm（0.1-4b 第 4 / 5 项）：追到底 / 追到某一行（等懒加载、行高变化），见文件头
 @interface WCGChaseSpec : NSObject

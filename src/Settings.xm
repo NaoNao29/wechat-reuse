@@ -2690,6 +2690,7 @@ NSString *WCGSwitchStatesString(void) {
 @interface WCGPlusItemsController : UITableViewController
 @property (nonatomic, strong) NSMutableArray<NSString *> *order;
 @property (nonatomic, strong) NSMutableSet<NSString *> *hidden;
+@property (nonatomic, strong) UIVisualEffectView *wcgGlass;
 @end
 @implementation WCGPlusItemsController
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
@@ -2699,19 +2700,39 @@ NSString *WCGSwitchStatesString(void) {
     self.order = [WCGPlusMenuSavedOrder() mutableCopy] ?: [NSMutableArray array];
     self.hidden = [WCGPlusMenuHiddenSet() mutableCopy] ?: [NSMutableSet set];
     [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"c"];
+    // 0.1-4c：液态玻璃底（iOS 26 UIGlassEffect，旧系统模糊），行透明 + 淡色，分隔线淡，字跟浅深色
+    self.view.backgroundColor = [UIColor clearColor];
+    self.tableView.backgroundColor = [UIColor clearColor];
+    UIVisualEffectView *g = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
+    g.contentView.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:0 alpha:0.18] : [UIColor colorWithWhite:1 alpha:0.14]; }];
+    self.wcgGlass = g;
+    self.tableView.separatorColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:0 alpha:0.10]; }];
+    self.tableView.separatorInset = UIEdgeInsetsMake(0, 58, 0, 0);
     self.tableView.editing = YES;
     self.tableView.allowsSelectionDuringEditing = NO;
     [self wcgEmptyState];
 }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.navigationController.view.backgroundColor = [UIColor clearColor];   // 0.1-4c：自己弹出的导航不垫白底（推进来的不动外层）
+}
 - (void)wcgEmptyState {
-    if (self.order.count) { self.tableView.backgroundView = nil; return; }
+    UIView *bg = [[UIView alloc] initWithFrame:self.tableView.bounds];
+    bg.backgroundColor = [UIColor clearColor];
+    self.wcgGlass.frame = bg.bounds;
+    self.wcgGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [bg addSubview:self.wcgGlass];
+    self.tableView.backgroundView = bg;
+    if (self.order.count) return;
     UILabel *l = [UILabel new];
     l.text = @"先在聊天里点一次加号\n读到微信的功能面板后这里会列出全部项目";
     l.numberOfLines = 0;
     l.textAlignment = NSTextAlignmentCenter;
     l.textColor = [UIColor secondaryLabelColor];
     l.font = [UIFont systemFontOfSize:15];
-    self.tableView.backgroundView = l;
+    l.frame = bg.bounds;
+    l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [bg addSubview:l];
 }
 - (void)wcgSave { WCGPlusMenuSaveOrder(self.order, self.hidden); }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.order.count; }
@@ -2721,11 +2742,19 @@ NSString *WCGSwitchStatesString(void) {
     NSString *t = self.order[(NSUInteger)ip.row];
     c.textLabel.text = t;
     c.selectionStyle = UITableViewCellSelectionStyleNone;
+    if (@available(iOS 14.0, *)) {   // 0.1-4c：行 = 透明底 + 很淡的一层（玻璃透出来）
+        UIBackgroundConfiguration *bc = [UIBackgroundConfiguration clearConfiguration];
+        bc.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.06] : [UIColor colorWithWhite:1 alpha:0.30]; }];
+        c.backgroundConfiguration = bc;
+    }
+    c.imageView.image = WCGPlusMenuSymbol(t, 17);
+    c.imageView.contentMode = UIViewContentModeCenter;
     UISwitch *sw = [c.editingAccessoryView isKindOfClass:[UISwitch class]] ? (UISwitch *)c.editingAccessoryView : nil;
     if (!sw) { sw = [UISwitch new]; [sw addTarget:self action:@selector(wcgFlip:) forControlEvents:UIControlEventValueChanged]; c.editingAccessoryView = sw; }
     sw.on = ![self.hidden containsObject:t];
     sw.accessibilityLabel = t;
     c.textLabel.textColor = sw.on ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+    c.imageView.tintColor = c.textLabel.textColor;
     return c;
 }
 - (void)wcgFlip:(UISwitch *)sw {
@@ -2737,6 +2766,7 @@ NSString *WCGSwitchStatesString(void) {
     if (i != NSNotFound) {
         UITableViewCell *c = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)i inSection:0]];
         c.textLabel.textColor = sw.on ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+        c.imageView.tintColor = c.textLabel.textColor;
     }
 }
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip { return UITableViewCellEditingStyleNone; }

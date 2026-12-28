@@ -8,13 +8,14 @@
 //   本 scene 所有窗口里文字是常见功能名（照片 / 拍摄 / 位置 / 红包 / 转账…，只用来定位，≥ 3 个）且在 ⊕ 下面的 UILabel，它们的最近公共祖先往上
 //   到不含聊天输入框、高 < 0.6 屏为止 = 面板；每个标签往上找「项」（cell / 有 target 的控件 / 父视图里同类兄弟 ≥ 3 个的那层）；
 //   项是 UICollectionViewCell → 按数据源把所有页的 indexPath 都翻出来（截图下面 setContentOffset 一页一页，读完放回）；否则面板里所有同类视图（含屏幕外的第二页）。
-//   每项记：标题（项里最浅的短 UILabel）、图标（最大的 UIImageView 的图；角落透明 + 颜色不艳 = 当模板图跟着浅深色染；没有图 = 拍下图标那块）、
+//   每项记：标题（项里最浅的短 UILabel）（0.1-4c：不再拿微信的图标，图标 = 按标题配的 SF Symbol，WCGPlusMenuSymbol）、
 //   触发方式：collection / table delegate didSelect（indexPath）、项里有 target 的 UIControl sendActions、点按手势 WCGGRFireTargets。
 //   读完 → 再调一次原方法收起面板（原来没开键盘就 resign），拿掉截图，弹我们的菜单。之后同一个输入栏直接弹（面板项的弱引用还在就不再读）。
 // 点菜单项：收起菜单 → 按记下的方式触发微信自己的那一项（面板收着）；0.6 秒内什么都没发生（最上层页面 / 弹窗 / 窗口 / 键盘都没变）→ 兜底：打开微信原生面板，记原因。
 //   读不到面板 / 项 < 3 → 兜底：原生面板就留着（这次就是微信原样），记原因。
 // 诊断：`plus menu hook hit sender= isPlus=`（一次）、`plus menu dump …`（每个进程一次：面板链、项类、每项标题 / 类 / 触发方式 / 动作名）、
 //   `plus menu harvest n= pages= kind= panel= collapsed=`（变了才记）、`plus menu tap title=… via=… [react=0|1]`（每次点，进程内最多 40 行）、`plus menu fallback why=…`（每种原因一次）。
+// 0.1-4c：菜单改竖列表（一行一项：左 SF Symbol、右标题，46pt 行、细分隔线，最多露 6.5 行竖滚，⊕ 上方右对齐；弹簧 84 不变）。
 #import "WCG.h"
 
 static BOOL WCGPlusMenuRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyPlusMenu]; }
@@ -22,8 +23,6 @@ BOOL WCGPlusMenuEnabled(void) { WCG_PREF_CACHED(BOOL, WCGPlusMenuRead()); }
 
 @interface WCGPlusItem : NSObject
 @property (nonatomic, copy) NSString *title;
-@property (nonatomic, strong) UIImage *image;
-@property (nonatomic) BOOL tmpl, fullTile;
 @property (nonatomic, weak) UIView *view;              // 项视图（ctl = 控件，gr = 带手势的视图）
 @property (nonatomic, weak) UICollectionView *cv;
 @property (nonatomic, weak) UITableView *tv;
@@ -148,64 +147,6 @@ static NSString *WCGPMTitleIn(UIView *item) {
     }
     return nil;
 }
-// 角落透明 + 不艳 = 单色图形（当模板图染色）；角落不透明 = 整块图标（原样）
-static void WCGPMImageKind(UIImage *img, BOOL *tmpl, BOOL *full) {
-    *tmpl = NO; *full = NO;
-    if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) { *tmpl = YES; return; }
-    CGImageRef cg = img.CGImage;
-    if (!cg) { *tmpl = YES; return; }
-    const int N = 16;
-    uint8_t px[N * N * 4];
-    memset(px, 0, sizeof(px));
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(px, N, N, 8, N * 4, cs, kCGImageAlphaPremultipliedLast);
-    CGColorSpaceRelease(cs);
-    if (!ctx) return;
-    CGContextDrawImage(ctx, CGRectMake(0, 0, N, N), cg);
-    CGContextRelease(ctx);
-    int corners[4][2] = {{0, 0}, {N - 1, 0}, {0, N - 1}, {N - 1, N - 1}};
-    int opaqueCorners = 0;
-    for (int k = 0; k < 4; k++) if (px[(corners[k][1] * N + corners[k][0]) * 4 + 3] > 200) opaqueCorners++;
-    if (opaqueCorners >= 3) { *full = YES; return; }
-    double satSum = 0; int n = 0;
-    for (int p = 0; p < N * N; p++) {
-        int a = px[p * 4 + 3];
-        if (a < 120) continue;
-        double r = px[p * 4] / (double)a, g = px[p * 4 + 1] / (double)a, b = px[p * 4 + 2] / (double)a;
-        double mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
-        satSum += mx > 0.01 ? (mx - mn) / mx : 0; n++;
-    }
-    *tmpl = n == 0 || satSum / n < 0.3;
-}
-static UIImage *WCGPMRender(UIView *v) {
-    if (!v || v.bounds.size.width < 4) return nil;
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.opaque = NO;
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithBounds:v.bounds format:fmt];
-    return [r imageWithActions:^(UIGraphicsImageRendererContext *c) { [v.layer renderInContext:c.CGContext]; }];
-}
-static void WCGPMFillIcon(WCGPlusItem *it, UIView *item) {
-    UIImageView *best = nil; CGFloat ba = 0;
-    UIView *tile = nil; CGFloat ta = 0;
-    NSMutableArray *q = [NSMutableArray arrayWithObject:item];
-    NSUInteger i = 0;
-    while (i < q.count && i < 80) {
-        UIView *x = q[i++];
-        if (x.hidden || x.alpha < 0.01) continue;
-        CGFloat a = x.bounds.size.width * x.bounds.size.height;
-        if ([x isKindOfClass:[UIImageView class]] && ((UIImageView *)x).image && x.bounds.size.width >= 12 && a > ba) { ba = a; best = (UIImageView *)x; }
-        if (x != item && ![x isKindOfClass:[UILabel class]] && x.bounds.size.width >= 24 && fabs(x.bounds.size.width - x.bounds.size.height) < 6 && a > ta) { ta = a; tile = x; }
-        [q addObjectsFromArray:x.subviews];
-    }
-    if (best) {
-        BOOL t = NO, f = NO;
-        WCGPMImageKind(best.image, &t, &f);
-        it.image = best.image; it.tmpl = t; it.fullTile = f;
-        return;
-    }
-    UIImage *img = WCGPMRender(tile);
-    if (img) { it.image = img; it.tmpl = NO; it.fullTile = YES; }
-}
 static void WCGPMTrigger(WCGPlusItem *it, UIView *item, UIView *panel) {
     if ([item isKindOfClass:[UICollectionViewCell class]]) {
         UIView *c = item.superview;
@@ -253,7 +194,6 @@ static WCGPlusItem *WCGPMItemFrom(UIView *item, UIView *panel, UIView *ref) {
     if (!t.length) return nil;
     WCGPlusItem *it = [WCGPlusItem new];
     it.title = t;
-    WCGPMFillIcon(it, item);
     WCGPMTrigger(it, item, panel);
     CGRect r = [item convertRect:item.bounds toView:ref];
     CGFloat pw = MAX(ref.bounds.size.width, 1);   // 滚动视图里是内容坐标：x / 页宽 = 第几页
@@ -349,8 +289,7 @@ static NSArray<WCGPlusItem *> *WCGPMCollect(UIView *panel, NSArray *hits, NSStri
         for (WCGPlusItem *it in uniq) {
             if (m.length > 3300) { [m appendString:@" …"]; break; }
             UIView *tv = it.view;
-            [m appendFormat:@" | %@ %@ kind=%@ act=%@ img=%@%@", it.title, tv ? NSStringFromClass(object_getClass(tv)) : (it.cv ? @"cell" : @"-"), it.kind, tv ? WCGPMActionsOf(tv) : (it.ip ? [NSString stringWithFormat:@"ip=%ld.%ld", (long)it.ip.section, (long)it.ip.item] : @"-"),
-                it.image ? [NSString stringWithFormat:@"%.0fx%.0f", it.image.size.width, it.image.size.height] : @"-", it.fullTile ? @"(tile)" : (it.tmpl ? @"(tmpl)" : @"")];
+            [m appendFormat:@" | %@ %@ kind=%@ act=%@", it.title, tv ? NSStringFromClass(object_getClass(tv)) : (it.cv ? @"cell" : @"-"), it.kind, tv ? WCGPMActionsOf(tv) : (it.ip ? [NSString stringWithFormat:@"ip=%ld.%ld", (long)it.ip.section, (long)it.ip.item] : @"-")];
         }
         gPMDumpPending = m;
     }
@@ -359,6 +298,46 @@ static NSArray<WCGPlusItem *> *WCGPMCollect(UIView *panel, NSArray *hits, NSStri
 static BOOL WCGPMItemsAlive(void) {
     for (WCGPlusItem *it in gPMItems) if (it.view || it.cv || it.tv) return YES;
     return NO;
+}
+
+// ---------------- 0.1-4c：标题 → SF Symbol（菜单和设置子页「加号菜单项目」共用；不再用微信面板的图） ----------------
+// 包含匹配，具体的在前（视频通话 先于 通话、语音输入 先于 语音…、群收款 / 群待办 / 群工具 各自）。没对上 / 系统没有这个符号 → square.grid.2x2，
+// 每个标题记一次 `plus menu nosym title=… [sym=…]`。
+NSString *WCGPlusMenuSymbolName(NSString *title) {
+    static NSArray<NSArray<NSString *> *> *map = nil;
+    if (!map) map = @[
+        @[@"语音输入", @"mic"], @[@"输入法", @"mic"], @[@"视频通话", @"video"], @[@"通话", @"phone"],
+        @[@"照片", @"photo.on.rectangle"], @[@"相册", @"photo.on.rectangle"], @[@"拍摄", @"camera"], @[@"位置", @"location"],
+        @[@"红包", @"envelope"], @[@"礼物", @"gift"], @[@"转账", @"arrow.left.arrow.right"], @[@"小微", @"sparkles"],
+        @[@"收藏", @"star"], @[@"群工具", @"wrench.and.screwdriver"], @[@"接龙", @"list.number"], @[@"名片", @"person.crop.rectangle"],
+        @[@"文件", @"doc"], @[@"音乐", @"music.note"], @[@"卡券", @"ticket"], @[@"直播", @"dot.radiowaves.left.and.right"],
+        @[@"投票", @"chart.bar"], @[@"待办", @"checklist"], @[@"拼单", @"cart"], @[@"收款", @"creditcard"],
+    ];
+    if (!title.length) return nil;
+    for (NSArray<NSString *> *pr in map) if ([title rangeOfString:pr[0]].location != NSNotFound) return pr[1];
+    return nil;
+}
+UIImage *WCGPlusMenuSymbol(NSString *title, CGFloat pointSize) {
+    static NSMutableSet *logged = nil;
+    static NSCache *cache = nil;
+    if (!cache) cache = [NSCache new];
+    NSString *ck = [NSString stringWithFormat:@"%@|%.1f", title ?: @"", pointSize];
+    UIImage *hit = [cache objectForKey:ck];
+    if (hit) return hit;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:pointSize weight:UIImageSymbolWeightMedium];
+    NSString *name = WCGPlusMenuSymbolName(title);
+    UIImage *img = name ? [UIImage systemImageNamed:name withConfiguration:cfg] : nil;
+    if (!img) {
+        if (!logged) logged = [NSMutableSet set];
+        if (title.length && ![logged containsObject:title]) {
+            [logged addObject:title];
+            WCGDiagLog(name ? [NSString stringWithFormat:@"plus menu nosym title=%@ sym=%@", title, name] : [NSString stringWithFormat:@"plus menu nosym title=%@", title]);
+        }
+        img = [UIImage systemImageNamed:@"square.grid.2x2" withConfiguration:cfg];
+    }
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (img) [cache setObject:img forKey:ck];
+    return img;
 }
 
 // ---------------- 0.1-4b：顺序 / 隐藏（设置子页「加号菜单项目」） ----------------
@@ -553,49 +532,35 @@ static NSString *WCGPMFire(WCGPlusItem *it) {
     });
 }
 @end
-static UIView *WCGPMTile(WCGPlusItem *it, CGFloat tw, CGFloat th, NSInteger idx) {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(0, 0, tw, th);
+// 0.1-4c：一行一项（iOS 26 菜单式）：左边我们的 SF Symbol（20pt medium，labelColor），右边标题（16pt labelColor）；按下整行淡灰底
+@interface WCGPMRowButton : UIButton
+@end
+@implementation WCGPMRowButton
+- (void)setHighlighted:(BOOL)h {
+    [super setHighlighted:h];
+    self.backgroundColor = h ? [UIColor tertiarySystemFillColor] : [UIColor clearColor];
+}
+@end
+static const CGFloat kPMRowH = 46, kPMIconX = 18, kPMIconW = 26, kPMTextX = 56;
+static UIView *WCGPMRow(WCGPlusItem *it, CGFloat w, NSInteger idx) {
+    WCGPMRowButton *b = [WCGPMRowButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(0, 0, w, kPMRowH);
     b.tag = 100 + idx;
     b.accessibilityLabel = it.title;
-    const CGFloat S = 50;
-    UIView *holder = [[UIView alloc] initWithFrame:CGRectMake(round((tw - S) / 2.0), 8, S, S)];
-    holder.userInteractionEnabled = NO;
-    holder.layer.cornerRadius = 15;
-    holder.layer.cornerCurve = kCACornerCurveContinuous;
-    holder.clipsToBounds = YES;
-    UIImageView *iv = [[UIImageView alloc] init];
-    iv.contentMode = UIViewContentModeScaleAspectFit;
-    if (it.fullTile) {
-        iv.frame = holder.bounds;
-        iv.image = it.image;
-    } else {
-        holder.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.12] : [UIColor colorWithWhite:1 alpha:0.62]; }];
-        CGSize z = it.image.size;
-        CGFloat m = 28, sc = (z.width > 0 && z.height > 0) ? MIN(m / z.width, m / z.height) : 1;
-        sc = MIN(sc, 1.6);
-        CGSize dz = CGSizeMake(round(z.width * sc), round(z.height * sc));
-        iv.frame = CGRectMake(round((S - dz.width) / 2.0), round((S - dz.height) / 2.0), dz.width, dz.height);
-        iv.image = it.tmpl ? [it.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : it.image;
-        iv.tintColor = [UIColor labelColor];
-        if (!it.image) {
-            iv.image = [UIImage systemImageNamed:@"square.grid.2x2"];
-            iv.tintColor = [UIColor secondaryLabelColor];
-        }
-    }
-    [holder addSubview:iv];
-    [b addSubview:holder];
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(2, 8 + S + 5, tw - 4, 15)];
+    UIImageView *iv = [[UIImageView alloc] initWithImage:WCGPlusMenuSymbol(it.title, 20)];
+    iv.frame = CGRectMake(kPMIconX, round((kPMRowH - kPMIconW) / 2.0), kPMIconW, kPMIconW);
+    iv.contentMode = UIViewContentModeCenter;
+    iv.tintColor = [UIColor labelColor];
+    iv.userInteractionEnabled = NO;
+    [b addSubview:iv];
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(kPMTextX, 0, w - kPMTextX - 16, kPMRowH)];
     l.text = it.title;
-    l.font = [UIFont systemFontOfSize:11.5];
+    l.font = [UIFont systemFontOfSize:16];
     l.textColor = [UIColor labelColor];
-    l.textAlignment = NSTextAlignmentCenter;
-    l.adjustsFontSizeToFitWidth = YES;
-    l.minimumScaleFactor = 0.7;
+    l.lineBreakMode = NSLineBreakByTruncatingTail;
     l.userInteractionEnabled = NO;
     [b addSubview:l];
     [b addTarget:[WCGPMTarget shared] action:@selector(itemTap:) forControlEvents:UIControlEventTouchUpInside];
-    WCGPressAnimAttach(b, @[holder]);
     return b;
 }
 static void WCGPMShow(UIView *tool, UIView *plus) {
@@ -616,14 +581,17 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
     [bg addTarget:[WCGPMTarget shared] action:@selector(bgTap) forControlEvents:UIControlEventTouchUpInside];
     [ov addSubview:bg];
     CGRect pr = (plus && plus.window) ? [plus convertRect:plus.bounds toView:root] : CGRectMake(root.bounds.size.width - 52, root.bounds.size.height - root.safeAreaInsets.bottom - 50, 40, 40);
-    // 0.1-4b：固定大小：4 列宽；高 = 2.5 行（露半行提示能往下滑），项少于这么多就按实际高；竖着滚
-    const CGFloat tw = 74, th = 84, pad = 12;
-    NSUInteger cols = 4, rows = (n + cols - 1) / cols;
-    CGFloat W = cols * tw + pad * 2, contentH = rows * th + pad * 2;
-    CGFloat fixedH = round(th * 2.5 + pad);
+    // 0.1-4c：竖列表，一行一项；宽按最长标题（200–260）；高 = 最多 6.5 行（露半行提示能滚），项少就按实际；锚在 ⊕ 上方、右边对齐
+    const CGFloat pad = 6;
+    CGFloat tmax = 0;
+    UIFont *f16 = [UIFont systemFontOfSize:16];
+    for (WCGPlusItem *it in items) tmax = MAX(tmax, ceil([it.title ?: @"" sizeWithAttributes:@{NSFontAttributeName: f16}].width));
+    CGFloat W = MIN(MAX(kPMTextX + tmax + 28, 200), MIN(260, root.bounds.size.width - 16));
+    CGFloat contentH = n * kPMRowH + pad * 2;
+    CGFloat fixedH = round(kPMRowH * 6.5 + pad);
     CGFloat maxH = CGRectGetMinY(pr) - 10 - (root.safeAreaInsets.top + 56);
-    CGFloat H = MIN(MIN(contentH, fixedH), MAX(maxH, th + pad * 2));
-    CGFloat right = MIN(CGRectGetMaxX(pr) + 4, root.bounds.size.width - 8);
+    CGFloat H = MIN(MIN(contentH, fixedH), MAX(maxH, kPMRowH * 2 + pad * 2));
+    CGFloat right = MIN(CGRectGetMaxX(pr), root.bounds.size.width - 8);
     CGFloat left = MAX(8, right - W);
     CGRect cf = CGRectMake(round(left), round(CGRectGetMinY(pr) - 10 - H), W, H);
     UIView *card = [[UIView alloc] initWithFrame:cf];
@@ -634,7 +602,7 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
     card.layer.shadowOffset = CGSizeMake(0, 6);
     UIVisualEffectView *glass = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
     glass.frame = card.bounds;
-    glass.layer.cornerRadius = 26;
+    glass.layer.cornerRadius = 24;
     glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.clipsToBounds = YES;
     [card addSubview:glass];
@@ -643,11 +611,20 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
     sv.showsVerticalScrollIndicator = contentH > H;
     sv.alwaysBounceVertical = contentH > H;
     sv.backgroundColor = [UIColor clearColor];
+    sv.delaysContentTouches = NO;
     [glass.contentView addSubview:sv];
+    UIColor *sepC = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:0 alpha:0.08]; }];
+    CGFloat hair = 1.0 / MAX(root.window.screen.scale, 1);
     for (NSUInteger i = 0; i < n; i++) {
-        UIView *t = WCGPMTile(items[i], tw, th, (NSInteger)i);
-        t.frame = CGRectMake(pad + (i % cols) * tw, pad + (i / cols) * th, tw, th);
-        [sv addSubview:t];
+        UIView *r = WCGPMRow(items[i], W, (NSInteger)i);
+        r.frame = CGRectMake(0, pad + i * kPMRowH, W, kPMRowH);
+        [sv addSubview:r];
+        if (i + 1 < n) {
+            UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(kPMTextX, pad + (i + 1) * kPMRowH - hair / 2.0, W - kPMTextX, hair)];
+            sep.backgroundColor = sepC;
+            sep.userInteractionEnabled = NO;
+            [sv addSubview:sep];
+        }
     }
     [ov addSubview:card];
     [root addSubview:ov];
@@ -666,7 +643,7 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
         card.transform = CGAffineTransformMakeScale(0.3, 0.3);
         [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{ card.transform = CGAffineTransformIdentity; card.alpha = 1; } completion:nil];
     }
-    WCGDiagOnChange([NSString stringWithFormat:@"plus menu show n=%lu cols=%lu rows=%lu scroll=%d", (unsigned long)n, (unsigned long)cols, (unsigned long)rows, contentH > H], nil);
+    WCGDiagOnChange([NSString stringWithFormat:@"plus menu show n=%lu list w=%.0f h=%.0f scroll=%d", (unsigned long)n, W, H, contentH > H], nil);
 }
 
 // ---------------- 读面板 ----------------

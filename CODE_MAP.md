@@ -1185,3 +1185,16 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 「装作拖完」会让微信以为用户拖过（比如收起新消息提示），WillBegin 后马上配 DidEnd，状态应复原。
 - 85 的 UIView didMoveToWindow 钩子全局；开关关着只多一次判断。误认的居中小深色块会被换玻璃（只换底）。
 - 加号：停用了微信的点按手势，我们重放它的 target 时手势 state 不是 Ended；微信若检查 state，那条路会无效 → 自动试下一条（看 `native try`）。
+
+## 0.1-4c（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4b `33a3ed3`）
+依据：截图 IMG_3105（加号菜单 4 列格子，取来的微信图标被染成黑方块、标签重叠）、IMG_3107（「加号菜单项目」子页纯浅灰）。没有新开关 / 新键 / 新视图 tag。⌄ 回到最新代码没动。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 加号菜单改竖列表（iOS 26 菜单式）：一行一项 46pt，左 SF Symbol（20pt medium，labelColor 模板图）、右标题（16pt labelColor），行间细分隔线（左缩进到文字、浅 8% 黑 / 深 10% 白），按下整行 tertiarySystemFill；宽按最长标题 200–260；高 = 最多 6.5 行（露半行，竖滚），少了按实际；⊕ 上方、右边对齐 ⊕；玻璃卡片 24 圆角（WCGMakeGlassView）；弹簧 84 / 出现收起动画不变；点行照旧触发微信自己的项；顺序 / 隐藏照旧。**不再读 / 用微信面板的图标**（删了取图 / 判模板 / 截图块那几段，`plus menu dump` 里没有 img= 了） | PlusMenu.xm `WCGPMRow`、`WCGPMRowButton`、`WCGPMShow` | 中高（布局纯我们自己的视图；没上机） |
+| 1b | 标题 → SF Symbol 共用：`WCGPlusMenuSymbolName`（包含匹配，具体的在前：语音输入 / 输入法 mic、视频通话 video、通话 phone、照片 / 相册 photo.on.rectangle、拍摄 camera、位置 location、红包 envelope、礼物 gift、转账 arrow.left.arrow.right、小微 sparkles、收藏 star、群工具 wrench.and.screwdriver、接龙 list.number、名片 person.crop.rectangle、文件 doc、音乐 music.note、卡券 ticket、直播 dot.radiowaves.left.and.right、投票 chart.bar、待办 checklist、拼单 cart、收款 creditcard）；`WCGPlusMenuSymbol(title, pt)` medium、NSCache，没对上 / 系统没这个符号 → square.grid.2x2 | PlusMenu.xm；声明 WCG.h | 高 |
+| 2 | 「加号菜单项目」子页：表格底 = 液态玻璃（iOS 26 UIGlassEffect，旧系统 SystemMaterial 模糊；contentView 浅 14% 白 / 深 18% 黑），表格 / 页面 / 自己弹出的导航底透明；行 = UIBackgroundConfiguration clear + 很淡一层（浅 30% 白 / 深 6% 白）；分隔线淡（10%）、左缩进 58；行左边同一个 SF Symbol（17pt，关掉的行跟字一起变 secondaryLabel）。开关、拖动排序不变；空状态提示叠在玻璃上 | Settings.xm `WCGPlusItemsController` | 中高 |
+
+### 0.1-4c 诊断前缀
+- `plus menu show n= list w= h= scroll=`（变了才记，替换以前的 `cols= rows=`）
+- `plus menu nosym title=… [sym=…]`（每个标题一次：没对上映射；带 sym= = 映射了但系统没有这个符号）
