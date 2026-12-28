@@ -517,6 +517,7 @@ void WCGApplyCellExtras(UIView *cellView) {
     }
     // r4：引用块灰底圆角，值跟随「气泡圆角」。灰底可能在引用块本身，也可能是铺满它的子视图（背景图）
     if (referView && WCGQuoteRoundEnabled()) {
+        WCGQuoteReferRadiusHook(referView);   // 0.1-4 第 3 项：引用块尺寸变了重算（首屏圆角不对）
         CGFloat qr = WCGBubbleCornerRadius();
         if (referView.bounds.size.height > 0) qr = MIN(qr, referView.bounds.size.height / 2.0);
         // 0.1-2n：值一样就不写（每次消息 cell 布局都会进来）

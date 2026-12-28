@@ -666,3 +666,11 @@ void WCGMsgTimeApply(UIView *cell);
 NSInteger WCGSysTimeMode(void);   // 0.1-2p：0 不改 / 1 隐藏 / 2 移除（0.1-2q：移除 = ChatTimeViewModel measure: / rowHeight 返回 0.01 + 隐藏，重进聊天生效）
 void WCGSysTimeHooksInstall(void);   // 0.1-2q：装一次 measure: / rowHeight 钩子（主线程；钩子里按模式决定）
 void WCGSysTimeApply(UIView *timeCellView);   // ChatTimeCellView layoutSubviews 里调
+// 0.1-4
+BOOL WCGPlusMenuEnabled(void);        // src/PlusMenu.xm：tag 81 加号向上弹出菜单
+void WCGPlusMenuDismissAll(void);     // 拨开关关掉
+BOOL WCGPlusMenuIntercept(UIView *tool, id sender);   // MMInputToolView onAttachmentModeChangeButtonClicked: 钩子里调：YES = 我们接管（不调微信原方法）
+BOOL WCGMsgMenuGlassEnabled(void);    // src/Menu.xm：tag 82 消息菜单液态玻璃
+BOOL WCGTitleMenuBlocksFocus(UIView *v);   // src/TitleMenu.xm：无感改备注 / 昵称期间挡住微信输入框抢焦点（我们自己的弹窗输入框除外）
+BOOL WCGTitleMenuQuietNav(void);      // src/TitleMenu.xm：无感流程期间 push 一律不带动画
+void WCGQuoteReferRadiusHook(UIView *refer);   // src/QuoteDecor.xm：引用块类第一次见到时装 layoutSubviews / setFrame: 钩子（尺寸变了重算圆角）

@@ -114,3 +114,5 @@
 #define kWCGKeyMsgTimeFontSize              @"WCGlowMsgTimeFontSize"        // 0.1-2o：字号 9–16，默认 11；0.1-2w：1–15（存过的值夹进范围）
 #define kWCGKeyMsgTimeYOffset               @"WCGlowMsgTimeYOffset"         // 0.1-2w：消息时间竖直偏移 −10…+10pt，默认 0（向下为正）
 #define kWCGKeySysTimeMode                  @"WCGlowSysTimeMode"            // 0.1-2p：微信居中时间条 0 不改（默认）/ 1 隐藏 / 2 移除（找不到证实过的行高路径 = 同隐藏 + 一次 dump）
+#define kWCGKeyPlusMenu                     @"WCGlowPlusMenu"               // 0.1-4：tag 81，单击加号不展开微信底部功能面板，改成加号上方向上弹出我们的液态玻璃菜单（项从微信面板运行时读），默认关
+#define kWCGKeyMsgMenuGlass                 @"WCGlowMsgMenuGlass"           // 0.1-4：tag 82，长按消息菜单（MMMenuContentView）液态玻璃底 + 图标 / 字 / 分隔线跟浅深色走，默认关

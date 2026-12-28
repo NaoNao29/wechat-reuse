@@ -556,6 +556,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"多选拖动排序", @"i": @"line.3.horizontal", @"c": teal, @"tag": @40, @"key": kWCGKeyMsgSortEnabled, @"on": ^BOOL { return WCGMsgSortEnabled(); }},
             @{@"k": @"nav", @"t": @"隐藏长按菜单按钮", @"i": @"eye.slash", @"c": purple, @"sel": @"wcgShowHiddenMenuEditor",
               @"detail": ^NSString * { return WCGHiddenMenuSummary(); }},
+            // 0.1-4：长按消息菜单换液态玻璃底（iOS 26 以下毛玻璃），图标 / 字 / 分隔线跟浅深色走，默认关
+            @{@"k": @"sw", @"t": @"消息菜单液态玻璃", @"i": @"square.on.square", @"c": purple, @"tag": @82, @"key": kWCGKeyMsgMenuGlass, @"on": ^BOOL { return WCGMsgMenuGlassEnabled(); }},
             @{@"k": @"sw", @"t": @"隐藏转发截图", @"i": @"camera.viewfinder", @"c": teal, @"tag": @41, @"key": kWCGKeyHideScreenshotForward, @"on": ^BOOL { return WCGHideScreenshotForwardEnabled(); }},
             @{@"k": @"sw", @"t": @"移除截图AI处理", @"i": @"wand.and.stars", @"c": teal, @"tag": @61, @"key": kWCGKeyNoScreenshotAI, @"on": ^BOOL { return WCGNoScreenshotAIEnabled(); }},   // 0.1-0，默认关
             @{@"k": @"sw", @"t": @"消息复用", @"i": @"arrow.up.arrow.down", @"c": green, @"tag": @0, @"key": kWCGKeyEnabled, @"on": ^BOOL { return WCGSwitchEnabled(); }},
@@ -569,6 +571,8 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"nav", @"t": @"左滑消息", @"i": @"arrow.left", @"c": teal, @"sel": @"wcgShowSwipeLeftPicker",
               @"detail": ^NSString * { return WCGSwipeActionName(YES); }},
             @{@"k": @"sw", @"t": @"长按加号进设置", @"i": @"plus.circle", @"c": green, @"tag": @1, @"key": kWCGKeyPlusLongPressEnabled, @"on": ^BOOL { return WCGPlusLongPressEnabled(); }},
+            // 0.1-4：单击加号不展开微信底部功能面板，加号上方向上弹出液态玻璃菜单（项 = 微信面板里的照片 / 拍摄 / 位置 / 红包…，运行时读，点了触发微信自己的那一项），默认关
+            @{@"k": @"sw", @"t": @"加号向上弹出菜单", @"i": @"rectangle.grid.2x2", @"c": green, @"tag": @81, @"key": kWCGKeyPlusMenu, @"on": ^BOOL { return WCGPlusMenuEnabled(); }},
             @{@"k": @"sw", @"t": @"双指长按打开设置", @"i": @"hand.point.up.left.and.text", @"c": green, @"tag": @67, @"key": kWCGKeyTwoFingerPanel, @"on": ^BOOL { return WCGTwoFingerPanelEnabled(); }},   // 0.1-2k 第 6 项，默认关
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
             @{@"k": @"sw", @"t": @"加号下滑换行", @"i": @"arrow.turn.down.left", @"c": green, @"tag": @73, @"key": kWCGKeyEmojiSwipeNewline, @"on": ^BOOL { return WCGEmojiSwipeNewlineEnabled(); }},   // 0.1-2s 表情按钮下滑换行 → 0.1-2t 挪到加号、挪进「手势」（键 / tag 不变，已开的照旧开），默认关：在加号上往下滑 = 输入框光标处插一个换行（不发送）
@@ -1491,6 +1495,7 @@ static NSString *WCGLeaveGroupTitle(NSString *g) {
     });
     if (sw.tag == 30 || sw.tag == 63) WCGBubbleRefreshVisible();   // 0.1-2b：63 气泡液态玻璃
     if ((sw.tag >= 68 && sw.tag <= 72) || sw.tag == 75 || sw.tag == 76) WCGMsgCellsRelayoutVisible();   // 0.1-2w：76 文章卡片玻璃   // 0.1-2o：卡片 / 引用 / 消息时间，可见消息重排；0.1-2u：75 统一引用样式
+    if (sw.tag == 81 && !sw.isOn) WCGPlusMenuDismissAll();   // 0.1-4：加号菜单开着时关开关 = 收起
     if (sw.tag == 80) WCGTopPillRefresh();   // 0.1-3c：顶部新消息按钮位置（抓住 / 放回）
     if (sw.tag == 74 || sw.tag == 78) WCGJumpLatestRefresh();   // 0.1-2u：回到最新消息按钮（装 / 拿掉）；0.1-2w：78 @我提示同一套
     if (sw.tag == 77) WCGGlobalAvatarRefresh();   // 0.1-2w：全局头像圆角（装钩子 / 换回）

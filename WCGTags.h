@@ -75,6 +75,11 @@ enum {
     kWCGTagAtMeBack           = 9504,   // 0.1-2w：「回到原位」玻璃胶囊按钮（@我提示跳转后，加在聊天页视图上）
     kWCGTagSegOne             = 9505,   // 0.1-2x：长消息表格级「一整块」玻璃（每条消息一块，挂在 cell 父视图里、cell 下面）
     kWCGTagTitleMenu          = 9506,   // 0.1-2x：长按标题菜单（tag 79）玻璃面板
+    kWCGTagPlusMenu           = 9507,   // 0.1-4：加号向上弹出菜单（tag 81）整屏透明层（点外面收起），里面是玻璃面板
+    kWCGTagPlusCover          = 9508,   // 0.1-4：读微信功能面板时盖在窗口最上面的静态截图（挡触摸，读完拿掉）
+    kWCGTagTitleCover         = 9509,   // 0.1-4：长按标题菜单无感改备注 / 昵称 / 置顶时盖在窗口最上面的静态截图
+    kWCGTagTitleAlert         = 9510,   // 0.1-4：长按标题菜单「修改备注 / 我的昵称」我们自己的玻璃输入框弹窗（在截图上面）
+    kWCGTagMsgMenuGlass       = 9511,   // 0.1-4：消息菜单液态玻璃（tag 82）的玻璃层（MMMenuContentView 里最底下）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

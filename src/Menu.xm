@@ -204,6 +204,116 @@ NSString *WCGHiddenMenuSummary(void) {
 }
 %end
 
+// ================= 0.1-4 第 6 项：消息菜单液态玻璃（tag 82，WCGlowMsgMenuGlass，默认关）=================
+// 长按消息的菜单（MMMenuContentView，灰色圆角面板：复制 / 转发 / 引用 / 删除 / 多选 / 翻译 / 复用 / 小丑…）：
+//   开着：v50 那层深色磨砂（kWCGMenuGlassKey）换成液态玻璃（WCGLiquidGlassEffect，iOS 26 以下系统材质模糊，跟浅深色走），tag 9511；
+//   用户调的黑层（kWCGMenuTintKey）alpha 0；每个菜单项（menuItemViews）的图标（getIconImageView）换成模板图、tintColor = labelColor，
+//   文字（textLabel）labelColor；面板里细线（≤1pt 宽或高、另一边 ≥10pt 的 UIView / UIImageView）= separatorColor。全是动态色，浅深色切换自己跟；
+//   另外 traitCollectionDidChange:（WCGHookOwnOrAdd，第一次用时装）再整套刷一遍。按钮 / 动作都是微信的，不碰。
+//   关着：玻璃换回深色磨砂（菜单每次长按重建，图标 / 字下次就是微信原样）。
+// 诊断 `msg menu dump`（第一次出现时一次：菜单视图链、窗口、容器、每项子视图）、`msg menu glass items= icons= seps= glass=`（变了才记）、`msg menu trait hook how=`（一次）。
+static BOOL WCGMsgMenuGlassRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyMsgMenuGlass]; }
+BOOL WCGMsgMenuGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGMsgMenuGlassRead()); }
+static void WCGMsgMenuDump(UIView *cv) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSMutableString *m = [NSMutableString stringWithFormat:@"msg menu dump cls=%@ frame=%@ win=%@ chain=", NSStringFromClass(object_getClass(cv)), NSStringFromCGRect(cv.frame), cv.window ? NSStringFromClass(object_getClass(cv.window)) : @"-"];
+    int k = 0;
+    for (UIView *x = cv.superview; x && k < 4; x = x.superview, k++) [m appendFormat:@"%@%@", k ? @"<" : @"", NSStringFromClass(object_getClass(x))];
+    NSMutableArray *st = [NSMutableArray array];
+    for (UIView *x in [cv.subviews reverseObjectEnumerator]) [st addObject:@[x, @1]];
+    int n = 0;
+    while (st.count && n < 90 && m.length < 3200) {
+        NSArray *e = st.lastObject; [st removeLastObject];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        n++;
+        NSString *t = [x isKindOfClass:[UILabel class]] ? ((UILabel *)x).text : nil;
+        NSString *img = ([x isKindOfClass:[UIImageView class]] && ((UIImageView *)x).image) ? [NSString stringWithFormat:@" img=%.0fx%.0f rm=%ld", ((UIImageView *)x).image.size.width, ((UIImageView *)x).image.size.height, (long)((UIImageView *)x).image.renderingMode] : @"";
+        [m appendFormat:@" | L%d %@%@%@%@%@", d, NSStringFromClass(object_getClass(x)), NSStringFromCGRect(x.frame), x.hidden ? @"(h)" : @"", t.length ? [NSString stringWithFormat:@"[%@]", t] : @"", img];
+        if (d < 4) for (UIView *sv in [x.subviews reverseObjectEnumerator]) [st addObject:@[sv, @(d + 1)]];
+    }
+    WCGDiagLog(m);
+}
+static void WCGMsgMenuGlassStyle(MMMenuContentView *cv, UIVisualEffectView *glass, UIView *tint);
+static IMP gWCGMsgMenuTraitOrig = NULL; static BOOL gWCGMsgMenuTraitAdd = NO;
+static void WCGMsgMenuTraitChanged(UIView *self, SEL _cmd, UITraitCollection *prev) {
+    IMP o = gWCGMsgMenuTraitAdd ? class_getMethodImplementation(class_getSuperclass(NSClassFromString(@"MMMenuContentView")), _cmd) : gWCGMsgMenuTraitOrig;
+    if (o) ((void (*)(id, SEL, id))o)(self, _cmd, prev);
+    if (!WCGMsgMenuGlassEnabled()) return;
+    @try { WCGMsgMenuGlassStyle((MMMenuContentView *)self, objc_getAssociatedObject(self, &kWCGMenuGlassKey), objc_getAssociatedObject(self, &kWCGMenuTintKey)); } @catch (__unused NSException *e) {}
+}
+static void WCGMsgMenuTraitHook(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    Class c = NSClassFromString(@"MMMenuContentView");
+    NSString *how = nil;
+    if (c) gWCGMsgMenuTraitOrig = WCGHookOwnOrAdd(c, @selector(traitCollectionDidChange:), (IMP)WCGMsgMenuTraitChanged, &how);
+    gWCGMsgMenuTraitAdd = [how isEqualToString:@"add"];
+    WCGDiagLog([NSString stringWithFormat:@"msg menu trait hook how=%@", how ?: @"-"]);
+}
+static void WCGMsgMenuGlassStyle(MMMenuContentView *cv, UIVisualEffectView *glass, UIView *tint) {
+    if (!cv) return;
+    BOOL on = WCGMsgMenuGlassEnabled();
+    if (!on) {
+        if (glass.tag == kWCGTagMsgMenuGlass) { glass.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]; glass.tag = 0; }
+        return;
+    }
+    WCGMsgMenuTraitHook();
+    WCGMsgMenuDump(cv);
+    UIVisualEffect *eff = WCGLiquidGlassEffect();
+    if (glass) {
+        if (glass.tag != kWCGTagMsgMenuGlass) { glass.effect = eff ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]; glass.tag = kWCGTagMsgMenuGlass; }
+    }
+    if (tint && tint.alpha > 0) tint.alpha = 0;
+    UIColor *fg = [UIColor labelColor];
+    NSUInteger nItems = 0, nIcons = 0, nSeps = 0;
+    NSArray *items = [cv respondsToSelector:@selector(menuItemViews)] ? [cv menuItemViews] : nil;
+    for (UIView *iv in items) {
+        if (![iv isKindOfClass:[UIView class]]) continue;
+        nItems++;
+        UIImageView *icon = nil;
+        if ([iv respondsToSelector:@selector(getIconImageView)]) { id x = [(MMMenuItemView *)iv getIconImageView]; if ([x isKindOfClass:[UIImageView class]]) icon = x; }
+        if (icon.image) {
+            if (icon.image.renderingMode != UIImageRenderingModeAlwaysTemplate) icon.image = [icon.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            if (icon.tintColor != fg) icon.tintColor = fg;
+            nIcons++;
+        }
+        UILabel *lab = nil;
+        if ([iv respondsToSelector:@selector(textLabel)]) { id x = [(MMMenuItemView *)iv textLabel]; if ([x isKindOfClass:[UILabel class]]) lab = x; }
+        if (lab && lab.textColor != fg) lab.textColor = fg;
+        for (UIView *sub in iv.subviews) {   // 按钮自己的字 / 图（有的项是 UIButton）
+            if ([sub isKindOfClass:[UIButton class]]) {
+                UIButton *b = (UIButton *)sub;
+                if ([b titleColorForState:UIControlStateNormal] != fg && [b titleForState:UIControlStateNormal].length) [b setTitleColor:fg forState:UIControlStateNormal];
+                if (b.tintColor != fg) b.tintColor = fg;
+            }
+        }
+    }
+    // 细线（分隔线）
+    NSMutableArray *q = [NSMutableArray arrayWithArray:cv.subviews];
+    NSUInteger qi = 0;
+    while (qi < q.count && qi < 300) {
+        UIView *x = q[qi++];
+        if (x == glass || x == tint) continue;
+        CGSize z = x.bounds.size;
+        BOOL thin = (z.width <= 1.01 && z.height >= 10) || (z.height <= 1.01 && z.width >= 10);
+        if (thin && x.subviews.count == 0 && ![x isKindOfClass:[UILabel class]]) {
+            if ([x isKindOfClass:[UIImageView class]]) {
+                UIImageView *v = (UIImageView *)x;
+                if (v.image && v.image.renderingMode != UIImageRenderingModeAlwaysTemplate) v.image = [v.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                v.tintColor = [UIColor separatorColor];
+            }
+            if (x.backgroundColor) x.backgroundColor = [UIColor separatorColor];
+            nSeps++;
+            continue;
+        }
+        [q addObjectsFromArray:x.subviews];
+    }
+    WCGDiagOnChange([NSString stringWithFormat:@"msg menu glass items=%lu icons=%lu seps=%lu glass=%d", (unsigned long)nItems, (unsigned long)nIcons, (unsigned long)nSeps, eff != nil], nil);
+}
+
 // v50：长按菜单磨砂透明 + 圆角可调 + 背景深浅可调 + 去小三角。
 // 面板底色清掉（customBackgroundColor 负责填底色），背后贴一层深色磨砂，
 // 再盖一层用户选的颜色（深浅按模式分开调），圆角按设置页的滑杆来；
@@ -289,6 +399,7 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
         BOOL isDark = (contentView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
         tint.backgroundColor = WCGMenuBgColor();
         tint.alpha = isDark ? WCGMenuBgDarkAlpha() : WCGMenuBgLightAlpha();
+        @try { WCGMsgMenuGlassStyle(contentView, glass, tint); } @catch (__unused NSException *e) {}   // 0.1-4 第 6 项（关着 = 换回深色磨砂）
         // 菜单项容器本身也要透明，不然会把磨砂盖住。
         UIView *container = nil;
         if ([contentView respondsToSelector:@selector(menuItemContainerView)]) container = [contentView menuItemContainerView];
@@ -366,7 +477,7 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
         // v52：记下现场图标真正的显示色——复用/小丑图标的染法要用这个
         // （见 WCGMatchedSymbolIcon）。读第一个可见菜单项的图标 tint，
         // 没有就读它的文字色；读到就缓存，下次长按图标就用这个色。
-        @try {
+        if (!WCGMsgMenuGlassEnabled()) @try {   // 0.1-4：玻璃开着时图标 / 字是我们设的 labelColor，不当成现场色记
             NSArray *menuViews = nil;
             if ([contentView respondsToSelector:@selector(menuItemViews)]) menuViews = [contentView menuItemViews];
             for (UIView *iv in menuViews) {

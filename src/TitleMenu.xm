@@ -16,6 +16,18 @@
 //     （不直接调 dataSource cellForRow，免得同一行出两次队的异常），找到滚到中间。
 //   成功 / 5 秒到了清掉待办；每次动作记一行 `title menu act=<remark|nickname|top> ok=<0|1> via=<…>`。
 //   置顶状态：我们拨过的、或打开过群聊详情页时看见的「置顶聊天」开关，按会话记在内存里（菜单项字跟着变；不知道 = 「置顶聊天」）。
+// 0.1-4 第 2 项：「修改我的群昵称」改叫「我的昵称」；三项都改成无感：
+//   点菜单项 → 窗口最上面盖一张当前样子的静态截图（tag 9509，挡触摸）→ 同 0.1-3a 的路在截图下面走（push 一律不带动画：UIKitHooks 的 push 钩子看 WCGTitleMenuQuietNav）；
+//   - 修改备注 / 我的昵称：走到微信自己的编辑页（opEditRemarkName / showRemarkEdit / 「备注」行 /「我在本群的昵称」行，之后叫「已触发编辑」），
+//     在新推进来 / 弹出来的页面里找第一个能编辑的 UITextField / UITextView（不算搜索栏里的；UIAlertController 用它的 textFields）读出现在的值，
+//     截图上面弹我们自己的液态玻璃输入框（tag 9510，预填现在的值）；确定 → 把字填进微信的输入框（delegate shouldChange… / text / EditingChanged / 文字变了通知 / textViewDidChange:），
+//     0.15 秒后点微信的保存（右上角 UIBarButtonItem：customView 里的控件 sendActions / target-action；没有就找页面里文字是 完成 / 保存 / 确定 的按钮；再没有 textFieldShouldReturn:），
+//     等编辑页自己退掉（≤3.5 秒）→ 不带动画 popToViewController 回聊天页 → 拿掉截图 → toast「已修改」；任何一步不行 → 回聊天页、拿掉截图、toast 失败原因。
+//     无感期间微信的输入框抢不到焦点（UITextField / UITextView becomeFirstResponder 钩子看 WCGTitleMenuBlocksFocus），键盘不会闪。
+//     微信用系统 UIAlertController 让输入（没法公开地点它的按钮）→ 把字预填进去、拿掉截图留给用户点（why=native-alert）。
+//     诊断 `title edit act=remark|nickname ok=0|1 via=… why=…`。
+//   - 置顶聊天：截图下面拨「置顶聊天」开关（或 onTopSession:），马上不带动画回聊天页，toast「已置顶」/「已取消置顶」。诊断 `title menu act=top ok= via=`。
+//   第一次弹菜单时一次性记 `title api dump`：仓库里已经引用过的联系人 / 群 / 会话管理类上名字含 remark / DisplayName / NickName / Top 的方法名（class_copyMethodList，只读名字，不调用）。
 #import "WCG.h"
 
 static BOOL WCGTitleMenuRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyTitleMenu]; }
@@ -31,11 +43,71 @@ static CFTimeInterval gTMDeadline = 0;
 static NSUInteger gTMNavN = 0;           // 开始时导航里的页数：只处理之后推进来的页（不会在聊天页自己的消息表格里找）
 static BOOL gTMAvatarTapped = NO;
 static NSMutableDictionary<NSString *, NSNumber *> *gTMTopState = nil;   // 会话 → 置顶（YES / NO）
+// 0.1-4：无感
+static UIView *gTMCover = nil;           // 窗口最上面的截图（强引用）
+static UIView *gTMAlert = nil;           // 我们的输入框弹窗
+static int gTMStage = 0;                 // 0 走到编辑页 / 1 已触发编辑、找输入框 / 2 弹窗等用户 / 3 保存中
+static __weak UIViewController *gTMEditVC = nil;
+static __weak UIView *gTMField = nil;
+static NSString *gTMOldText = nil;
+static NSUInteger gTMGen = 0;
+static BOOL gTMOpCalled = NO;          // 这次流程调过 opEditRemarkName / showRemarkEdit
 
-static void WCGTMDone(BOOL ok, NSString *via) {
-    if (!gTMAct) return;
-    WCGDiagLog([NSString stringWithFormat:@"title menu act=%@ ok=%d via=%@", gTMAct, ok, via ?: @"-"]);
+BOOL WCGTitleMenuQuietNav(void) { return gTMCover != nil && gTMStage < 2; }
+static BOOL WCGTMIsOurs(UIView *v) {
+    for (UIView *x = v; x; x = x.superview) if (x.tag == kWCGTagTitleAlert) return YES;
+    return NO;
+}
+BOOL WCGTitleMenuBlocksFocus(UIView *v) { return gTMCover != nil && v && !WCGTMIsOurs(v); }
+
+static void WCGTMCoverBringFront(void) {
+    UIView *c = gTMCover;
+    UIWindow *w = c.window;
+    if (!w) return;
+    if (w.subviews.lastObject != c && w.subviews.lastObject != gTMAlert) [w bringSubviewToFront:c];
+    if (gTMAlert && gTMAlert.superview == w && w.subviews.lastObject != gTMAlert) [w bringSubviewToFront:gTMAlert];
+}
+static void WCGTMCoverOn(UIViewController *chat) {
+    UIWindow *w = chat.view.window;
+    if (!w || gTMCover) return;
+    UIImageView *iv = WCGStaticSnapshot(w, nil);
+    if (!iv) return;
+    iv.frame = w.bounds;
+    iv.tag = kWCGTagTitleCover;
+    iv.userInteractionEnabled = YES;   // 挡触摸
+    [w addSubview:iv];
+    gTMCover = iv;
+}
+static void WCGTMCoverOff(void) {
+    UIView *a = gTMAlert, *c = gTMCover;
+    gTMAlert = nil; gTMCover = nil;
+    [a endEditing:YES];
+    [a removeFromSuperview];
+    if (c) dispatch_async(dispatch_get_main_queue(), ^{ [c removeFromSuperview]; });   // 这一轮回聊天页的布局先画到截图下面
+}
+static void WCGTMBackToChat(void) {
+    UINavigationController *nav = gTMNav;
+    UIViewController *chat = gTMChat;
+    if (!nav || !chat || ![nav.viewControllers containsObject:chat]) return;
+    @try {
+        [UIView performWithoutAnimation:^{
+            if (nav.presentedViewController && ![nav.presentedViewController isKindOfClass:[UIAlertController class]]) [nav dismissViewControllerAnimated:NO completion:nil];
+            if (nav.topViewController != chat) [nav popToViewController:chat animated:NO];
+            [nav.view layoutIfNeeded];
+        }];
+    } @catch (__unused NSException *e) {}
+}
+// 收尾：记一行；回聊天页（back）；拿掉截图 / 弹窗；toast
+static void WCGTMFinish(BOOL ok, NSString *via, NSString *why, BOOL back, NSString *toast) {
+    if (!gTMAct) { WCGTMCoverOff(); return; }
+    NSString *act = gTMAct;
+    if ([act isEqualToString:@"top"]) WCGDiagLog([NSString stringWithFormat:@"title menu act=top ok=%d via=%@%@", ok, via ?: @"-", why.length ? [@" why=" stringByAppendingString:why] : @""]);
+    else WCGDiagLog([NSString stringWithFormat:@"title edit act=%@ ok=%d via=%@ why=%@", act, ok, via ?: @"-", why ?: @"-"]);
+    if (back) WCGTMBackToChat();
+    WCGTMCoverOff();
     gTMAct = nil; gTMRoom = nil; gTMVia = nil; gTMChat = nil; gTMTapped = nil; gTMScanned = nil; gTMScanN = 0; gTMNav = nil; gTMAvatarTapped = NO;
+    gTMStage = 0; gTMEditVC = nil; gTMField = nil; gTMOldText = nil; gTMOpCalled = NO; gTMGen++;
+    if (toast.length) WCGShowToast(toast);
 }
 static void WCGTMSetTop(NSString *room, BOOL on) {
     if (!room.length) return;
@@ -173,19 +245,265 @@ static BOOL WCGTMMayScroll(UIViewController *top) {
     gTMScanN++; gTMScanAt = now;
     return YES;
 }
-// 对当前最上面的页面做一步：1 = 做完（成功 / 失败都已记），0 = 等下一页 / 下一次
+
+// ---------------- 0.1-4：编辑页里的输入框 / 保存 ----------------
+static BOOL WCGTMInSearchBar(UIView *v) {
+    for (UIView *x = v.superview; x; x = x.superview) if ([x isKindOfClass:[UISearchBar class]]) return YES;
+    return NO;
+}
+static BOOL WCGTMEditable(UIView *x) {
+    if (x.hidden || x.alpha < 0.01 || !x.window || !x.userInteractionEnabled) return NO;
+    if ([x isKindOfClass:[UITextField class]]) return ((UITextField *)x).enabled && !WCGTMInSearchBar(x);
+    if ([x isKindOfClass:[UITextView class]]) return ((UITextView *)x).editable;
+    return NO;
+}
+static UIView *WCGTMFieldIn(UIView *root) {
+    UIView *best = nil; CGFloat by = CGFLOAT_MAX;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:root];
+    NSUInteger i = 0;
+    while (i < q.count && i < 700) {
+        UIView *x = q[i++];
+        if (x.hidden || x.alpha < 0.01) continue;
+        if (WCGTMEditable(x)) {
+            CGFloat y = [x convertRect:x.bounds toView:nil].origin.y;
+            if (y < by) { by = y; best = x; }
+            continue;
+        }
+        [q addObjectsFromArray:x.subviews];
+    }
+    return best;
+}
+// 已触发编辑之后：新推进来 / 弹出来的页面里的输入框
+static UIView *WCGTMFindEditField(UIViewController **vcOut) {
+    UINavigationController *nav = gTMNav;
+    UIViewController *chat = gTMChat;
+    UIViewController *pres = nav.presentedViewController ?: chat.presentedViewController;
+    while (pres.presentedViewController) pres = pres.presentedViewController;
+    if (pres && !pres.isBeingDismissed) {
+        if ([pres isKindOfClass:[UIAlertController class]]) {
+            UITextField *tf = ((UIAlertController *)pres).textFields.firstObject;
+            if (tf) { if (vcOut) *vcOut = pres; return tf; }
+        } else {
+            UIViewController *pv = [pres isKindOfClass:[UINavigationController class]] ? ((UINavigationController *)pres).topViewController : pres;
+            UIView *f = pv.isViewLoaded ? WCGTMFieldIn(pv.view) : nil;
+            if (f) { if (vcOut) *vcOut = pv; return f; }
+        }
+    }
+    UIViewController *top = nav.topViewController;
+    if (top && top != chat && nav.viewControllers.count > gTMNavN && top.isViewLoaded && top.view.window && !nav.transitionCoordinator) {
+        UIView *f = WCGTMFieldIn(top.view);
+        if (f) { if (vcOut) *vcOut = top; return f; }
+    }
+    return nil;
+}
+static NSString *WCGTMFieldText(UIView *f) {
+    if ([f isKindOfClass:[UITextField class]]) return ((UITextField *)f).text ?: @"";
+    if ([f isKindOfClass:[UITextView class]]) return ((UITextView *)f).text ?: @"";
+    return @"";
+}
+static NSString *WCGTMFill(UIView *f, NSString *text) {
+    NSString *how = @"set";
+    if ([f isKindOfClass:[UITextField class]]) {
+        UITextField *tf = (UITextField *)f;
+        id<UITextFieldDelegate> d = tf.delegate;
+        if ([d respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)]) {
+            BOOL ok = [d textField:tf shouldChangeCharactersInRange:NSMakeRange(0, tf.text.length) replacementString:text];
+            if (!ok) how = @"set(dlgNO)";
+        }
+        tf.text = text;
+        [tf sendActionsForControlEvents:UIControlEventEditingChanged];
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextFieldTextDidChangeNotification object:tf];
+    } else if ([f isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)f;
+        id<UITextViewDelegate> d = tv.delegate;
+        if ([d respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)]) {
+            BOOL ok = [d textView:tv shouldChangeTextInRange:NSMakeRange(0, tv.text.length) replacementText:text];
+            if (!ok) how = @"set(dlgNO)";
+        }
+        tv.text = text;
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextViewTextDidChangeNotification object:tv];
+        if ([d respondsToSelector:@selector(textViewDidChange:)]) [d textViewDidChange:tv];
+    }
+    return how;
+}
+static BOOL WCGTMSaveTitle(NSString *t) {
+    if (!t.length || t.length > 4) return NO;
+    return [t isEqualToString:@"完成"] || [t isEqualToString:@"保存"] || [t isEqualToString:@"确定"] || [t isEqualToString:@"Done"] || [t isEqualToString:@"Save"] || [t isEqualToString:@"OK"];
+}
+static NSString *WCGTMCtlTitle(UIControl *c) {
+    if ([c isKindOfClass:[UIButton class]]) { NSString *t = [(UIButton *)c titleForState:UIControlStateNormal] ?: ((UIButton *)c).titleLabel.text; if (t.length) return t; }
+    for (UIView *x in c.subviews) if ([x isKindOfClass:[UILabel class]] && ((UILabel *)x).text.length) return ((UILabel *)x).text;
+    return c.accessibilityLabel;
+}
+static UIControl *WCGTMSaveCtlIn(UIView *root) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:root];
+    NSUInteger i = 0;
+    while (i < q.count && i < 700) {
+        UIView *x = q[i++];
+        if (x.hidden || x.alpha < 0.01) continue;
+        if ([x isKindOfClass:[UIControl class]] && ![x isKindOfClass:[UITextField class]] && WCGTMSaveTitle(WCGTMCtlTitle((UIControl *)x))) return (UIControl *)x;
+        [q addObjectsFromArray:x.subviews];
+    }
+    return nil;
+}
+static NSString *WCGTMFireSave(UIViewController *vc, UIView *field) {
+    NSMutableArray *items = [NSMutableArray array];
+    if (vc.navigationItem.rightBarButtonItems.count) [items addObjectsFromArray:vc.navigationItem.rightBarButtonItems];
+    else if (vc.navigationItem.rightBarButtonItem) [items addObject:vc.navigationItem.rightBarButtonItem];
+    for (UIBarButtonItem *it in items) {
+        if (it.customView) {
+            UIControl *c = [it.customView isKindOfClass:[UIControl class]] ? (UIControl *)it.customView : WCGTMSaveCtlIn(it.customView);
+            if (!c) { for (UIView *x in it.customView.subviews) if ([x isKindOfClass:[UIControl class]]) { c = (UIControl *)x; break; } }
+            if (c && c.allTargets.count) { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; return [NSString stringWithFormat:@"rightItem.cv:%@[%@]%@", NSStringFromClass([c class]), WCGTMCtlTitle(c) ?: @"-", c.enabled ? @"" : @"(disabled)"]; }
+        } else if (it.target && it.action) {
+            [[UIApplication sharedApplication] sendAction:it.action to:it.target from:it forEvent:nil];
+            return [NSString stringWithFormat:@"rightItem:%@[%@]%@", NSStringFromSelector(it.action), it.title ?: @"-", it.enabled ? @"" : @"(disabled)"];
+        }
+    }
+    UIControl *c = WCGTMSaveCtlIn(vc.view);
+    if (!c && vc.navigationController.navigationBar.window) c = WCGTMSaveCtlIn(vc.navigationController.navigationBar);
+    if (c) { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; return [NSString stringWithFormat:@"btn:%@[%@]%@", NSStringFromClass([c class]), WCGTMCtlTitle(c) ?: @"-", c.enabled ? @"" : @"(disabled)"]; }
+    if ([field isKindOfClass:[UITextField class]]) {
+        id<UITextFieldDelegate> d = ((UITextField *)field).delegate;
+        if ([d respondsToSelector:@selector(textFieldShouldReturn:)]) { [d textFieldShouldReturn:(UITextField *)field]; return @"return"; }
+    }
+    return nil;
+}
+static BOOL WCGTMEditVCGone(UIViewController *vc) {
+    if (!vc) return YES;
+    UINavigationController *nav = gTMNav;
+    if ([nav.viewControllers containsObject:vc]) return NO;
+    if (vc.presentingViewController && !vc.isBeingDismissed) return NO;
+    if (vc.navigationController && vc.navigationController.presentingViewController && !vc.navigationController.isBeingDismissed) return NO;
+    return YES;
+}
+static void WCGTMSaveWait(NSUInteger gen, NSString *via, CFTimeInterval until) {
+    if (gen != gTMGen || !gTMAct) return;
+    UIViewController *ev = gTMEditVC;
+    WCGTMCoverBringFront();
+    if (WCGTMEditVCGone(ev)) { WCGTMFinish(YES, via, @"saved", YES, @"已修改"); return; }
+    if (CACurrentMediaTime() > until) { WCGTMFinish(NO, via, @"stay", YES, @"修改可能没有成功"); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGTMSaveWait(gen, via, until); });
+}
+static void WCGTMApply(NSString *text) {
+    if (!gTMAct || gTMStage != 2) return;
+    UIView *f = gTMField;
+    UIViewController *ev = gTMEditVC;
+    [gTMAlert removeFromSuperview]; gTMAlert = nil;
+    if (!f || !f.window || !ev) { WCGTMFinish(NO, nil, @"fieldgone", YES, @"修改失败：编辑页不见了"); return; }
+    if ([text isEqualToString:gTMOldText ?: @""]) { WCGTMFinish(YES, nil, @"unchanged", YES, nil); return; }
+    gTMStage = 3;
+    NSString *fillHow = nil;
+    @try { fillHow = WCGTMFill(f, text); } @catch (NSException *e) { WCGTMFinish(NO, nil, [NSString stringWithFormat:@"fill EXC %@", e.reason], YES, @"修改失败"); return; }
+    NSUInteger gen = gTMGen;
+    NSString *cls = NSStringFromClass([ev class]);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen != gTMGen || !gTMAct) return;
+        NSString *sv = nil;
+        @try { sv = WCGTMFireSave(ev, f); } @catch (NSException *e) { WCGTMFinish(NO, cls, [NSString stringWithFormat:@"save EXC %@", e.reason], YES, @"修改失败"); return; }
+        if (!sv) { WCGTMFinish(NO, [NSString stringWithFormat:@"%@.%@", cls, fillHow], @"nosave", YES, @"修改失败：没找到保存按钮"); return; }
+        WCGTMSaveWait(gen, [NSString stringWithFormat:@"%@.%@+%@", cls, fillHow, sv], CACurrentMediaTime() + 3.5);
+    });
+}
+@interface WCGTMAlertTarget : NSObject <UITextFieldDelegate>
++ (instancetype)shared;
+@property (nonatomic, weak) UITextField *field;
+@end
+@implementation WCGTMAlertTarget
++ (instancetype)shared { static WCGTMAlertTarget *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGTMAlertTarget new]; }); return s; }
+- (void)cancel { WCGTMFinish(NO, nil, @"cancel", YES, nil); }
+- (void)confirm { NSString *t = self.field.text ?: @""; [self.field resignFirstResponder]; WCGTMApply(t); }
+- (BOOL)textFieldShouldReturn:(UITextField *)tf { [self confirm]; return NO; }
+@end
+// 我们的液态玻璃输入框（截图上面）
+static void WCGTMShowAlert(NSString *title, NSString *text, NSString *placeholder) {
+    UIWindow *w = gTMCover.window;
+    if (!w) { WCGTMFinish(NO, nil, @"nowindow", YES, @"修改失败"); return; }
+    UIView *ov = [[UIView alloc] initWithFrame:w.bounds];
+    ov.tag = kWCGTagTitleAlert;
+    ov.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    ov.backgroundColor = [UIColor colorWithWhite:0 alpha:0.22];
+    const CGFloat W = MIN(300, w.bounds.size.width - 48), H = 170;
+    UIVisualEffectView *card = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
+    card.frame = CGRectMake(round((w.bounds.size.width - W) / 2.0), round(w.bounds.size.height * 0.30 - H / 2.0), W, H);
+    card.layer.cornerRadius = 26;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.clipsToBounds = YES;
+    [ov addSubview:card];
+    UIView *cv = card.contentView;
+    UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, W - 32, 22)];
+    tl.text = title;
+    tl.textAlignment = NSTextAlignmentCenter;
+    tl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    tl.textColor = [UIColor labelColor];
+    [cv addSubview:tl];
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(16, 52, W - 32, 44)];
+    tf.text = text;
+    tf.placeholder = placeholder.length ? placeholder : title;
+    tf.font = [UIFont systemFontOfSize:16];
+    tf.textColor = [UIColor labelColor];
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.returnKeyType = UIReturnKeyDone;
+    tf.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:1 alpha:0.55]; }];
+    tf.layer.cornerRadius = 12;
+    tf.layer.cornerCurve = kCACornerCurveContinuous;
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 44)];
+    tf.leftViewMode = UITextFieldViewModeAlways;
+    WCGTMAlertTarget *tg = [WCGTMAlertTarget shared];
+    tf.delegate = tg;
+    tg.field = tf;
+    [cv addSubview:tf];
+    NSArray *bs = @[@[@"取消", @"cancel"], @[@"确定", @"confirm"]];
+    CGFloat bw = (W - 16 * 2 - 10) / 2.0;
+    for (NSUInteger i = 0; i < bs.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = CGRectMake(16 + i * (bw + 10), H - 16 - 44, bw, 44);
+        [b setTitle:bs[i][0] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:16 weight:i ? UIFontWeightSemibold : UIFontWeightRegular];
+        [b setTitleColor:i ? [UIColor labelColor] : [UIColor secondaryLabelColor] forState:UIControlStateNormal];
+        b.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) { return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:1 alpha:0.45]; }];
+        b.layer.cornerRadius = 22;
+        b.layer.cornerCurve = kCACornerCurveContinuous;
+        [b addTarget:tg action:NSSelectorFromString(bs[i][1]) forControlEvents:UIControlEventTouchUpInside];
+        [cv addSubview:b];
+    }
+    ov.alpha = 0;
+    [w addSubview:ov];
+    gTMAlert = ov;
+    card.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:0 animations:^{ ov.alpha = 1; card.transform = CGAffineTransformIdentity; } completion:nil];
+    [tf becomeFirstResponder];
+}
+// 已触发编辑后找到了输入框：读现在的值，弹我们的框（UIAlertController = 原生弹窗，预填后留给用户）
+static void WCGTMOnField(UIView *f, UIViewController *ev) {
+    NSString *cls = NSStringFromClass([ev class]);
+    if ([ev isKindOfClass:[UIAlertController class]]) {   // 系统弹窗没法公开地点它的按钮：拿掉截图，原生弹窗（微信预填的现在的值）留给用户
+        WCGTMFinish(NO, [NSString stringWithFormat:@"%@.alert", gTMVia ?: @"-"], @"native-alert", NO, nil);
+        return;
+    }
+    gTMStage = 2;
+    gTMField = f; gTMEditVC = ev;
+    gTMOldText = WCGTMFieldText(f);
+    if ([f isFirstResponder]) [f resignFirstResponder];
+    NSString *ph = [f isKindOfClass:[UITextField class]] ? ((UITextField *)f).placeholder : nil;
+    gTMVia = [NSString stringWithFormat:@"%@>%@.%@", gTMVia ?: @"-", cls, NSStringFromClass([f class])];
+    WCGTMShowAlert([gTMAct isEqualToString:@"remark"] ? @"修改备注" : @"我的昵称", gTMOldText, ph);
+}
+// 对当前最上面的页面做一步：1 = 不用再轮询（做完 / 等用户），0 = 等下一页 / 下一次
 static int WCGTMRunOn(UIViewController *top) {
     NSString *act = gTMAct;
     BOOL group = [gTMRoom hasSuffix:@"@chatroom"];
     UITableView *tv = WCGTMTable(top);
     NSString *cls = NSStringFromClass([top class]);
     if ([act isEqualToString:@"remark"]) {
-        if ([top respondsToSelector:@selector(opEditRemarkName)]) { [(id)top performSelector:@selector(opEditRemarkName)]; WCGTMDone(YES, [cls stringByAppendingString:@".opEditRemarkName"]); return 1; }
-        if (group && [top respondsToSelector:@selector(showRemarkEdit)]) { [(id)top performSelector:@selector(showRemarkEdit)]; WCGTMDone(YES, [cls stringByAppendingString:@".showRemarkEdit"]); return 1; }
+        // 有证实过的编辑方法就调（每次流程一次；输入框已经在这页上的话 WCGTMPoll 先找到它，不会走到这里）
+        if (!gTMOpCalled && [top respondsToSelector:@selector(opEditRemarkName)]) { [(id)top performSelector:@selector(opEditRemarkName)]; gTMOpCalled = YES; gTMVia = [NSString stringWithFormat:@"%@%@.opEditRemarkName", gTMVia ? [gTMVia stringByAppendingString:@">"] : @"", cls]; gTMStage = 1; return 0; }
+        if (!gTMOpCalled && group && [top respondsToSelector:@selector(showRemarkEdit)]) { [(id)top performSelector:@selector(showRemarkEdit)]; gTMOpCalled = YES; gTMVia = [cls stringByAppendingString:@".showRemarkEdit"]; gTMStage = 1; return 0; }
+        if (gTMStage == 1) return 0;   // 已触发编辑：等输入框（WCGTMPoll 里找）
         if (gTMTapped == top) return 0;   // 点过这页的行 / 头像，等它推出下一页
         NSIndexPath *ip = nil; NSString *how = nil;
         UITableViewCell *c = tv ? WCGTMFindCell(tv, @[@"备注"], &ip, &how, WCGTMMayScroll(top)) : nil;
-        if (c && WCGTMSelect(tv, ip)) { gTMTapped = top; gTMVia = [NSString stringWithFormat:@"%@.cell(备注,%@)", cls, how]; return 0; }
+        if (c && WCGTMSelect(tv, ip)) { gTMTapped = top; gTMVia = [NSString stringWithFormat:@"%@.cell(备注,%@)", cls, how]; gTMStage = 1; return 0; }
         if (!group && !gTMAvatarTapped) {
             NSString *v = WCGTMTapAvatar(top);
             if (v) { gTMAvatarTapped = YES; gTMTapped = top; gTMVia = [NSString stringWithFormat:@"%@.%@", cls, v]; return 0; }
@@ -193,13 +511,13 @@ static int WCGTMRunOn(UIViewController *top) {
         return 0;
     }
     if ([act isEqualToString:@"nickname"]) {
-        if (!tv) return 0;
+        if (gTMStage == 1 || !tv) return 0;
         NSIndexPath *ip = nil; NSString *how = nil;
         UITableViewCell *c = WCGTMFindCell(tv, @[@"我在本群的昵称", @"我在群里的昵称"], &ip, &how, WCGTMMayScroll(top));
         if (!c) return 0;
-        BOOL ok = WCGTMSelect(tv, ip);
-        WCGTMDone(ok, [NSString stringWithFormat:@"%@.cell(%@)%@", cls, how, ok ? @"" : @"!nodelegate"]);
-        return 1;
+        if (!WCGTMSelect(tv, ip)) { WCGTMFinish(NO, [NSString stringWithFormat:@"%@.cell(%@)", cls, how], @"nodelegate", YES, @"修改失败"); return 1; }
+        gTMTapped = top; gTMVia = [NSString stringWithFormat:@"%@.cell(昵称,%@)", cls, how]; gTMStage = 1;
+        return 0;
     }
     if ([act isEqualToString:@"top"]) {
         if (!tv) return 0;
@@ -208,53 +526,60 @@ static int WCGTMRunOn(UIViewController *top) {
         if (!c) return 0;
         UISwitch *sw = WCGTMSwitchIn(c);
         NSString *via = nil;
-        BOOL ok = NO;
+        BOOL ok = NO, now = NO;
         if (sw) {
-            BOOL now = !sw.isOn;
-            [sw setOn:now animated:YES];
+            now = !sw.isOn;
+            [sw setOn:now animated:NO];
             [sw sendActionsForControlEvents:UIControlEventValueChanged];
             WCGTMSetTop(gTMRoom, now);
             ok = YES; via = [NSString stringWithFormat:@"%@.switch(%@)->%d", cls, how, now];
         } else if ([top respondsToSelector:@selector(onTopSession:)]) {
-            BOOL now = ![gTMTopState[gTMRoom ?: @""] boolValue];
+            now = ![gTMTopState[gTMRoom ?: @""] boolValue];
             ((void (*)(id, SEL, BOOL))objc_msgSend)(top, @selector(onTopSession:), now);
             WCGTMSetTop(gTMRoom, now);
             ok = YES; via = [NSString stringWithFormat:@"%@.onTopSession:%d", cls, now];
         } else via = [cls stringByAppendingString:@".noswitch"];
-        UIViewController *chat = gTMChat;
-        UINavigationController *nav = gTMNav;
-        WCGTMDone(ok, via);
-        if (ok && chat && nav) {
-            __weak UIViewController *wc = chat, *wt = top;
-            __weak UINavigationController *wn = nav;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                @try {
-                    UINavigationController *n = wn; UIViewController *cv = wc;
-                    if (n && cv && n.topViewController == wt && !wt.presentedViewController && [n.viewControllers containsObject:cv]) [n popToViewController:cv animated:YES];
-                } @catch (__unused NSException *e) {}
-            });
-        }
+        if (!ok) { WCGTMFinish(NO, via, @"noswitch", YES, @"置顶失败"); return 1; }
+        NSUInteger gen = gTMGen;
+        gTMStage = 3;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{   // 开关动作先跑完
+            if (gen != gTMGen) return;
+            WCGTMFinish(YES, via, nil, YES, now ? @"已置顶" : @"已取消置顶");
+        });
         return 1;
     }
-    WCGTMDone(NO, @"unknown");
+    WCGTMFinish(NO, nil, @"unknown", YES, nil);
     return 1;
 }
 static void WCGTMPoll(BOOL chain) {
-    if (!gTMAct) return;
+    if (!gTMAct || gTMStage >= 2) return;
+    WCGTMCoverBringFront();
     if (CACurrentMediaTime() > gTMDeadline) {
-        if (gTMVia) WCGTMDone(YES, [gTMVia stringByAppendingString:@"(stay)"]);   // 点了行但没推新页（编辑框直接弹在这页）
-        else WCGTMDone(NO, [NSString stringWithFormat:@"timeout top=%@", gTMNav.topViewController ? NSStringFromClass([gTMNav.topViewController class]) : @"-"]);
+        WCGTMFinish(NO, gTMVia, [NSString stringWithFormat:@"timeout stage=%d top=%@", gTMStage, gTMNav.topViewController ? NSStringFromClass([gTMNav.topViewController class]) : @"-"], YES,
+                    [gTMAct isEqualToString:@"top"] ? @"置顶失败：没找到开关" : @"修改失败：没找到编辑页");
         return;
+    }
+    if (gTMStage == 1) {   // 已触发编辑：找输入框
+        UIViewController *ev = nil;
+        UIView *f = nil;
+        @try { f = WCGTMFindEditField(&ev); } @catch (__unused NSException *e) { f = nil; }
+        if (f && ev) { @try { WCGTMOnField(f, ev); } @catch (NSException *e) { WCGTMFinish(NO, gTMVia, [NSString stringWithFormat:@"EXC %@", e.reason], YES, @"修改失败"); } return; }
     }
     UINavigationController *nav = gTMNav;
     UIViewController *top = nav.topViewController;
     BOOL ready = top && top != gTMChat && nav.viewControllers.count > gTMNavN && !nav.transitionCoordinator && top.isViewLoaded && top.view.window && !top.presentedViewController;
     if (ready) {
         int r = 0;
-        @try { r = WCGTMRunOn(top); } @catch (NSException *e) { WCGTMDone(NO, [NSString stringWithFormat:@"EXC %@", e.reason]); r = 1; }
+        @try { r = WCGTMRunOn(top); } @catch (NSException *e) { WCGTMFinish(NO, gTMVia, [NSString stringWithFormat:@"EXC %@", e.reason], YES, @"操作失败"); r = 1; }
         if (r) return;
+        if (gTMStage == 1) {   // 刚触发编辑（输入框可能就在这页 / 已经弹出来）
+            UIViewController *ev = nil;
+            UIView *f = nil;
+            @try { f = WCGTMFindEditField(&ev); } @catch (__unused NSException *e) { f = nil; }
+            if (f && ev) { @try { WCGTMOnField(f, ev); } @catch (NSException *e) { WCGTMFinish(NO, gTMVia, [NSString stringWithFormat:@"EXC %@", e.reason], YES, @"修改失败"); } return; }
+        }
     }
-    if (chain) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGTMPoll(YES); });
+    if (chain) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGTMPoll(YES); });
 }
 // ChatRoomInfoViewController viewDidAppear:：有待办马上做；顺便看一眼「置顶聊天」开关记状态（只看看得见的行，不翻）
 static IMP gTMOrigInfoAppear = NULL;
@@ -277,7 +602,7 @@ static void WCGTMInfoAppear(UIViewController *self, SEL _cmd, BOOL animated) {
                 break;
             }
         }
-        if (gTMAct) WCGTMPoll(NO);   // 只做一步；0.12 秒那条链照旧在跑
+        if (gTMAct) WCGTMPoll(NO);   // 只做一步；0.1 秒那条链照旧在跑
     } @catch (__unused NSException *e) {}
 }
 static void WCGTMInstallHooks(void) {
@@ -289,17 +614,49 @@ static void WCGTMInstallHooks(void) {
     if (c) gTMOrigInfoAppear = WCGHookOwnOrAdd(c, @selector(viewDidAppear:), (IMP)WCGTMInfoAppear, &how);
     if (!gTMOrigInfoAppear) WCGDiagLog([NSString stringWithFormat:@"title menu hook fail cls=%@ how=%@", c ? @"ChatRoomInfoViewController" : @"(none)", how ?: @"-"]);
 }
+// 0.1-4：一次性：仓库里已引用过的联系人 / 群 / 会话类上名字相关的方法名（只读名字）
+static void WCGTMApiDump(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSMutableString *m = [NSMutableString stringWithString:@"title api dump"];
+    for (NSString *cn in @[@"CContactMgr", @"CGroupMgr", @"ChatRoomMgr", @"CChatRoomMgr", @"MainSessionMgr", @"CContact", @"ChatRoomInfoViewController", @"ContactSettingViewController"]) {
+        Class c = NSClassFromString(cn);
+        if (!c) { [m appendFormat:@" | %@=(none)", cn]; continue; }
+        NSMutableArray *names = [NSMutableArray array];
+        for (int meta = 0; meta < 2; meta++) {
+            unsigned int n = 0;
+            Method *ml = class_copyMethodList(meta ? object_getClass(c) : c, &n);
+            for (unsigned int i = 0; i < n; i++) {
+                NSString *s = NSStringFromSelector(method_getName(ml[i]));
+                NSString *l = s.lowercaseString;
+                if ([l containsString:@"remark"] || [l containsString:@"displayname"] || [l containsString:@"nickname"] || [s containsString:@"Top"])
+                    [names addObject:meta ? [@"+" stringByAppendingString:s] : s];
+            }
+            if (ml) free(ml);
+        }
+        [names sortUsingSelector:@selector(compare:)];
+        if (names.count > 60) names = [[names subarrayWithRange:NSMakeRange(0, 60)] mutableCopy];
+        [m appendFormat:@" | %@(%lu): %@", cn, (unsigned long)names.count, [names componentsJoinedByString:@" "]];
+        if (m.length > 3500) break;
+    }
+    WCGDiagLog(m.length > 3600 ? [m substringToIndex:3600] : m);
+}
 static void WCGTMStart(NSString *act, UIViewController *chat, NSString *room) {
-    if (gTMAct) WCGTMDone(NO, @"superseded");
+    if (gTMAct) WCGTMFinish(NO, gTMVia, @"superseded", YES, nil);
     WCGTMInstallHooks();
     UINavigationController *nav = chat.navigationController;
-    if (!chat || !nav) { gTMAct = act; WCGTMDone(NO, @"nonav"); WCGShowToast(@"没找到聊天页导航"); return; }
+    if (!chat || !nav) { gTMAct = act; WCGTMFinish(NO, nil, @"nonav", NO, @"没找到聊天页导航"); return; }
     gTMAct = act; gTMRoom = room; gTMChat = chat; gTMNav = nav; gTMVia = nil; gTMTapped = nil; gTMAvatarTapped = NO;
-    gTMDeadline = CACurrentMediaTime() + 5.0;
+    gTMStage = 0; gTMEditVC = nil; gTMField = nil; gTMOldText = nil; gTMOpCalled = NO;
+    gTMDeadline = CACurrentMediaTime() + 6.0;
     gTMNavN = nav.viewControllers.count;
-    NSString *via = WCGChatFireMore(chat);
-    if (!via) { WCGTMDone(NO, @"nomore"); WCGShowToast(@"没找到右上角「…」"); return; }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGTMPoll(YES); });
+    [chat.view endEditing:YES];
+    WCGTMCoverOn(chat);   // 截图盖住，之后的页面切换都在下面
+    NSString *via = nil;
+    @try { via = WCGChatFireMore(chat); } @catch (__unused NSException *e) { via = nil; }
+    if (!via) { WCGTMFinish(NO, nil, @"nomore", YES, @"没找到右上角「…」"); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGTMPoll(YES); });
 }
 
 @interface WCGTitleMenuCtl : NSObject <UIGestureRecognizerDelegate>
@@ -324,8 +681,10 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
     NSString *item = b.accessibilityIdentifier ?: @"?";
     UIViewController *chat = self.chat;
     NSString *room = self.room;
-    [self dismiss];
-    @try { WCGTMStart(item, chat, room); } @catch (NSException *e) { WCGTMDone(NO, [NSString stringWithFormat:@"EXC %@", e.reason]); }
+    UIView *ov = self.overlay;
+    self.overlay = nil;
+    [ov removeFromSuperview];   // 0.1-4：马上拿掉（下一步要截图，不能把菜单拍进去）
+    @try { WCGTMStart(item, chat, room); } @catch (NSException *e) { WCGTMFinish(NO, nil, [NSString stringWithFormat:@"EXC %@", e.reason], YES, @"操作失败"); }
 }
 - (void)onLongPress:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan || !WCGTitleMenuEnabled()) return;
@@ -353,7 +712,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
         [bgBtn addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
         [ov addSubview:bgBtn];
         NSMutableArray *items = [NSMutableArray arrayWithObject:@[@"remark", @"修改备注", @"pencil"]];
-        if (group) [items addObject:@[@"nickname", @"修改我的群昵称", @"person.text.rectangle"]];
+        if (group) [items addObject:@[@"nickname", @"我的昵称", @"person.text.rectangle"]];   // 0.1-4：改名
         BOOL topOn = room.length && [gTMTopState[room] boolValue];   // 0.1-3a：知道已置顶 = 取消置顶
         [items addObject:topOn ? @[@"top", @"取消置顶", @"pin.slash"] : @[@"top", @"置顶聊天", @"pin"]];
         const CGFloat rowH = 48, W = 220;
@@ -392,6 +751,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
         panel.transform = CGAffineTransformMakeScale(0.9, 0.9);
         [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:0 animations:^{ ov.alpha = 1; panel.transform = CGAffineTransformIdentity; } completion:nil];
         self.overlay = ov;
+        WCGTMApiDump();   // 0.1-4：一次性
         static int on = 0;
         if (on++ < 20) WCGDiagLog([NSString stringWithFormat:@"title menu show room=%@ items=%lu", room ?: @"-", (unsigned long)items.count]);
     } @catch (__unused NSException *e) {}

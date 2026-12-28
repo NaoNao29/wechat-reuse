@@ -812,6 +812,87 @@ static void WCGQuoteThumbStyle(UIView *cell, UIView *refer, BOOL on) {
     WCGDiagOnChange([NSString stringWithFormat:@"quote thumb r=%.0f border=%lu bg=%lu sub=%lu cls=%@", rad, (unsigned long)nBorder, (unsigned long)nBg, (unsigned long)nSub, NSStringFromClass([th class])],
                     [NSString stringWithFormat:@"quote thumb r=%.0f border=%lu bg=%lu sub=%lu cls=%@ thumb=%@ refer=%@ qr=%.0f", rad, (unsigned long)nBorder, (unsigned long)nBg, (unsigned long)nSub, NSStringFromClass([th class]), NSStringFromCGRect(tf), NSStringFromCGSize(rz), qr]);
 }
+// ================= 0.1-4 第 3 项：引用块圆角跟着尺寸走 =================
+// 设备反馈：进聊天页第一次显示时引用块（MMInputMsgReferView，tag 70 / 75 / 50 的样式）圆角不对，滑出去再回来才对。
+// 原因：圆角只在消息 cell 布局时按引用块「当时」的高算，之后微信再改引用块尺寸（首屏常见），cell 不一定再布局。
+// 现在：第一次见到引用块时，在它的真实类上装 layoutSubviews / setFrame:（WCGHookOwnOrAdd，加上去的调原实现时每次现查父类），
+//   每次尺寸变了 / 自己布局时重算 r = min(气泡圆角, 高 / 2)：引用块圆角开着（tag 50）→ 引用块 + 铺满它的子视图；
+//   玻璃（9494）铺满 + 同一个 r；缩略图（0.1-2w 记过状态的）同心圆角按新尺寸重算。值一样不写。
+// 诊断 `quote radius hook cls= how=`（一次）、`quote radius fix h= r=`（第一次真改了值时一次）。
+static Class gWCGQRCls = Nil;
+static IMP gWCGQROrig[2]; static BOOL gWCGQRAdd[2];   // 0 layoutSubviews 1 setFrame:
+static IMP WCGQROrig(int i, SEL s) { return gWCGQRAdd[i] ? class_getMethodImplementation(class_getSuperclass(gWCGQRCls), s) : gWCGQROrig[i]; }
+static BOOL WCGQRSet(CALayer *l, CGFloat r) {
+    BOOL ch = NO;
+    if (fabs(l.cornerRadius - r) > 0.01) { l.cornerRadius = r; ch = YES; }
+    if (![l.cornerCurve isEqualToString:kCACornerCurveContinuous]) l.cornerCurve = kCACornerCurveContinuous;
+    return ch;
+}
+static void WCGQuoteRadiusFix(UIView *refer) {
+    BOOL roundOn = WCGQuoteRoundEnabled(), glassOn = WCGQuoteGlassEnabled(), uniOn = WCGQuoteUniformEnabled();
+    if ((!roundOn && !glassOn && !uniOn) || !refer.window) return;
+    CGSize rz = refer.bounds.size;
+    if (rz.height < 4 || rz.width < 4) return;
+    CGFloat qr = MIN(WCGBubbleCornerRadius(), rz.height / 2.0);
+    NSUInteger n = 0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (roundOn) {
+        if (WCGQRSet(refer.layer, qr)) n++;
+        if (!refer.layer.masksToBounds) refer.layer.masksToBounds = YES;
+    }
+    for (UIView *sub in refer.subviews) {
+        BOOL full = sub.bounds.size.width >= rz.width - 2 && sub.bounds.size.height >= rz.height - 2;
+        if (sub.tag == kWCGTagQuoteGlass) {
+            if (glassOn) {
+                WCGSetFrameIfNeeded(sub, refer.bounds);
+                if (WCGQRSet(sub.layer, qr)) n++;
+            }
+            continue;
+        }
+        if (roundOn && full && sub.tag != kWCGTagQuoteOwnText) {
+            if (WCGQRSet(sub.layer, qr)) n++;
+            if (!sub.layer.masksToBounds) sub.layer.masksToBounds = YES;
+        }
+    }
+    NSDictionary *st = objc_getAssociatedObject(refer, &kWCGQTStateKey);
+    UIView *th = [(WCGWeakBox *)st[@"th"] view];
+    if ((glassOn || uniOn) && th && [th isDescendantOfView:refer]) {
+        CGRect tf = [th convertRect:th.bounds toView:refer];
+        CGFloat inset = MAX(0, MIN(MIN(CGRectGetMinY(tf), rz.height - CGRectGetMaxY(tf)), rz.width - CGRectGetMaxX(tf)));
+        CGFloat rad = MIN(MAX(4, qr - inset), MIN(tf.size.width, tf.size.height) / 2.0);
+        if (WCGQRSet(th.layer, rad)) n++;
+        for (UIView *c in th.subviews) if (c.frame.size.width >= th.bounds.size.width - 4 && c.frame.size.height >= th.bounds.size.height - 4) { if (WCGQRSet(c.layer, rad)) n++; }
+    }
+    [CATransaction commit];
+    if (n) WCGDiagOnChange(@"quote radius fix", [NSString stringWithFormat:@"quote radius fix h=%.1f r=%.1f n=%lu round=%d glass=%d uni=%d", rz.height, qr, (unsigned long)n, roundOn, glassOn, uniOn]);
+}
+static void WCGQRLayout(UIView *self, SEL _cmd) {
+    ((void (*)(id, SEL))WCGQROrig(0, _cmd))(self, _cmd);
+    if (gWCGQRCls && [self isKindOfClass:gWCGQRCls]) { @try { WCGQuoteRadiusFix(self); } @catch (__unused NSException *e) {} }
+}
+static void WCGQRSetFrame(UIView *self, SEL _cmd, CGRect f) {
+    CGSize old = self.bounds.size;
+    ((void (*)(id, SEL, CGRect))WCGQROrig(1, _cmd))(self, _cmd, f);
+    if (gWCGQRCls && (fabs(old.width - f.size.width) > 0.5 || fabs(old.height - f.size.height) > 0.5) && [self isKindOfClass:gWCGQRCls]) { @try { WCGQuoteRadiusFix(self); } @catch (__unused NSException *e) {} }
+}
+void WCGQuoteReferRadiusHook(UIView *refer) {
+    static int st = 0;   // 0 没装 1 装好 -1 装不上
+    if (!refer) return;
+    if (st == 0) {
+        Class c = object_getClass(refer);
+        if (!WCGClassNameHas(c, @"Refer", NSCaseInsensitiveSearch)) return;
+        gWCGQRCls = c;
+        NSString *h0 = nil, *h1 = nil;
+        gWCGQROrig[0] = WCGHookOwnOrAdd(c, @selector(layoutSubviews), (IMP)WCGQRLayout, &h0);
+        gWCGQRAdd[0] = [h0 isEqualToString:@"add"];
+        gWCGQROrig[1] = WCGHookOwnOrAdd(c, @selector(setFrame:), (IMP)WCGQRSetFrame, &h1);
+        gWCGQRAdd[1] = [h1 isEqualToString:@"add"];
+        st = (gWCGQROrig[0] || gWCGQROrig[1]) ? 1 : -1;
+        WCGDiagLog([NSString stringWithFormat:@"quote radius hook cls=%@ how=%@,%@", NSStringFromClass(c), h0 ?: @"-", h1 ?: @"-"]);
+    }
+    if (st > 0 && [refer isKindOfClass:gWCGQRCls]) { @try { WCGQuoteRadiusFix(refer); } @catch (__unused NSException *e) {} }
+}
 // ================= 入口（CommonMessageCellView layoutSubviews）=================
 void WCGQuoteDecorApply(UIView *cell) {
     BOOL glassOn = WCGQuoteGlassEnabled(), arrowOn = WCGQuoteArrowEnabled();
@@ -832,4 +913,5 @@ void WCGQuoteDecorApply(UIView *cell) {
     if (glassOn) { @try { WCGQuoteGlassApply(cell, refer); } @catch (__unused NSException *e) {} }
     @try { WCGQuoteThumbStyle(cell, refer, glassOn || uniOn); } @catch (__unused NSException *e) {}   // 0.1-2w 第 4 项
     [CATransaction commit];
+    if (refer) WCGQuoteReferRadiusHook(refer);   // 0.1-4 第 3 项：装尺寸钩子 + 按现在的尺寸再核一遍
 }

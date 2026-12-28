@@ -792,6 +792,14 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 }
 
 %hook MMInputToolView
+// 0.1-4 第 1 项：「加号向上弹出菜单」开着时，单击加号（sender = 加号）不展开微信底部功能面板，改弹我们的菜单（src/PlusMenu.xm）。
+//   关着 / sender 不是加号（微信自己内部调）/ 我们自己要调原方法（读面板、兜底）时照旧。
+- (void)onAttachmentModeChangeButtonClicked:(id)sender {
+    BOOL mine = NO;
+    @try { mine = WCGPlusMenuIntercept(self, sender); } @catch (__unused NSException *e) { mine = NO; }
+    if (mine) return;
+    %orig;
+}
 - (void)didMoveToWindow {
     %orig;
     @try {
@@ -921,6 +929,9 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     } @catch (__unused NSException *e) {}
 }
 - (BOOL)becomeFirstResponder {
+    BOOL block = NO;
+    @try { block = WCGTitleMenuBlocksFocus(self); } @catch (__unused NSException *e) {}   // 0.1-4：长按标题菜单无感改名期间微信输入框不抢焦点
+    if (block) return NO;
     BOOL r = %orig;
     @try {
         if (r) WCGSmoothCursorSetupForInputView(self);
@@ -938,7 +949,7 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 }
 - (BOOL)becomeFirstResponder {
     BOOL block = NO;   // 0.0-8 A8
-    @try { block = WCGSearchFocusHeld(self) || WCGSearchOwnBlocksNative(self); } @catch (__unused NSException *e) {}   // r18：动画完了在 openDone 里再聚焦；r21
+    @try { block = WCGSearchFocusHeld(self) || WCGSearchOwnBlocksNative(self) || WCGTitleMenuBlocksFocus(self); } @catch (__unused NSException *e) {}   // r18：动画完了在 openDone 里再聚焦；r21；0.1-4 长按标题菜单无感改名
     if (block) return NO;
     BOOL r = %orig;
     @try {

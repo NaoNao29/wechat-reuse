@@ -20,6 +20,7 @@ CFTimeInterval gWCGCardLayoutAt = 0;   // 0.0-8 B2：卡片显示时任何表格
 CFTimeInterval gWCGSearchResultTapAt = 0;
 %hook UINavigationController
 - (void)pushViewController:(UIViewController *)vc animated:(BOOL)animated {
+    if (animated && WCGTitleMenuQuietNav()) { [self pushViewController:vc animated:NO]; return; }   // 0.1-4：长按标题菜单无感流程（截图盖着）里推页不带动画
     UIViewController *sheetVC = gWCGSearchSheetVC;
     if (sheetVC && sheetVC.view.window && vc) {
         BOOL inCard = self == sheetVC || [self.view isDescendantOfView:sheetVC.view] || (gWCGSearchSubVC && [self.view isDescendantOfView:gWCGSearchSubVC.view]);
