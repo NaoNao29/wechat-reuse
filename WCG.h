@@ -324,6 +324,23 @@ void WCGPressAnimSetScale(UIView *trigger, CGFloat scale);   // 0.1-4e：按下�
 BOOL WCGPressAnimInstalled(UIView *trigger);
 void WCGPressPulse(UIView *v, CGFloat scale);              // 0.1-4e：来源按一下（缩 → 弹簧回，只加动画）
 UIVisualEffectView *WCGMakeGlassContainer(CGFloat spacing); // 0.1-4e：iOS 26 UIGlassContainerEffect 容器（没有 = nil）
+void WCGPressAnimNoHighlight(UIView *t);                  // 0.1-4f：这个目标没有自己的玻璃时不加白层
+// 0.1-4f：真玻璃融合（菜单玻璃放进来源所在的常驻容器）：解裁剪链 / 扩容器 / 淡掉盖住菜单的兄弟视图；关时全部换回
+@interface WCGFusion : NSObject
+@property (nonatomic, weak) UIVisualEffectView *ctr;
+@property (nonatomic) CGRect frame0;
+@property (nonatomic) BOOL grew, closed;
+@property (nonatomic) NSUInteger clipFixed;
+@property (nonatomic, strong) NSHashTable *clips;
+@property (nonatomic, strong) NSMapTable *fades;
+@end
+WCGFusion *WCGFusionOpen(UIView *content, UIView *root, CGRect menuInRoot, NSString **why);
+void WCGFusionClose(WCGFusion *f);
+BOOL WCGFusionActive(UIView *ctr);
+BOOL WCGFusionFaded(UIView *v);   // 融合时我们淡掉的（找微信视图时当看得见）
+static const CGFloat kWCGBarGlassSpacing = 4;   // 0.1-4f：常驻导航栏 / 底栏玻璃容器的融合距离（平时各自分开，靠近 / 菜单才融）
+UIView *WCGChatNavTitleGlass(UIView *pill);    // 0.1-4f：标题胶囊的玻璃（容器模式在导航容器里）
+UIView *WCGInputGlassFor(UIView *v);            // 0.1-4f：输入栏按钮后面我们的玻璃（没有 = nil）
 UIVisualEffect *WCGSearchPanelGlassEffect(void);
 NSUInteger WCGSearchPanelGlassApply(UIView *v);
 void WCGPushSettingsPage(UIViewController *fromVC);

@@ -119,6 +119,7 @@ static void WCGPillRestore(UIView *pill) {
     WCGPillTintRestore(pill, sv);   // 0.1-2x
     objc_setAssociatedObject(pill, &kWCGPillSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+static char kWCGPillInnerKey;   // 0.1-4f：容器上：里面的玻璃
 static void WCGPillStyle(UIView *textView) {
     if (!textView.window) return;
     UIView *pill = WCGPillHost(textView);
@@ -144,20 +145,33 @@ static void WCGPillStyle(UIView *textView) {
             c.hidden = YES; [saved[@"hid"] addObject:c];
         }
     }
-    UIVisualEffectView *gv = nil;
-    for (UIView *c in pill.subviews) if (c.tag == kWCGTagPillGlass && [c isKindOfClass:[UIVisualEffectView class]]) gv = (UIVisualEffectView *)c;
+    // 0.1-4f 第 2 项：胶囊玻璃放进自己的 UIGlassContainerEffect 容器（容器带 tag 9477 在胶囊最底下、frame = 胶囊 bounds；玻璃在容器里跟着撑满）。
+    //   这个胶囊（MMEdgeTipsView 那一块）和底栏不在同一支视图树里，放不进底栏容器 → 自己一个。没有容器 = 原来的（玻璃本身带 9477）。不要 0.5pt 描边。
+    UIView *host = nil;
+    for (UIView *c in pill.subviews) if (c.tag == kWCGTagPillGlass && [c isKindOfClass:[UIVisualEffectView class]]) host = c;
+    UIVisualEffectView *gv = host ? (objc_getAssociatedObject(host, &kWCGPillInnerKey) ?: (UIVisualEffectView *)host) : nil;
     BOOL created = NO;
-    if (!gv) {
+    if (!host) {
         gv = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
-        gv.tag = kWCGTagPillGlass; gv.userInteractionEnabled = NO; gv.clipsToBounds = YES;
+        gv.userInteractionEnabled = NO; gv.clipsToBounds = YES;
         gv.layer.cornerCurve = kCACornerCurveContinuous;
-        gv.layer.borderWidth = 0.5;
-        gv.layer.borderColor = WCGSearchTileBorder().CGColor;
         gv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [pill insertSubview:gv atIndex:0];
+        UIVisualEffectView *ctr = WCGMakeGlassContainer(kWCGBarGlassSpacing);
+        if (ctr) {
+            ctr.tag = kWCGTagPillGlass; ctr.userInteractionEnabled = NO; ctr.clipsToBounds = NO;
+            ctr.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            ctr.frame = pill.bounds;
+            gv.frame = ctr.bounds;
+            [ctr.contentView addSubview:gv];
+            objc_setAssociatedObject(ctr, &kWCGPillInnerKey, gv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            host = ctr;
+        } else { gv.tag = kWCGTagPillGlass; host = gv; }
+        [pill insertSubview:host atIndex:0];
         created = YES;
-    } else if (pill.subviews.firstObject != gv) [pill sendSubviewToBack:gv];
-    WCGSetFrameIfNeeded(gv, pill.bounds);
+        WCGDiagOnChange(@"chat glass ctr pill", [NSString stringWithFormat:@"chat glass ctr pill=%d", host != gv]);
+    } else if (pill.subviews.firstObject != host) [pill sendSubviewToBack:host];
+    if (host != gv) { WCGSetFrameIfNeeded(host, pill.bounds); if (!CGRectEqualToRect(gv.frame, host.bounds)) gv.frame = host.bounds; }
+    if (host == gv) WCGSetFrameIfNeeded(gv, pill.bounds);
     @try { WCGPillTint(pill, saved); } @catch (__unused NSException *e) {}   // 0.1-2x
     WCGTopPillContentChanged(pill);   // 0.1-3c：顶部「N条新消息」按钮（不是它 = 什么都不做）
     WCGStackPillContentChanged(pill);   // 0.1-3b：字体 / 字换了 → 右侧一列里的新消息胶囊重量宽（不是它 = 什么都不做）
@@ -203,7 +217,7 @@ static void WCGPillSoon(UIView *textView) {
     %orig;
     // 胶囊按钮重排（尺寸变了）时玻璃跟着
     @try { if (objc_getAssociatedObject(self, &kWCGPillSavedKey)) {
-        for (UIView *g in self.subviews) if (g.tag == kWCGTagPillGlass) { WCGSetFrameIfNeeded(g, self.bounds); CGFloat cr = self.bounds.size.height / 2.0; if (g.layer.cornerRadius != cr) g.layer.cornerRadius = cr; }   // 0.1-2n：值一样不写
+        for (UIView *g in self.subviews) if (g.tag == kWCGTagPillGlass) { WCGSetFrameIfNeeded(g, self.bounds); CGFloat cr = self.bounds.size.height / 2.0; UIView *in = objc_getAssociatedObject(g, &kWCGPillInnerKey); UIView *rg = in ?: g; if (rg.layer.cornerRadius != cr) rg.layer.cornerRadius = cr; }   // 0.1-2n：值一样不写
     } } @catch (__unused NSException *e) {}
 }
 %end

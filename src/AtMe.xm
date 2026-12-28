@@ -43,6 +43,75 @@ BOOL WCGAtMeEnabled(void) { WCG_PREF_CACHED(BOOL, WCGAtMeRead()); }
 @property (nonatomic, assign) CGFloat pillW;
 @end
 NSMutableSet<NSNumber *> *gWCGAtMeHandled = nil;   // 进程内：处理过的 @我 消息 svrId
+// 0.1-4f 第 4 项：已处理的 svrId 按群存进 NSUserDefaults（WCGlowAtMeHandled：群 id → svrId 数组，每群留最新 300 个；最多 100 个群，
+//   WCGlowAtMeHandledOrder 记最近用过的顺序，超了丢最久没用的）。进这个群第一次扫描时读进内存集合（`atme handled loaded room= n=`，变了才记）；
+//   标记时加进内存并在 1 秒后合并写一次。重启微信后点过 / 看过的 @ 不再出来。
+static NSString *const kWCGAtMeHandledKey = @"WCGlowAtMeHandled";
+static NSString *const kWCGAtMeHandledOrderKey = @"WCGlowAtMeHandledOrder";
+static NSMutableDictionary<NSString *, NSMutableArray *> *gWCGAtMeStore = nil;   // 群 → svrId（老 → 新）
+static NSMutableArray<NSString *> *gWCGAtMeOrder = nil;                           // 最久 → 最近
+static NSMutableSet<NSString *> *gWCGAtMeLoadedRooms = nil;
+static BOOL gWCGAtMeSaveQueued = NO;
+static void WCGAtMeStoreInit(void) {
+    if (gWCGAtMeStore) return;
+    gWCGAtMeStore = [NSMutableDictionary dictionary];
+    gWCGAtMeOrder = [NSMutableArray array];
+    gWCGAtMeLoadedRooms = [NSMutableSet set];
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSDictionary *saved = [d objectForKey:kWCGAtMeHandledKey];
+    if ([saved isKindOfClass:[NSDictionary class]]) for (NSString *k in saved) {
+        NSArray *a = saved[k];
+        if (![k isKindOfClass:[NSString class]] || ![a isKindOfClass:[NSArray class]]) continue;
+        NSMutableArray *m = [NSMutableArray array];
+        for (id x in a) if ([x isKindOfClass:[NSNumber class]]) [m addObject:x];
+        gWCGAtMeStore[k] = m;
+    }
+    NSArray *ord = [d objectForKey:kWCGAtMeHandledOrderKey];
+    if ([ord isKindOfClass:[NSArray class]]) for (id k in ord) if ([k isKindOfClass:[NSString class]] && gWCGAtMeStore[k] && ![gWCGAtMeOrder containsObject:k]) [gWCGAtMeOrder addObject:k];
+    for (NSString *k in gWCGAtMeStore) if (![gWCGAtMeOrder containsObject:k]) [gWCGAtMeOrder insertObject:k atIndex:0];
+}
+static void WCGAtMeSaveSoon(void) {
+    if (gWCGAtMeSaveQueued) return;
+    gWCGAtMeSaveQueued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        gWCGAtMeSaveQueued = NO;
+        @try {
+            while (gWCGAtMeOrder.count > 100) { [gWCGAtMeStore removeObjectForKey:gWCGAtMeOrder[0]]; [gWCGAtMeOrder removeObjectAtIndex:0]; }
+            NSMutableDictionary *out = [NSMutableDictionary dictionary];
+            for (NSString *k in gWCGAtMeStore) out[k] = [gWCGAtMeStore[k] copy];
+            NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+            [d setObject:out forKey:kWCGAtMeHandledKey];
+            [d setObject:[gWCGAtMeOrder copy] forKey:kWCGAtMeHandledOrderKey];
+        } @catch (__unused NSException *e) {}
+    });
+}
+// 进群第一次：存着的 svrId 读进内存集合
+static void WCGAtMeLoadRoom(NSString *room) {
+    if (!room.length) return;
+    WCGAtMeStoreInit();
+    if ([gWCGAtMeLoadedRooms containsObject:room]) return;
+    [gWCGAtMeLoadedRooms addObject:room];
+    if (!gWCGAtMeHandled) gWCGAtMeHandled = [NSMutableSet set];
+    NSArray *a = gWCGAtMeStore[room];
+    if (a.count) [gWCGAtMeHandled addObjectsFromArray:a];
+    if (WCGDiagChanged([@"atme.loaded." stringByAppendingString:room], [NSString stringWithFormat:@"%lu", (unsigned long)a.count]))
+        WCGDiagLog([NSString stringWithFormat:@"atme handled loaded room=%@ n=%lu", room, (unsigned long)a.count]);
+}
+static void WCGAtMeMarkHandled(NSString *room, NSNumber *svr) {
+    if (!svr) return;
+    if (!gWCGAtMeHandled) gWCGAtMeHandled = [NSMutableSet set];
+    if ([gWCGAtMeHandled containsObject:svr]) return;
+    [gWCGAtMeHandled addObject:svr];
+    if (!room.length) return;
+    WCGAtMeStoreInit();
+    NSMutableArray *a = gWCGAtMeStore[room];
+    if (!a) { a = [NSMutableArray array]; gWCGAtMeStore[room] = a; }
+    if (![a containsObject:svr]) [a addObject:svr];
+    if (a.count > 300) [a removeObjectsInRange:NSMakeRange(0, a.count - 300)];
+    [gWCGAtMeOrder removeObject:room];
+    [gWCGAtMeOrder addObject:room];
+    WCGAtMeSaveSoon();
+}
 @implementation WCGAtMeState
 - (void)wcgPillTap {
     [self wcgJump];
@@ -61,7 +130,7 @@ NSMutableSet<NSNumber *> *gWCGAtMeHandled = nil;   // 进程内：处理过的 @
         if (!target) return;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         if (!self.hasSaved) { self.hasSaved = YES; self.saved = tv.contentOffset; }
-        [gWCGAtMeHandled addObject:target[@"s"]];
+        WCGAtMeMarkHandled(self.room, target[@"s"]);   // 0.1-4f：存下来
         long long svr = [target[@"s"] longLongValue];
         NSIndexPath *ip = WCGChatRowForSvrId(vc, tv, svr);
         static int nj = 0;
@@ -275,7 +344,7 @@ static void WCGAtMeMarkSeen(WCGAtMeState *st) {
         if (!w) continue;
         long long svr = 0;
         @try { svr = [[w valueForKey:@"m_n64MesSvrID"] longLongValue]; } @catch (__unused NSException *e) { svr = 0; }
-        if (svr && [want containsObject:@(svr)]) [gWCGAtMeHandled addObject:@(svr)];
+        if (svr && [want containsObject:@(svr)]) WCGAtMeMarkHandled(st.room, @(svr));   // 0.1-4f：存下来
     }
 }
 
@@ -299,6 +368,7 @@ void WCGAtMeLayout(UIViewController *vc, UITableView *tv, CGFloat bottomY, CGFlo
     st.table = tv;
     UIView *iv = vc.view;
     CFTimeInterval now = CACurrentMediaTime();
+    @try { WCGAtMeLoadRoom(st.room); } @catch (__unused NSException *e) {}   // 0.1-4f：一个群只读一次
     if (now - st.scanAt >= 0.5) { st.scanAt = now; @try { WCGAtMeScan(st); } @catch (__unused NSException *e) {} }
     if (now - st.seenAt >= 0.3) { st.seenAt = now; @try { WCGAtMeMarkSeen(st); } @catch (__unused NSException *e) {} }
     NSDictionary *newest = nil;

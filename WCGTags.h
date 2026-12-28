@@ -50,7 +50,8 @@ enum {
     kWCGTagPrevGlass          = 9472,   // 右滑时重建的上一页玻璃层
     kWCGTagInputBtnGlass      = 9473,   // 卡片聊天页输入栏按钮后的圆玻璃
     kWCGTagInputFieldGlass    = 9474,   // 卡片聊天页输入框后的胶囊玻璃
-    kWCGTagInputExpandGlass   = 9475,   // 0.1-2k：输入栏左边「⤢」全屏输入按钮后的小圆玻璃（32pt）
+    kWCGTagInputExpandGlass   = 9475,
+    kWCGTagBottomGlassCtr     = 9478,   // 0.1-4f：聊天页底栏我们所有玻璃（输入框 / 按钮 / ⤢）的常驻 UIGlassContainerEffect 容器（在跳过区间里）   // 0.1-2k：输入栏左边「⤢」全屏输入按钮后的小圆玻璃（32pt）
     kWCGTagNoteNative         = 9476,   // 笔记原生滚动视图
     kWCGTagPillGlass          = 9477,   // 新消息胶囊玻璃
     kWCGTagNavGlass           = 9481,   // 0.1-0：聊天页液态玻璃：导航栏按钮 / 标题后面的玻璃（在所有跳过区间之外）；0.1-1 起不再创建（导航栏整个藏掉）
@@ -85,7 +86,8 @@ enum {
     kWCGTagMenuGhost          = 9513,   // 0.1-4b：消息菜单收起时的弹簧动画替身（菜单的快照，加在主窗口上，动画完拿掉）
     kWCGTagShotBubble         = 9515,   // 0.1-4e：长按截图发送（tag 86）：⊕ 菜单左上方的最近截图玻璃气泡（加在加号菜单层里）
     kWCGTagShotOrig           = 9516,   // 0.1-4e：同上，气泡右边的「原图」玻璃胶囊
-    kWCGTagMsgMenuSrcProxy    = 9517,   // 0.1-4e：消息菜单出现时盖在菜单上面的那条消息快照（菜单从它下面出来，动画完拿掉）
+    kWCGTagMsgMenuSrcProxy    = 9517,
+    kWCGTagNavGlassCtr        = 9518,   // 0.1-4f：聊天页顶栏（‹ / 标题胶囊 / 右胶囊）玻璃的常驻 UIGlassContainerEffect 容器（在 9482 浮层里最底下）   // 0.1-4e：消息菜单出现时盖在菜单上面的那条消息快照（菜单从它下面出来，动画完拿掉）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

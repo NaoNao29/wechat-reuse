@@ -358,6 +358,8 @@ static void WCGCGBarTreeDump(UIView *bar, UIViewController *vc) {
 @property (nonatomic, assign) CGFloat marqueeDist;
 @property (nonatomic, strong) UIView *rightCap;               // 0.1-2c：🔍 和 … 合成一个玻璃胶囊（容器，两个按钮在里面左右各一半）
 @property (nonatomic, strong) UIVisualEffectView *rightGlass;
+@property (nonatomic, strong) UIVisualEffectView *navCtr;     // 0.1-4f 第 2 项：‹ / 标题胶囊 / 右胶囊的玻璃都在这个常驻 UIGlassContainerEffect 容器里（没有 = nil，玻璃留在各自按钮里）
+@property (nonatomic, strong) UIVisualEffectView *backGlass;
 @end
 static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov);
 static void WCGCGMoreAvatarApply(WCGCGOverlay *ov);   // 0.1-2i 第 6 项
@@ -539,6 +541,34 @@ static UIButton *WCGCGCircle(NSString *sym, SEL act) {
     [b addTarget:[WCGCGActions shared] action:act forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
+// 0.1-4f 第 2 项：容器模式下每块玻璃跟着自己的按钮（bounds + center，按下缩放的 transform 不受影响；hidden / alpha 同步）
+static void WCGCGGlassSync(WCGCGOverlay *ov) {
+    UIVisualEffectView *c = ov.navCtr;
+    if (!c) return;
+    if (c.superview != ov) { [ov insertSubview:c atIndex:0]; }
+    else if (ov.subviews.firstObject != c) [ov sendSubviewToBack:c];
+    if (!WCGFusionActive(c)) WCGSetFrameIfNeeded(c, ov.bounds);
+    UIView *host = c.contentView;
+    NSArray *pairs = @[@[ov.back ?: [NSNull null], ov.backGlass ?: [NSNull null]], @[ov.titlePill ?: [NSNull null], ov.titleGlass ?: [NSNull null]], @[ov.rightCap ?: [NSNull null], ov.rightGlass ?: [NSNull null]]];
+    for (NSArray *pr in pairs) {
+        UIView *ctl = pr[0], *g = pr[1];
+        if (![ctl isKindOfClass:[UIView class]] || ![g isKindOfClass:[UIView class]] || g.superview != host) continue;
+        CGSize z = ctl.bounds.size;
+        CGPoint cc = [ov convertPoint:ctl.center toView:host];
+        CGRect b = CGRectMake(0, 0, z.width, z.height);
+        if (!CGRectEqualToRect(g.bounds, b)) g.bounds = b;
+        if (fabs(g.center.x - cc.x) > 0.25 || fabs(g.center.y - cc.y) > 0.25) g.center = cc;
+        CGFloat r = MIN(z.width, z.height) / 2.0;
+        if (fabs(g.layer.cornerRadius - r) > 0.1) g.layer.cornerRadius = r;
+        BOOL hid = ctl.hidden;
+        if (g.hidden != hid) g.hidden = hid;
+        if (fabs(g.alpha - ctl.alpha) > 0.001) g.alpha = ctl.alpha;
+    }
+}
+UIView *WCGChatNavTitleGlass(UIView *pill) {
+    for (UIView *x = pill.superview; x; x = x.superview) if ([x isKindOfClass:[WCGCGOverlay class]]) { WCGCGOverlay *ov = (WCGCGOverlay *)x; return ov.titlePill == pill ? ov.titleGlass : nil; }
+    return nil;
+}
 static void WCGCGOverlayLayout(WCGCGOverlay *ov) {
     UIViewController *vc = ov.chat;
     UIView *iv = vc.view;
@@ -554,13 +584,13 @@ static void WCGCGOverlayLayout(WCGCGOverlay *ov) {
     ov.search.hidden = !showSearch;
     CGFloat capW = showSearch ? side * 2 : side;
     WCGSetFrameIfNeeded(ov.rightCap, CGRectMake(W - 12 - capW, rowY, capW, side));
-    ov.rightGlass.frame = ov.rightCap.bounds;
-    ov.rightGlass.layer.cornerRadius = side / 2.0;
+    if (!ov.navCtr) { ov.rightGlass.frame = ov.rightCap.bounds; ov.rightGlass.layer.cornerRadius = side / 2.0; }
     WCGSetFrameIfNeeded(ov.search, CGRectMake(0, 0, side, side));
     WCGSetFrameIfNeeded(ov.more, CGRectMake(capW - side, 0, side, side));
     WCGCGOverlayRefreshTitle(ov);
     @try { WCGCGMoreAvatarApply(ov); } @catch (__unused NSException *e) {}   // 0.1-2i 第 6 项
     @try { WCGCGBackBadgeApply(ov); } @catch (__unused NSException *e) {}    // 0.1-2k 第 8 项
+    @try { WCGCGGlassSync(ov); } @catch (__unused NSException *e) {}   // 0.1-4f
 }
 // ================= 0.1-2i 第 6 项：右上胶囊的「…」换成这个聊天的头像（tag 66，默认关）=================
 // 只换样子：ov.more 按钮本身、它的 target/action（more: → 微信导航项自己的 target/action / 栏里最右按钮 sendActions，0.1-1 起就这样）都不动。
@@ -897,8 +927,8 @@ static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov) {
     CGFloat px = round(W / 2.0 - pw / 2.0);
     CGFloat h = 44;
     WCGSetFrameIfNeeded(ov.titlePill, CGRectMake(px, ov.back.frame.origin.y, pw, h));
-    ov.titleGlass.frame = ov.titlePill.bounds;
-    ov.titleGlass.layer.cornerRadius = h / 2.0;
+    if (ov.navCtr) { @try { WCGCGGlassSync(ov); } @catch (__unused NSException *e) {} }   // 0.1-4f：玻璃在容器里
+    else { ov.titleGlass.frame = ov.titlePill.bounds; ov.titleGlass.layer.cornerRadius = h / 2.0; }
     CGFloat inW = pw - pad * 2;
     CGFloat lineY = l2.length ? 4 : 0, lineH = l2.length ? 21 : h;
     CGFloat clipW, x0;
@@ -962,9 +992,7 @@ static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     [pill addTarget:[WCGCGActions shared] action:@selector(title:) forControlEvents:UIControlEventTouchUpInside];
     UIVisualEffectView *g = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
     g.userInteractionEnabled = NO; g.clipsToBounds = YES;
-    g.layer.cornerCurve = kCACornerCurveContinuous;
-    g.layer.borderWidth = 0.5;
-    g.layer.borderColor = WCGSearchTileBorder().CGColor;
+    g.layer.cornerCurve = kCACornerCurveContinuous;   // 0.1-4f：不要 0.5pt 描边
     [pill addSubview:g];
     UILabel *t = [UILabel new];
     t.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
@@ -998,9 +1026,7 @@ static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     cap.tag = kWCGTagChatOverlay;
     UIVisualEffectView *cg = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
     cg.userInteractionEnabled = NO; cg.clipsToBounds = YES;
-    cg.layer.cornerCurve = kCACornerCurveContinuous;
-    cg.layer.borderWidth = 0.5;
-    cg.layer.borderColor = WCGSearchTileBorder().CGColor;
+    cg.layer.cornerCurve = kCACornerCurveContinuous;   // 0.1-4f：不要 0.5pt 描边
     [cap addSubview:cg];
     for (UIButton *b in @[ov.search, ov.more]) {
         for (UIView *x in b.subviews) if ([x isKindOfClass:[UIVisualEffectView class]]) x.hidden = YES;
@@ -1008,11 +1034,28 @@ static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     }
     ov.rightCap = cap; ov.rightGlass = cg;
     for (UIView *x in @[ov.back, pill, cap]) [ov addSubview:x];
-    // 0.1-2c 第 6 项：按下缩放 + 提亮（🔍 / … 按哪个都是整个胶囊动）
-    WCGPressAnimAttach(ov.back, @[ov.back]);
-    WCGPressAnimAttach(pill, @[pill]);
-    WCGPressAnimAttach(ov.search, @[cap]);
-    WCGPressAnimAttach(ov.more, @[cap]);
+    UIVisualEffectView *bg = nil;
+    for (UIView *x in ov.back.subviews) if ([x isKindOfClass:[UIVisualEffectView class]]) { bg = (UIVisualEffectView *)x; break; }
+    if (bg.layer.borderWidth > 0) bg.layer.borderWidth = 0;   // 0.1-4f：不要 0.5pt 描边
+    ov.backGlass = bg;
+    // 0.1-4f 第 2 项：三块玻璃挪进同一个常驻容器（浮层最底下），按钮 / 胶囊本身（字、图标、点按）留在上面
+    UIVisualEffectView *nctr = WCGMakeGlassContainer(kWCGBarGlassSpacing);
+    if (nctr && bg) {
+        nctr.tag = kWCGTagNavGlassCtr;
+        nctr.clipsToBounds = NO;
+        nctr.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        nctr.frame = ov.bounds;
+        [ov insertSubview:nctr atIndex:0];
+        for (UIVisualEffectView *x in @[bg, g, cg]) { x.autoresizingMask = UIViewAutoresizingNone; [x removeFromSuperview]; [nctr.contentView addSubview:x]; }
+        ov.navCtr = nctr;
+        for (UIView *t in @[ov.back, pill, cap]) WCGPressAnimNoHighlight(t);
+    }
+    WCGDiagOnChange(@"chat glass ctr nav", [NSString stringWithFormat:@"chat glass ctr nav=%d", ov.navCtr != nil]);
+    // 0.1-2c 第 6 项：按下缩放 + 提亮（🔍 / … 按哪个都是整个胶囊动）；0.1-4f：容器模式下玻璃跟着一起缩
+    WCGPressAnimAttach(ov.back, ov.navCtr ? @[ov.back, bg] : @[ov.back]);
+    WCGPressAnimAttach(pill, ov.navCtr ? @[pill, g] : @[pill]);
+    WCGPressAnimAttach(ov.search, ov.navCtr ? @[cap, cg] : @[cap]);
+    WCGPressAnimAttach(ov.more, ov.navCtr ? @[cap, cg] : @[cap]);
     [vc.view addSubview:ov];
     return ov;
 }
@@ -1880,6 +1923,7 @@ static void WCGCGEdgeBlurUpdate(UIViewController *vc) {
         while (i < q.count && i < 200) { UIView *x = q[i++]; if (x.tag == kWCGTagInputFieldGlass) { fg = x; break; } [q addObjectsFromArray:x.subviews]; }
     }
     UIView *P = fg.superview;
+    if (P.superview.tag == kWCGTagBottomGlassCtr) P = P.superview.superview;   // 0.1-4f：胶囊玻璃在底栏容器里：按容器所在的那一行算
     if (P && P.clipsToBounds && P.superview && !P.superview.clipsToBounds && [P.superview isDescendantOfView:tool]) P = P.superview;
     UIView *bot = objc_getAssociatedObject(vc, &kWCGCGEdgeBotKey);
     if (!P || fg.hidden) { [bot removeFromSuperview]; return; }

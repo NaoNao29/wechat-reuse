@@ -1243,3 +1243,26 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 容器融合、玻璃 frame / cornerRadius 动画在 iOS 26/27 上的观感没上机；没有容器的系统走旧动画。
 - 底部系统模糊换到 InputToolContainerView 后如果系统不画（像 0.1-2j 空容器那次），`edge blur bot sys` 后面会看不到效果，需要退回。
 - 截图发送完全取决于微信是否在我们的路上建出最近截图建议；原图只走预览页里的「原图」控件。
+
+## 0.1-4f（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4e `4734691`）
+依据：设备诊断 WCGlow-0.1-4-diag-3cd8597a35af（prewarm ok=1 sync 67–130ms、outside pass 正常；`shot dump cls=UIButton sup=MMInputToolView frame={{360,756},{81,110}} img=40x55 | gr _UISelectionInteraction | ctl MMInputToolView:onSendCaptrueButtonClicked:`；`shot route kind=gr` → `react=0`），
+截图 IMG_3120（⊕ 变形时圆里套方 = 替身 + 整个按钮快照）、IMG_3121/3122（标题替身胶囊叠在真胶囊上 = 双层）、IMG_3128（截图气泡空的、深色内框，「原图」太窄竖排，气泡太靠左）。
+新视图 tag 9478（底栏常驻玻璃容器，在跳过区间里）、9518（导航栏常驻玻璃容器）。新键 `WCGlowAtMeHandled`、`WCGlowAtMeHandledOrder`。没有新开关。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 菜单真玻璃融合，替身 / 快照全删。⊕ 菜单：tag 84 开 + 有 UIGlassContainerEffect + ⊕ 后面我们的 9473 圆玻璃在底栏容器里 → 菜单玻璃插进**同一个容器**（圆玻璃下面），从圆玻璃那块弹簧长到菜单位置；收起缩回并入、effect=nil 化掉再拿掉。标题菜单同理进导航栏容器（标题胶囊玻璃下面）。`WCGFusionOpen`：容器 contentView → … → 聊天页根视图（不含）这一串 clipsToBounds 关掉（记着换回；有 layer.mask / maskView = 失败不改）；容器 frame 扩到包住菜单（里面玻璃按差值平移，容器标记融合中，常驻布局这时不设回）；这一串每层排在上面、和菜单相交的兄弟视图淡掉（输入栏里伸出去的微信截图建议、聊天页上的胶囊等；我们的菜单层 / 截图层 / 弹窗 / 渐变模糊不动；`WCGFusionFaded` 让 PlusShot 找视图时把它们当看得见）。触摸：整屏层（⊕ `WCGPMPassView` / 标题 `WCGTMPassView`）先把落在菜单玻璃里的点交给菜单玻璃自己的 hitTest（输入栏 / 浮层的 pointInside 管不到 bounds 外面，不钩微信类）；层被拿掉（任何路径）时 willMoveToSuperview 里拿掉菜单玻璃 + `WCGFusionClose` 全部换回；上一个还在收起动画里又打开 = 先拿掉上一个。容器自己的 hitTest 对容器 / contentView 返回 nil（`WCGGlassCtrView`）。不行（没容器 / 没来源玻璃 / 遮罩…）→ 记原因退回 0.1-4d 长出 / 缩回（没有替身）。按下 0.92、0.1-4e 外面穿透、每聊天滚动位置、自己的滚动条、预读不变；读面板 / 找面板跳过 9478 | Common.xm `WCGGlassCtrView`、`WCGFusionOpen/Close/Active/Faded`；PlusMenu.xm `WCGPMShow`、`WCGPMMorph`、`WCGPMMorphHide`、`WCGPMRealTeardown`、`WCGPMPassView`、`WCGPMSourceGlassRect`；TitleMenu.xm `WCGTMPassView`、`WCGTMTeardown`、`onLongPress:`、`dismiss` | 中（容器里玻璃伸出父视图后的渲染 / 融合观感要上机；失败路径有日志） |
+| 2 | 常驻玻璃容器（spacing 4 = 平时分开，靠近 / 菜单才融）：**底栏** 输入框胶囊 9474 / 按钮圆 9473 / ⤢ 9475 → 每个输入栏一个容器 9478（输入栏上强引用），放在这些视图的最近公共父视图里、包含它们的最下面一支下面，frame = 父视图 bounds；玻璃按 bounds + center 换算进去（按下缩放 transform 不受影响），tag / 跟随 hidden 不变；语音模式容器也在「按住 说话」下面；关掉 / 过期清理连容器一起拿掉。**导航栏** ‹ / 标题胶囊 / 右胶囊三块玻璃挪进浮层最底下的容器 9518，`WCGCGGlassSync` 每次布局 / 标题变了按控件同步（hidden / alpha 也同步），按下缩放目标加上玻璃（控件自己不再加白层 `WCGPressAnimNoHighlight`）。**新消息胶囊**（MMEdgeTipsView 那块，和底栏不在一支树里）自己一个容器（容器带 9477）。都去掉 0.5pt 描边。没有 UIGlassContainerEffect = 原来放法，只去描边。底部渐变模糊找胶囊玻璃那一行时按容器所在父视图算 | SearchChatEmbed.xm `WCGInCtrContent`、`WCGInCtrEnsureBelow`、`WCGInCtrRemove`、`WCGInputGlassBehind(tool,…)`、`WCGInputGlassFor`；ChatGlass.xm `WCGCGOverlayOf`、`WCGCGGlassSync`、`WCGChatNavTitleGlass`、`WCGCGEdgeBlurUpdate`；Pill.xm `WCGPillStyle` | 中高 |
+| 3 | 长按截图发送：发送只走控件 `[按钮 sendActionsForControlEvents:TouchUpInside]`（优先 action 含 SendCaptrue），永远不触发 _UISelectionInteraction 手势；图依次取按钮 currentImage / imageForState:Normal / currentBackgroundImage / imageView.image / 子视图里最大的 UIImageView，太小或中间透明（像框）的不要；没图不出气泡。气泡：图铺满整块玻璃（圆角 16 裁剪，去掉内框），「原图」横胶囊（字 + 圆圈一行，高 34）在气泡右边，两个一起右对齐菜单右边，尾巴朝下靠右。微信缩略图菜单开着期间每 0.25s 压回 alpha 0，收起马上换回（发过 = 等微信收走 / 10s）。发完 1.5s 看聊天表格行数 / 最上层页面 → react；出预览页走原来的预览「原图」/「发送」；直接发了且选了原图 = `shot original unsupported` | src/PlusShot.xm `WCGShotPickImage`、`WCGShotImageLooksFilled`、`WCGShotShowBubble`、`WCGShotKeepHidden`、`WCGShotSend`、`WCGShotRowCount` | 中高（发送路径设备证实；图源要看 `shot img src=`） |
+| 4 | @我提示：已处理 svrId 按群存 NSUserDefaults（`WCGlowAtMeHandled` 群 → 数组，每群最新 300；`WCGlowAtMeHandledOrder` 最近顺序，最多 100 群），进群第一次布局时读进内存集合，标记（点跳 / 看到）1 秒后合并写；重启后不再出来 | AtMe.xm `WCGAtMeStoreInit`、`WCGAtMeLoadRoom`、`WCGAtMeMarkHandled`、`WCGAtMeSaveSoon` | 高 |
+
+### 0.1-4f 诊断前缀
+- `menu morph real type=plus|title container=0|1 clip_fixed= fallback=-|noglass|nosrc|noctr|mask:<类>|chain|busy|exc:…`（每种一次）
+- `chat glass ctr nav=0|1`、`chat glass ctr bottom=1 host=<类> tool=0|1` / `bottom=0 why=noeffect`、`chat glass ctr pill=0|1`（各一次）
+- `shot img src=currentImage|imageForState|currentBackgroundImage|imageView|subview|none(cands=n) size=`（每种一次）、`shot img none (no bubble)`、`shot route kind=ctl ok= act= orig=`（≤20）、`shot sent via=ctl react= rows=a>b vc= top=`（≤20）、`shot sent via=none (no control)`、`shot original unsupported`
+- `atme handled loaded room= n=`（每群数变了才记）
+
+### 0.1-4f 风险
+- 菜单玻璃在常驻容器里、伸出容器原 bounds：靠扩容器 frame + 解裁剪；若 iOS 的容器渲染仍裁到别处，会看到菜单被切 → 看截图，必要时把 `WCGFusionOpen` 失败退回 0.1-4d。
+- 融合期间淡掉的兄弟视图（引用条、置顶横幅、胶囊）在菜单收起时才回来。
+- 底栏容器挂在按钮公共父视图里；如果微信把语音 / ⊕ / 输入框放在不同父视图，容器会上移到公共祖先（不出输入栏），层次可能比原来低（看 `chat glass ctr bottom host=`）。

@@ -732,7 +732,7 @@ static char kWCGPressTargetsKey, kWCGPressInstalledKey;
 @interface WCGPressAnim : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
 @end
-static char kWCGPressDownKey, kWCGPressGRKey, kWCGPressScaleKey;
+static char kWCGPressDownKey, kWCGPressGRKey, kWCGPressScaleKey, kWCGPressNoHLKey;
 static void WCGPressSet(UIView *trigger, BOOL down);
 // 0.1-2e 第 1 项：按下后抬起事件可能没来（按钮被微信换图 / 挪走 / 手势被别的手势抢走），缩放动画 fillMode forwards 不移除 → 卡在 0.9。
 // 按下后每 0.3 秒看一次：控件不在跟踪也不高亮、我们的手势不在 Began/Changed、或已不在窗口上 → 当抬起处理（最多 10 秒）。
@@ -785,6 +785,7 @@ static void WCGPressSet(UIView *trigger, BOOL down) {
         // 提亮：玻璃（目标本身或它的直接子视图里的 UIVisualEffectView）contentView 里一层白；没有玻璃就目标自己最底下一块圆角白层
         UIVisualEffectView *gv = [t isKindOfClass:[UIVisualEffectView class]] ? (UIVisualEffectView *)t : nil;
         if (!gv) for (UIView *s in t.subviews) if ([s isKindOfClass:[UIVisualEffectView class]] && !s.hidden) { gv = (UIVisualEffectView *)s; break; }
+        if (!gv && objc_getAssociatedObject(t, &kWCGPressNoHLKey)) continue;   // 0.1-4f：玻璃挪进容器的按钮自己不加白层（玻璃那个目标加）
         UIView *host = gv ? gv.contentView : t;
         CGRect hf = gv ? host.bounds : CGRectInset(t.bounds, -4, -4);
         UIView *hl = [host viewWithTag:kWCGTagPressHL];
@@ -836,6 +837,16 @@ void WCGPressPulse(UIView *v, CGFloat scale) {
     g.duration = up.beginTime + up.duration;
     [l addAnimation:g forKey:@"wcg.pulse"];
 }
+void WCGPressAnimNoHighlight(UIView *t) { if (t) objc_setAssociatedObject(t, &kWCGPressNoHLKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+// 0.1-4f：容器视图：点到容器自己 / contentView = 穿透（只有里面能交互的子视图接触摸），这样常驻容器不会吞输入栏 / 导航栏空白处的触摸
+@interface WCGGlassCtrView : UIVisualEffectView
+@end
+@implementation WCGGlassCtrView
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    UIView *h = [super hitTest:p withEvent:e];
+    return (h == self || h == self.contentView) ? nil : h;
+}
+@end
 // 0.1-4e 第 3 项：iOS 26 UIGlassContainerEffect（公开 API，运行时核对类 / init / spacing）：里面的玻璃靠近时融合、离开时分离；没有 = nil
 UIVisualEffectView *WCGMakeGlassContainer(CGFloat spacing) {
     Class c = NSClassFromString(@"UIGlassContainerEffect");
@@ -845,9 +856,96 @@ UIVisualEffectView *WCGMakeGlassContainer(CGFloat spacing) {
     if (![eff isKindOfClass:[UIVisualEffect class]]) return nil;
     SEL ss = NSSelectorFromString(@"setSpacing:");
     if ([eff respondsToSelector:ss]) { @try { ((void (*)(id, SEL, CGFloat))objc_msgSend)(eff, ss, spacing); } @catch (__unused NSException *e) {} }
-    UIVisualEffectView *v = [[UIVisualEffectView alloc] initWithEffect:eff];
+    UIVisualEffectView *v = [[WCGGlassCtrView alloc] initWithEffect:eff];
     v.backgroundColor = [UIColor clearColor];
     return v;
+}
+// ================= 0.1-4f 第 1 项：菜单玻璃和来源真玻璃在同一个常驻容器里融合 =================
+// 打开：容器 contentView → … → root（不含）这一串上 clipsToBounds 关掉（记着，关时换回；有 layer.mask / maskView = 失败，什么都不改）；
+//   容器 frame 扩到包住菜单（里面的玻璃按差值平移，看起来不动；容器标记「融合中」，常驻布局这时不再把它设回父视图 bounds）；
+//   root 里排在来源那一支上面、和菜单相交的兄弟视图淡掉（不然盖在菜单上；我们自己的菜单层 / 截图 / 弹窗 / 渐变模糊不动）。
+// 关：全部按原样换回（只做一次）。
+@implementation WCGFusion
+@end
+static char kWCGFusionKey;
+static NSHashTable *gWCGFusionFaded = nil;   // 融合时我们淡掉的视图（别处找视图时把它们当看得见）
+BOOL WCGFusionFaded(UIView *v) { return v && [gWCGFusionFaded containsObject:v]; }
+BOOL WCGFusionActive(UIView *ctr) { WCGFusion *f = ctr ? objc_getAssociatedObject(ctr, &kWCGFusionKey) : nil; return f && !f.closed; }
+static void WCGFusionShift(UIVisualEffectView *ctr, CGFloat dx, CGFloat dy) {
+    if (fabs(dx) < 0.01 && fabs(dy) < 0.01) return;
+    for (UIView *g in ctr.contentView.subviews) { CGPoint c = g.center; g.center = CGPointMake(c.x + dx, c.y + dy); }
+}
+WCGFusion *WCGFusionOpen(UIView *content, UIView *root, CGRect menuInRoot, NSString **why) {
+    UIView *cv = content.superview;
+    UIVisualEffectView *ctr = [cv isKindOfClass:[UIVisualEffectView class]] ? (UIVisualEffectView *)cv : nil;
+    if (!ctr || ctr.contentView != content) { if (why) *why = @"noctr"; return nil; }
+    if (!root || ![ctr isDescendantOfView:root] || !ctr.window) { if (why) *why = @"chain"; return nil; }
+    if (WCGFusionActive(ctr)) { if (why) *why = @"busy"; return nil; }
+    for (UIView *v = content; v && v != root; v = v.superview) {
+        if (v.layer.mask || v.maskView) { if (why) *why = [NSString stringWithFormat:@"mask:%@", NSStringFromClass(object_getClass(v))]; return nil; }
+        if (!CATransform3DIsIdentity(v.layer.transform) && v == ctr) { if (why) *why = @"ctrxform"; return nil; }
+    }
+    WCGFusion *f = [WCGFusion new];
+    f.ctr = ctr;
+    f.clips = [NSHashTable weakObjectsHashTable];
+    f.fades = [NSMapTable weakToStrongObjectsMapTable];
+    for (UIView *v = content; v && v != root; v = v.superview) if (v.clipsToBounds) { v.clipsToBounds = NO; [f.clips addObject:v]; }
+    f.clipFixed = f.clips.count;
+    UIView *P = ctr.superview;
+    CGRect m = [root convertRect:menuInRoot toView:P];
+    CGRect old = ctr.frame;
+    CGRect want = CGRectIntegral(CGRectUnion(old, CGRectInset(m, -24, -24)));
+    f.frame0 = old;
+    if (!CGRectEqualToRect(want, old)) {
+        ctr.frame = want;
+        WCGFusionShift(ctr, old.origin.x - want.origin.x, old.origin.y - want.origin.y);
+        f.grew = YES;
+    }
+    // 这一串每一层里排在它上面、和菜单相交的兄弟视图（例：输入栏里伸出去的微信截图建议、聊天页上的胶囊按钮）
+    for (UIView *v = ctr; v.superview && v != root; v = v.superview) {
+        UIView *par = v.superview;
+        NSArray *subs = [par.subviews copy];
+        NSUInteger idx = [subs indexOfObject:v];
+        if (idx == NSNotFound) continue;
+        for (NSUInteger i = idx + 1; i < subs.count; i++) {
+            UIView *s = subs[i];
+            NSInteger t = s.tag;
+            if (s.hidden || s.alpha < 0.01 || t == kWCGTagPlusMenu || t == kWCGTagTitleMenu || t == kWCGTagPlusCover || t == kWCGTagTitleCover || t == kWCGTagTitleAlert || t == kWCGTagOwnToast || t == kWCGTagEdgeBlur) continue;
+            if ([s isKindOfClass:[UIScrollView class]]) continue;
+            CGRect r = [par convertRect:s.frame toView:root];
+            if (!CGRectIntersectsRect(r, menuInRoot)) continue;
+            [f.fades setObject:@(s.alpha) forKey:s];
+        }
+        if (par == root) break;
+    }
+    if (f.fades.count) {
+        NSArray *ks = [[f.fades keyEnumerator] allObjects];
+        if (!gWCGFusionFaded) gWCGFusionFaded = [NSHashTable weakObjectsHashTable];
+        for (UIView *x in ks) [gWCGFusionFaded addObject:x];
+        [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ for (UIView *s in ks) s.alpha = 0; } completion:nil];
+    }
+    objc_setAssociatedObject(ctr, &kWCGFusionKey, f, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return f;
+}
+void WCGFusionClose(WCGFusion *f) {
+    if (!f || f.closed) return;
+    f.closed = YES;
+    UIVisualEffectView *ctr = f.ctr;
+    if (ctr && f.grew) {
+        CGRect cur = ctr.frame;
+        CGRect back = f.frame0;
+        if (ctr.superview && CGPointEqualToPoint(back.origin, CGPointZero)) back.size = ctr.superview.bounds.size;   // 常驻容器平时 = 父视图 bounds（开着时父视图变了大小也对）
+        ctr.frame = back;
+        WCGFusionShift(ctr, cur.origin.x - back.origin.x, cur.origin.y - back.origin.y);
+    }
+    for (UIView *v in f.clips.allObjects) v.clipsToBounds = YES;
+    NSArray *ks = [[f.fades keyEnumerator] allObjects];
+    NSMutableArray *as = [NSMutableArray array];
+    for (UIView *s in ks) { [as addObject:[f.fades objectForKey:s] ?: @1]; [gWCGFusionFaded removeObject:s]; }
+    if (ks.count) [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        for (NSUInteger i = 0; i < ks.count; i++) { UIView *s = ks[i]; if (s.alpha < 0.01) s.alpha = [as[i] doubleValue]; }
+    } completion:nil];
+    if (ctr) objc_setAssociatedObject(ctr, &kWCGFusionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 void WCGPressAnimAttach(UIView *trigger, NSArray<UIView *> *targets) {
     if (!trigger) return;

@@ -40,7 +40,64 @@ static BOOL WCGToolInPanelChat(UIView *tool) {
     for (UIView *x = tool.superview; x; x = x.superview) if (x.tag == kWCGTagCardContent) return WCGSearchContentIsEmbedChat(x);
     return NO;
 }
-static UIVisualEffectView *WCGInputGlassBehind(UIView *v, NSInteger tag, CGRect fr, CGFloat radius) {
+// 0.1-4f 第 2 项：底栏我们所有的玻璃（输入框胶囊 9474 / 按钮圆 9473 / ⤢ 9475）放进同一个常驻 UIGlassContainerEffect 容器（tag 9478，输入栏上强引用）：
+//   容器放在这些按钮 / 输入框的最近公共父视图 P 里（第一块玻璃的父视图起，有按钮不在里面就往上找公共祖先，不出输入栏），排在包含它们的那几支最下面一支的下面
+//   （= 原来每块玻璃在自己按钮正下面的层次），frame = P.bounds（融合中不动）。每块玻璃的 frame 按父视图坐标换算到容器里；tag、跟随 hidden、按下缩放都照旧。
+//   没有 UIGlassContainerEffect = 原来的放法（玻璃在按钮的父视图里、按钮正下面）。0.5pt 描边去掉。
+static char kWCGInCtrKey, kWCGInCtrFailKey;
+UIView *WCGInputGlassFor(UIView *v) { return v ? objc_getAssociatedObject(v, &kWCGInGlassKey) : nil; }
+static UIView *WCGInCtrContent(UIView *tool, UIView *v) {
+    if (!tool || !v.superview || v == tool || ![v isDescendantOfView:tool]) return nil;
+    if (objc_getAssociatedObject(tool, &kWCGInCtrFailKey)) return nil;
+    UIVisualEffectView *ctr = objc_getAssociatedObject(tool, &kWCGInCtrKey);
+    if (!ctr) {
+        ctr = WCGMakeGlassContainer(kWCGBarGlassSpacing);
+        if (!ctr) { objc_setAssociatedObject(tool, &kWCGInCtrFailKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGDiagOnChange(@"chat glass ctr bottom", @"chat glass ctr bottom=0 why=noeffect"); return nil; }
+        ctr.tag = kWCGTagBottomGlassCtr;
+        ctr.clipsToBounds = NO;
+        ctr.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        objc_setAssociatedObject(tool, &kWCGInCtrKey, ctr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIView *sup = v.superview;
+    UIView *P = ctr.superview;
+    if (!P || P == v || ![P isDescendantOfView:tool] || !ctr.contentView.subviews.count) P = sup;
+    else if (![sup isDescendantOfView:P]) {
+        UIView *a = P;
+        while (a && ![sup isDescendantOfView:a]) a = a.superview;
+        if (!a || ![a isDescendantOfView:tool]) a = tool;
+        P = a;
+    }
+    UIView *c = v;
+    while (c && c.superview != P) c = c.superview;
+    if (!c) return nil;
+    if (ctr.superview != P) {
+        if (WCGFusionActive(ctr)) return ctr.superview ? ctr.contentView : nil;   // 菜单融合中不挪容器
+        NSMutableArray *keep = [NSMutableArray array];
+        UIWindow *w = ctr.window;
+        if (w) for (UIView *g in ctr.contentView.subviews) [keep addObject:@[g, [NSValue valueWithCGPoint:[ctr.contentView convertPoint:g.center toView:w]]]];
+        [ctr removeFromSuperview];
+        [P insertSubview:ctr belowSubview:c];
+        ctr.frame = P.bounds;
+        if (w && ctr.window == w) for (NSArray *e in keep) ((UIView *)e[0]).center = [ctr.contentView convertPoint:[e[1] CGPointValue] fromView:w];
+        WCGDiagOnChange(@"chat glass ctr bottom", [NSString stringWithFormat:@"chat glass ctr bottom=1 host=%@ tool=%d", NSStringFromClass(object_getClass(P)), P == tool]);
+    } else if ([P.subviews indexOfObject:ctr] > [P.subviews indexOfObject:c]) [P insertSubview:ctr belowSubview:c];
+    if (!WCGFusionActive(ctr)) WCGSetFrameIfNeeded(ctr, P.bounds);
+    return ctr.contentView;
+}
+// 容器还要在某个微信视图（语音模式「按住 说话」）下面
+static void WCGInCtrEnsureBelow(UIView *tool, UIView *v) {
+    UIVisualEffectView *ctr = objc_getAssociatedObject(tool, &kWCGInCtrKey);
+    UIView *P = ctr.superview;
+    if (!P || !v || ![v isDescendantOfView:P] || v == P) return;
+    UIView *c = v;
+    while (c && c.superview != P) c = c.superview;
+    if (c && c != ctr && [P.subviews indexOfObject:ctr] > [P.subviews indexOfObject:c]) [P insertSubview:ctr belowSubview:c];
+}
+static void WCGInCtrRemove(UIView *tool) {
+    UIVisualEffectView *ctr = objc_getAssociatedObject(tool, &kWCGInCtrKey);
+    if (ctr) { [ctr removeFromSuperview]; objc_setAssociatedObject(tool, &kWCGInCtrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+}
+static UIVisualEffectView *WCGInputGlassBehind(UIView *tool, UIView *v, NSInteger tag, CGRect fr, CGFloat radius) {
     UIView *sup = v.superview;
     if (!sup) return nil;
     UIVisualEffectView *gv = objc_getAssociatedObject(v, &kWCGInGlassKey);
@@ -48,13 +105,24 @@ static UIVisualEffectView *WCGInputGlassBehind(UIView *v, NSInteger tag, CGRect 
         gv = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
         gv.tag = tag; gv.userInteractionEnabled = NO; gv.clipsToBounds = YES;
         gv.layer.cornerCurve = kCACornerCurveContinuous;
-        gv.layer.borderWidth = 0.5;
-        gv.layer.borderColor = WCGSearchTileBorder().CGColor;
         objc_setAssociatedObject(v, &kWCGInGlassKey, gv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (gv.superview != sup) { [gv removeFromSuperview]; [sup insertSubview:gv belowSubview:v]; }
-    else if ([sup.subviews indexOfObject:gv] > [sup.subviews indexOfObject:v]) [sup insertSubview:gv belowSubview:v];
-    WCGSetFrameIfNeeded(gv, fr);
+    if (gv.layer.borderWidth > 0) gv.layer.borderWidth = 0;   // 0.1-4f：不要 0.5pt 描边
+    UIView *host = nil;
+    @try { host = WCGInCtrContent(tool, v); } @catch (__unused NSException *e) { host = nil; }
+    if (host) {
+        if (gv.superview != host) { [gv removeFromSuperview]; [host addSubview:gv]; }
+        CGRect f2 = [sup convertRect:fr toView:host];
+        // 按下缩放时 layer 有 transform：按 bounds + center 设（不走 frame）
+        CGRect b = CGRectMake(0, 0, f2.size.width, f2.size.height);
+        if (!CGRectEqualToRect(gv.bounds, b)) gv.bounds = b;
+        CGPoint c = CGPointMake(CGRectGetMidX(f2), CGRectGetMidY(f2));
+        if (fabs(gv.center.x - c.x) > 0.25 || fabs(gv.center.y - c.y) > 0.25) gv.center = c;
+    } else {
+        if (gv.superview != sup) { [gv removeFromSuperview]; [sup insertSubview:gv belowSubview:v]; }
+        else if ([sup.subviews indexOfObject:gv] > [sup.subviews indexOfObject:v]) [sup insertSubview:gv belowSubview:v];
+        WCGSetFrameIfNeeded(gv, fr);
+    }
     if (fabs(gv.layer.cornerRadius - radius) > 0.1) gv.layer.cornerRadius = radius;
     BOOL hid = v.hidden || v.alpha < 0.01;
     if (gv.hidden != hid) gv.hidden = hid;
@@ -132,13 +200,14 @@ static void WCGChatInputGlassOff(UIView *tool) {
         if ([x isKindOfClass:[UIImageView class]] && [im isKindOfClass:[UIImage class]] && !((UIImageView *)x).image) ((UIImageView *)x).image = im;
     }
     objc_setAssociatedObject(tool, &kWCGInGlassOnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGInCtrRemove(tool);   // 0.1-4f：常驻容器（里面的玻璃跟着走）
     NSMutableArray *st = [NSMutableArray arrayWithObject:@[tool, @0]];
     int gd = 0;
     while (st.count && gd++ < 200) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
         for (UIView *c in [x.subviews copy]) {
-            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass || c.tag == kWCGTagInputExpandGlass) { [c removeFromSuperview]; continue; }
+            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass || c.tag == kWCGTagInputExpandGlass || c.tag == kWCGTagBottomGlassCtr) { [c removeFromSuperview]; continue; }
             objc_setAssociatedObject(c, &kWCGInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (d < 4) [st addObject:@[c, @(d + 1)]];
         }
@@ -187,7 +256,7 @@ void WCGChatInputGlassStripIfStale(UIView *tool) {
         NSArray *e = st.lastObject; [st removeLastObject];
         UIView *x = e[0]; int d = [e[1] intValue];
         for (UIView *c in [x.subviews copy]) {
-            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass || c.tag == kWCGTagInputExpandGlass) { [c removeFromSuperview]; n++; continue; }
+            if (c.tag == kWCGTagInputBtnGlass || c.tag == kWCGTagInputFieldGlass || c.tag == kWCGTagInputExpandGlass || c.tag == kWCGTagBottomGlassCtr) { [c removeFromSuperview]; n++; continue; }
             if (d < 4) [st addObject:@[c, @(d + 1)]];
         }
     }
@@ -785,7 +854,7 @@ static void WCGInExpandApply(UIView *tool, UIView *grow, UIView *voice, UIView *
     if (CGAffineTransformIsIdentity(found.transform)) fr = CGRectMake(found.center.x - side / 2.0, found.center.y - side / 2.0, side, side);
     UIView *og = objc_getAssociatedObject(found, &kWCGInGlassKey);
     if (og && og.tag != kWCGTagInputExpandGlass) { [og removeFromSuperview]; objc_setAssociatedObject(found, &kWCGInGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    UIView *gv = WCGInputGlassBehind(found, kWCGTagInputExpandGlass, fr, side / 2.0);
+    UIView *gv = WCGInputGlassBehind(tool, found, kWCGTagInputExpandGlass, fr, side / 2.0);
     WCGPressAnimAttach(found, gv ? @[found, gv] : @[found]);
     if ([found isKindOfClass:[UIButton class]] && WCGColorVisible(found.backgroundColor)) WCGInGlassClearBg(found, m);
 }
@@ -959,7 +1028,7 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
         if (msgStyle) side = 48;   // 0.1-2c：玻璃圆 48pt，图标原大小居中
         CGRect fr = CGRectMake(CGRectGetMidX(b.frame) - side / 2.0, CGRectGetMidY(b.frame) - side / 2.0, side, side);
         if (CGAffineTransformIsIdentity(b.transform)) fr = CGRectMake(b.center.x - side / 2.0, b.center.y - side / 2.0, side, side);
-        UIView *bgl = WCGInputGlassBehind(b, kWCGTagInputBtnGlass, fr, side / 2.0);
+        UIView *bgl = WCGInputGlassBehind(tool, b, kWCGTagInputBtnGlass, fr, side / 2.0);
         if (bgl && !b.hidden && b.alpha >= 0.01) nb++;
         WCGPressAnimAttach(b, bgl ? @[b, bgl] : @[b]);   // 0.1-2c 第 6 项：按钮和它后面的玻璃一起缩（0.1-2d：各自图层 transform，中心重合 = 整体缩）
         // 按钮自己的底图 / 底色（白圆）去掉，图标留着
@@ -985,11 +1054,12 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
         CGRect fr = grow.frame;
         CGFloat r = MIN(fr.size.height / 2.0, 20);
         if (msgStyle) { fr = [tool convertRect:msgPill toView:grow.superview]; r = MIN(fr.size.height / 2.0, 24); }   // 0.1-2c：胶囊包住输入框 + 表情
-        if (fr.size.width > 40 && fr.size.height > 20) field = WCGInputGlassBehind(grow, kWCGTagInputFieldGlass, fr, r) != nil && !grow.hidden && grow.alpha >= 0.01;
+        if (fr.size.width > 40 && fr.size.height > 20) field = WCGInputGlassBehind(tool, grow, kWCGTagInputFieldGlass, fr, r) != nil && !grow.hidden && grow.alpha >= 0.01;
         if (talk && msgStyle) {   // 0.1-2d 第 2 项：语音模式胶囊玻璃照样显示，并且在按住说话下面
             UIView *fg = objc_getAssociatedObject(grow, &kWCGInGlassKey);
             if (fg.hidden) fg.hidden = NO;
             if (fg.superview && fg.superview == talk.superview && [fg.superview.subviews indexOfObject:fg] > [fg.superview.subviews indexOfObject:talk]) [fg.superview insertSubview:fg belowSubview:talk];
+            WCGInCtrEnsureBelow(tool, talk);   // 0.1-4f：容器模式：整个容器在按住说话下面
             field = fg != nil;
         }
         WCGInGlassClearBg(grow, m);

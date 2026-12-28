@@ -25,6 +25,7 @@
 //   聊天列表同一下就能滚；⊕ 那块交给 ⊕）；同一聊天页记住滚动位置（离开聊天页清）；tag 84 + iOS 26 UIGlassContainerEffect = 菜单玻璃从 ⊕ 圆玻璃替身下面分出来 / 收起并回去；
 //   ⊕ 按下 0.92；预读：菜单出来后同一拍里开 / 读 / 收微信面板（看不到），同一拍没建好再把 SelectAttachmentView 设透明等下一拍（不再截图盖住）；
 //   长按截图发送（tag 86，src/PlusShot.xm）挂在菜单显示 / 收起 / 读面板时。
+// 0.1-4f：替身 / 快照删掉，菜单玻璃直接进 ⊕ 圆玻璃所在的底栏常驻容器里真融合（见 WCGPMMorph 上面的说明）；不行 = 0.1-4d 长出 / 缩回。
 #import "WCG.h"
 
 static BOOL WCGPlusMenuRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyPlusMenu]; }
@@ -113,7 +114,7 @@ static UIView *WCGPMFindPanel(UIWindow *w, UIView *plus, UIView *input, NSArray 
         NSUInteger i = 0;
         while (i < q.count && i < 4000) {
             UIView *x = q[i++];
-            if (x.hidden || WCGPMAlpha(x) < 0.01 || x.tag == kWCGTagPlusCover || x.tag == kWCGTagPlusMenu) continue;
+            if (x.hidden || WCGPMAlpha(x) < 0.01 || x.tag == kWCGTagPlusCover || x.tag == kWCGTagPlusMenu || x.tag == kWCGTagBottomGlassCtr) continue;   // 0.1-4f：融合时菜单玻璃在底栏容器里
             if ([x isKindOfClass:[UILabel class]]) {
                 if (WCGPMSeed(WCGPMLabelText(x))) {
                     CGFloat y = CGRectGetMidY([x convertRect:x.bounds toView:nil]);
@@ -540,12 +541,16 @@ static NSString *WCGPMNativeToggle(UIView *tool, UIView *plus, id sender) {
     });
 }
 @end
-// 0.1-4e 第 3 项：⊕ 菜单「分离 / 融合」（tag 84 开、iOS 26 有 UIGlassContainerEffect）：容器里 = 菜单玻璃（下层）+ ⊕ 那块圆玻璃的替身（上层，带 ⊕ 图标快照）。
-//   出现：菜单玻璃从替身那块（⊕ 的位置、大小、圆角）长到最终位置，像水滴从 ⊕ 下面分出来；停稳后替身化掉（effect=nil），露出真的 ⊕。
-//   收起：替身马上变回玻璃，菜单玻璃缩回替身那块并入，最后一起化掉。没有容器 = 0.1-4d 的长出 / 缩回。
+// 0.1-4f 第 1 项：⊕ 菜单真玻璃融合（tag 84 开、iOS 26 有 UIGlassContainerEffect、⊕ 后面我们的圆玻璃 9473 在底栏常驻容器 9478 里）：
+//   不再做替身 / 快照。菜单玻璃直接放进 ⊕ 圆玻璃所在的那个容器（插在圆玻璃下面），从圆玻璃那块长到菜单位置（像从 ⊕ 下面分出来），
+//   收起时缩回圆玻璃那块并入、化掉。菜单伸出输入栏：WCGFusionOpen 解开容器 → 聊天页这一串的裁剪、扩容器、淡掉盖在菜单上的兄弟视图（关时换回）；
+//   触摸：整屏透明层（WCGPMPassView）先把落在菜单玻璃里的点直接交给菜单玻璃的 hitTest（输入栏的 pointInside 管不到 bounds 外面）。
+//   任何一步不行（没容器 / 没圆玻璃 / 有遮罩）→ 记原因，退回 0.1-4d 的长出 / 缩回（菜单在整屏层里，没有替身）。
+//   诊断（每种一次）：`menu morph real type=plus container=0|1 clip_fixed= fallback=`。
 @interface WCGPMMorph : NSObject
-@property (nonatomic, weak) UIVisualEffectView *menuGlass, *proxy;
-@property (nonatomic, weak) UIView *proxyIcon, *content, *ind;
+@property (nonatomic, weak) UIVisualEffectView *menuGlass;
+@property (nonatomic, weak) UIView *srcGlass, *content, *ind;
+@property (nonatomic, strong) WCGFusion *fusion;
 @property (nonatomic) CGRect src, fin;
 @end
 @implementation WCGPMMorph
@@ -557,11 +562,25 @@ static BOOL WCGPMIsMenuPart(UIView *x) { return x.tag == 1 || x.tag == kWCGTagSh
 @interface WCGPMPassView : UIView
 @property (nonatomic) CGRect wcgSrc;
 @property (nonatomic) BOOL wcgDismissing;
+@property (nonatomic, weak) UIView *wcgFwd;   // 0.1-4f：融合模式的菜单玻璃（在底栏容器里，不在这一层下面）
 @end
 static void WCGPMDismiss(BOOL animated);
+static void WCGPMRealTeardown(UIView *ov);
 @implementation WCGPMPassView
+- (void)willMoveToSuperview:(UIView *)ns {
+    [super willMoveToSuperview:ns];
+    if (!ns) { @try { WCGPMRealTeardown(self); } @catch (__unused NSException *e) {} }   // 0.1-4f：不管怎么拿掉，菜单玻璃 / 裁剪 / 淡掉的视图都换回
+}
 - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
     if (!self.userInteractionEnabled || self.hidden || self.alpha < 0.01) return nil;
+    UIView *fw = self.wcgFwd;
+    if (fw.window && !fw.hidden && fw.userInteractionEnabled) {
+        CGPoint q = [self convertPoint:p toView:fw];
+        if ([fw pointInside:q withEvent:e]) {
+            UIView *fh = [fw hitTest:q withEvent:e];
+            if (fh) return fh;
+        }
+    }
     UIView *h = [super hitTest:p withEvent:e];
     for (UIView *x = h; x && x != self; x = x.superview) if (WCGPMIsMenuPart(x)) return h;
     if (CGRectContainsPoint(CGRectInset(self.wcgSrc, -6, -6), p)) return nil;
@@ -590,20 +609,32 @@ void WCGPlusMenuToolLeft(UIView *tool) {
     if (objc_getAssociatedObject(chat.view, &kPMOffsetKey)) { objc_setAssociatedObject(chat.view, &kPMOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGDiagOnChange(@"plus menu offset cleared", nil); }
     if (gPMOverlay && [gPMOverlay isDescendantOfView:chat.view]) WCGPMDismiss(NO);
 }
+static __weak UIView *gPMFusionOv = nil;   // 0.1-4f：还拿着融合的菜单层（收起动画中也算）
+static void WCGPMRealTeardown(UIView *ov) {
+    WCGPMMorph *m = objc_getAssociatedObject(ov, &kPMMorphKey);
+    if (gPMFusionOv == ov) gPMFusionOv = nil;
+    if (!m.fusion) return;
+    WCGFusion *fu = m.fusion;
+    m.fusion = nil;
+    [m.menuGlass removeFromSuperview];
+    WCGFusionClose(fu);
+}
+// 0.1-4f：收起：内容先淡掉，菜单玻璃缩回 ⊕ 圆玻璃那块（同一个容器里并入），化掉后拿掉、全部换回
 static void WCGPMMorphHide(UIView *ov, WCGPMMorph *m) {
     UIVisualEffectView *g = m.menuGlass;
-    CGFloat sr = MIN(m.src.size.width, m.src.size.height) / 2.0;
-    UIVisualEffect *eff = WCGLiquidGlassEffect();
-    if (m.proxy && eff) m.proxy.effect = eff;
-    m.proxyIcon.alpha = 1;
+    UIView *s = m.srcGlass;
+    if (!g.superview) { [ov removeFromSuperview]; return; }
+    CGRect to = m.src;
+    if (s && s.superview == g.superview) to = CGRectMake(s.center.x - s.bounds.size.width / 2.0, s.center.y - s.bounds.size.height / 2.0, s.bounds.size.width, s.bounds.size.height);
+    CGFloat sr = MIN(to.size.width, to.size.height) / 2.0;
     [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         m.content.alpha = 0; m.ind.alpha = 0;
         for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) x.alpha = 0;
     } completion:nil];
     [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
-        g.frame = m.src; g.layer.cornerRadius = sr;
+        g.frame = to; g.layer.cornerRadius = sr;
     } completion:^(__unused BOOL f) {
-        [UIView animateWithDuration:0.14 animations:^{ g.effect = nil; m.proxy.effect = nil; m.proxyIcon.alpha = 0; } completion:^(__unused BOOL f2) { [ov removeFromSuperview]; }];
+        [UIView animateWithDuration:0.12 animations:^{ g.effect = nil; } completion:^(__unused BOOL f2) { [ov removeFromSuperview]; }];
     }];
 }
 // 0.1-4d：收起动画单独拿出来
@@ -611,7 +642,7 @@ static void WCGPMAnimateOut(UIView *ov) {
     if (!ov) return;
     ov.userInteractionEnabled = NO;
     WCGPMMorph *m = objc_getAssociatedObject(ov, &kPMMorphKey);
-    if (m.menuGlass && WCGMenuSpringEnabled()) { WCGPMMorphHide(ov, m); return; }
+    if (m.fusion && m.menuGlass.superview) { WCGPMMorphHide(ov, m); return; }   // 0.1-4f
     UIView *card = [ov viewWithTag:1];
     if (!card) { [ov removeFromSuperview]; return; }
     for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) [UIView animateWithDuration:0.12 animations:^{ x.alpha = 0; }];
@@ -841,6 +872,11 @@ static BOOL WCGPMHasLive(UIView *tool) {
 static void WCGPMPrewarmIfNeeded(UIView *tool, UIView *plus);
 // 0.1-4e 第 3 项：⊕ 后面那块圆玻璃（我们的 tag 9473，同父视图里中心对上 ⊕ 的）在 root 坐标里；没有 = ⊕ 外扩成 ≥44 的圆
 static CGRect WCGPMSourceGlassRect(UIView *plus, UIView *root, CGRect pr) {
+    UIView *sg = WCGInputGlassFor(plus);   // 0.1-4f：玻璃可能在底栏容器里
+    if (sg.window && !sg.hidden && sg.alpha >= 0.01 && sg.tag == kWCGTagInputBtnGlass) {
+        CGRect f = [sg.superview convertRect:CGRectMake(sg.center.x - sg.bounds.size.width / 2.0, sg.center.y - sg.bounds.size.height / 2.0, sg.bounds.size.width, sg.bounds.size.height) toView:root];
+        if (CGRectContainsPoint(f, CGPointMake(CGRectGetMidX(pr), CGRectGetMidY(pr)))) return f;
+    }
     for (UIView *s in plus.superview.subviews) {
         if (s.tag != kWCGTagInputBtnGlass || s.hidden || s.alpha < 0.01) continue;
         CGRect f = [s.superview convertRect:s.frame toView:root];
@@ -851,6 +887,7 @@ static CGRect WCGPMSourceGlassRect(UIView *plus, UIView *root, CGRect pr) {
 }
 static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     WCGPMDismiss(NO);
+    if (gPMFusionOv) [gPMFusionOv removeFromSuperview];   // 0.1-4f：上一个还在收起动画里：马上拿掉（换回裁剪 / 容器），这次才能再融合
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
     if (![chat isKindOfClass:[UIViewController class]] || !chat.view.window) return;
     UIView *root = chat.view;
@@ -882,31 +919,22 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     CGFloat left = MAX(8, right - W);
     CGRect cf = CGRectMake(round(left), round(CGRectGetMinY(srcG) - 8 - H), W, H);
     BOOL spring = WCGMenuSpringEnabled();
-    UIVisualEffectView *ctr = spring ? WCGMakeGlassContainer(10) : nil;
     UIVisualEffectView *glass = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
     glass.layer.cornerRadius = kPMRadius;
     glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.clipsToBounds = YES;
-    UIView *card = nil;
-    if (ctr) {   // 容器：菜单玻璃直接放容器里（tag 1），玻璃自己有阴影
-        ctr.frame = ov.bounds;
-        ctr.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [ov addSubview:ctr];
-        glass.frame = cf;
-        glass.tag = 1;
-        [ctr.contentView addSubview:glass];
-        card = glass;
-    } else {
-        card = [[UIView alloc] initWithFrame:cf];
-        card.tag = 1;
-        card.layer.shadowColor = [UIColor blackColor].CGColor;
-        card.layer.shadowOpacity = 0.16;
-        card.layer.shadowRadius = 18;
-        card.layer.shadowOffset = CGSizeMake(0, 6);
-        glass.frame = card.bounds;
-        [card addSubview:glass];
-        [ov addSubview:card];
+    glass.frame = cf;
+    // 0.1-4f 第 1 项：融合目标 = ⊕ 后面我们的圆玻璃（在底栏常驻容器里）
+    UIView *srcGlass = nil;
+    NSString *realWhy = nil;
+    if (spring) {
+        UIView *sg = plus.window ? WCGInputGlassFor(plus) : nil;
+        if (!WCGLiquidGlassEffect()) realWhy = @"noglass";
+        else if (!sg || !sg.window || sg.hidden || sg.alpha < 0.01) realWhy = @"nosrc";
+        else if (sg.superview.superview.tag != kWCGTagBottomGlassCtr) realWhy = @"noctr";
+        else srcGlass = sg;
     }
+    UIView *card = nil;
     WCGPMScrollView *sv = [[WCGPMScrollView alloc] initWithFrame:CGRectMake(0, 0, W, H)];
     sv.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;   // 长出来时贴着右下（⊕ 那边）
     sv.contentSize = CGSizeMake(W, contentH);
@@ -950,6 +978,29 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     [sv wcgIndUpdate];
     [root addSubview:ov];
     gPMOverlay = ov;
+    WCGFusion *fu = nil;
+    if (srcGlass) {
+        @try { fu = WCGFusionOpen(srcGlass.superview, root, cf, &realWhy); } @catch (NSException *e) { fu = nil; realWhy = [NSString stringWithFormat:@"exc:%@", e.reason]; }
+    }
+    if (fu) {   // 菜单玻璃进 ⊕ 圆玻璃的容器，插在它下面
+        UIView *content = srcGlass.superview;
+        glass.tag = 1;
+        [content insertSubview:glass belowSubview:srcGlass];
+        card = glass;
+        ov.wcgFwd = glass;
+        gPMFusionOv = ov;
+    } else {
+        card = [[UIView alloc] initWithFrame:cf];
+        card.tag = 1;
+        card.layer.shadowColor = [UIColor blackColor].CGColor;
+        card.layer.shadowOpacity = 0.16;
+        card.layer.shadowRadius = 18;
+        card.layer.shadowOffset = CGSizeMake(0, 6);
+        glass.frame = card.bounds;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [card addSubview:glass];
+        [ov addSubview:card];
+    }
     objc_setAssociatedObject(ov, &kPMSrcKey, [NSValue valueWithCGRect:pr], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(ov, &kPMSVKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WCGWeakBox *cb = [WCGWeakBox new]; cb.view = root;
@@ -957,35 +1008,21 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     WCGHapticTick();
     if (plus.window && !WCGPressAnimInstalled(plus)) WCGPressPulse(plus, 0.92);   // 0.1-4e 第 3 项：没有按下动画的 ⊕ 补按一下（有的话按下 0.92 / 抬起弹簧已经做了）
     NSString *morphLine = nil;
-    if (ctr) {
-        // 替身：⊕ 那块圆玻璃 + ⊕ 图标快照，放在菜单玻璃上面（菜单从它下面出来）
-        UIVisualEffectView *proxy = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
-        proxy.frame = srcG;
-        proxy.layer.cornerRadius = MIN(srcG.size.width, srcG.size.height) / 2.0;
-        proxy.layer.cornerCurve = kCACornerCurveContinuous;
-        proxy.clipsToBounds = YES;
-        proxy.userInteractionEnabled = NO;
-        proxy.tag = 2;
-        [ctr.contentView addSubview:proxy];
-        UIView *icon = plus.window ? [plus snapshotViewAfterScreenUpdates:NO] : nil;
-        if (icon) { icon.frame = CGRectOffset(pr, -srcG.origin.x, -srcG.origin.y); icon.userInteractionEnabled = NO; [proxy.contentView addSubview:icon]; }
+    if (fu) {
+        UIView *content = srcGlass.superview;
+        CGRect sf = CGRectMake(srcGlass.center.x - srcGlass.bounds.size.width / 2.0, srcGlass.center.y - srcGlass.bounds.size.height / 2.0, srcGlass.bounds.size.width, srcGlass.bounds.size.height);
+        CGRect cfC = [root convertRect:cf toView:content];
         WCGPMMorph *m = [WCGPMMorph new];
-        m.menuGlass = glass; m.proxy = proxy; m.proxyIcon = icon; m.content = sv; m.ind = ind; m.src = srcG; m.fin = cf;
+        m.menuGlass = glass; m.srcGlass = srcGlass; m.content = sv; m.ind = ind; m.src = sf; m.fin = cfC; m.fusion = fu;
         objc_setAssociatedObject(ov, &kPMMorphKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CGFloat sr = MIN(srcG.size.width, srcG.size.height) / 2.0;
-        glass.frame = srcG; glass.layer.cornerRadius = sr;
+        glass.frame = sf; glass.layer.cornerRadius = MIN(sf.size.width, sf.size.height) / 2.0;
         sv.alpha = 0;
         [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-            glass.frame = cf; glass.layer.cornerRadius = kPMRadius;
+            glass.frame = cfC; glass.layer.cornerRadius = kPMRadius;
         } completion:nil];
         [UIView animateWithDuration:0.22 delay:0.1 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{ sv.alpha = 1; } completion:nil];
-        __weak UIVisualEffectView *wp = proxy; __weak UIView *wi = icon; __weak UIView *wov = ov;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!wov || gPMOverlay != wov) return;   // 已经在收：替身留着给收起用
-            [UIView animateWithDuration:0.18 animations:^{ wp.effect = nil; wi.alpha = 0; }];
-        });
         morphLine = [NSString stringWithFormat:@"menu morph type=plus container=1 anchor=%@", NSStringFromCGRect(srcG)];
-    } else if (spring) {   // 0.1-4d：从 ⊕ 长出来；收起反着缩回
+    } else if (spring) {   // 0.1-4d：从 ⊕ 长出来；收起反着缩回（0.1-4f：融合不行时的退路，没有替身）
         WCGGrowShow(card, srcG);
         morphLine = [NSString stringWithFormat:@"menu morph type=plus container=0 anchor=%@", NSStringFromCGRect(srcG)];
     } else {   // 原来的：锚在 ⊕ 那边放大
@@ -995,6 +1032,10 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         card.alpha = 0;
         card.transform = CGAffineTransformMakeScale(0.3, 0.3);
         [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{ card.transform = CGAffineTransformIdentity; card.alpha = 1; } completion:nil];
+    }
+    if (spring) {
+        NSString *rk = [NSString stringWithFormat:@"menu morph real type=plus container=%d fallback=%@", fu != nil, fu ? @"-" : (realWhy ?: @"?")];
+        WCGDiagOnChange(rk, [NSString stringWithFormat:@"menu morph real type=plus container=%d clip_fixed=%lu fallback=%@", fu != nil, (unsigned long)fu.clipFixed, fu ? @"-" : (realWhy ?: @"?")]);
     }
     if (morphLine) WCGDiagOnChange(@"menu morph type=plus", morphLine);
     if (scrolls) {
@@ -1029,7 +1070,7 @@ static void WCGPMHidePanelsIn(UIWindow *w) {
     NSUInteger i = 0;
     while (i < q.count && i < 3000) {
         UIView *x = q[i++];
-        if (x.tag == kWCGTagPlusMenu) continue;
+        if (x.tag == kWCGTagPlusMenu || x.tag == kWCGTagBottomGlassCtr) continue;
         if ([x isKindOfClass:c]) {
             if (![gPMHiddenPanels containsObject:x] && x.alpha > 0.01) {
                 if (!gPMHiddenPanels) gPMHiddenPanels = [NSHashTable weakObjectsHashTable];
@@ -1062,7 +1103,7 @@ static void WCGPMTableSave(UIViewController *chat) {
     while (i < q.count && i < 400) {
         UIView *x = q[i++];
         if ([x isKindOfClass:[UITableView class]]) { if (!best || x.bounds.size.height > best.bounds.size.height) best = (UITableView *)x; continue; }
-        if (x.tag == kWCGTagPlusMenu) continue;
+        if (x.tag == kWCGTagPlusMenu || x.tag == kWCGTagBottomGlassCtr) continue;
         [q addObjectsFromArray:x.subviews];
     }
     gPMTable = best; gPMTableOff = best.contentOffset; gPMTableCS = best.contentSize;
