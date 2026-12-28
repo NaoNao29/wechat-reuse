@@ -15,7 +15,19 @@ static UIColor *gWCGMenuIconColor;
 NSString *gWCGPendingText = nil;
 CMessageWrap *gWCGClownWrap = nil;
 
+static UIColor *WCGDominantColorOfImageRaw(UIImage *image);
+// 0.1-4b 第 1b 项：同一张图只采样一次（「复制」图标每次长按都是同一个 UIImage）
 static UIColor *WCGDominantColorOfImage(UIImage *image) {
+    if (!image) return nil;
+    static NSMapTable *memo = nil;
+    if (!memo) memo = [NSMapTable weakToStrongObjectsMapTable];
+    id v = [memo objectForKey:image];
+    if (v) return [v isKindOfClass:[UIColor class]] ? v : nil;
+    UIColor *c = WCGDominantColorOfImageRaw(image);
+    [memo setObject:c ?: (id)[NSNull null] forKey:image];
+    return c;
+}
+static UIColor *WCGDominantColorOfImageRaw(UIImage *image) {
     CGImageRef cg = image.CGImage;
     if (!cg) return nil;
     size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
@@ -55,6 +67,14 @@ static UIColor *WCGDominantColorOfImage(UIImage *image) {
 // 模式切换后下一次长按自动取到新模式的颜色）。
 static UIImage *WCGSymbolImageWithColor(NSString *name, UIColor *color) {
     if (!name || !color) return nil;
+    // 0.1-4b 第 1b 项：按「符号名 + 颜色」缓存（以前每次长按都重画一遍，菜单出来前多一截）
+    static NSCache *cache = nil;
+    if (!cache) { cache = [NSCache new]; cache.countLimit = 16; }
+    CGFloat cr = 0, cg = 0, cb = 0, ca = 0;
+    [color getRed:&cr green:&cg blue:&cb alpha:&ca];
+    NSString *ck = [NSString stringWithFormat:@"%@|%.3f|%.3f|%.3f|%.3f", name, cr, cg, cb, ca];
+    UIImage *hit = [cache objectForKey:ck];
+    if (hit) return hit;
     UIImage *symbol = nil;
     if (@available(iOS 13.0, *)) {
         UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightBlack];
@@ -71,7 +91,9 @@ static UIImage *WCGSymbolImageWithColor(NSString *name, UIColor *color) {
         CGContextSetBlendMode(c, kCGBlendModeSourceIn);
         CGContextFillRect(c, CGRectMake(0, 0, size.width, size.height));
     }];
-    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    UIImage *out = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (out) [cache setObject:out forKey:ck];
+    return out;
 }
 
 // 菜单图标的颜色：跟「复制」那一项在屏幕上的实际显示色取齐。
@@ -113,10 +135,7 @@ static UIColor *WCGMenuIconColorForItem(id copyItem) {
 static UIImage *WCGMatchedSymbolIcon(NSString *symbolName, id copyItem) {
     UIColor *color = WCGMenuIconColorForItem(copyItem);
     UIImage *img = WCGSymbolImageWithColor(symbolName, color);
-    if (img) {
-        WCGHookLog(@"reuse icon: symbol rendered with matched color");
-        return img;
-    }
+    if (img) return img;
     @try {
         id icon = [copyItem valueForKey:@"iconImage"];
         if ([icon isKindOfClass:[UIImage class]]) return icon;
@@ -213,6 +232,11 @@ NSString *WCGHiddenMenuSummary(void) {
 //   关着：玻璃换回深色磨砂（菜单每次长按重建，图标 / 字下次就是微信原样）。
 // 诊断 `msg menu dump`（第一次出现时一次：菜单视图链、窗口、容器、每项子视图）、`msg menu glass items= icons= seps= glass=`（变了才记）、`msg menu trait hook how=`（一次）。
 static BOOL WCGMsgMenuGlassRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyMsgMenuGlass]; }
+// 0.1-4b 第 1a 项：tag 83「菜单背景着色」——菜单背景颜色 + 浅 / 深色透明度那层（kWCGMenuTintKey）自己的开关。
+//   以前这层一直生效，没存过这个键 = 开（保留原样）；关 = 这层 alpha 0。tag 82 玻璃开着时只用玻璃，这层永远 alpha 0（用户：只用玻璃）。
+static BOOL WCGMenuBgTintRead(void) { id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyMenuBgTint]; return v ? [v boolValue] : YES; }
+BOOL WCGMenuBgTintEnabled(void) { WCG_PREF_CACHED(BOOL, WCGMenuBgTintRead()); }
+static char kWCGMenuStyleSigKey;
 BOOL WCGMsgMenuGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGMsgMenuGlassRead()); }
 static void WCGMsgMenuDump(UIView *cv) {
     static BOOL done = NO;
@@ -267,6 +291,13 @@ static void WCGMsgMenuGlassStyle(MMMenuContentView *cv, UIVisualEffectView *glas
         if (glass.tag != kWCGTagMsgMenuGlass) { glass.effect = eff ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]; glass.tag = kWCGTagMsgMenuGlass; }
     }
     if (tint && tint.alpha > 0) tint.alpha = 0;
+    // 0.1-4b 第 1b 项：同一个菜单、项数 / 尺寸 / 浅深色没变 = 已经染过，layoutSubviews 不再整套重做
+    NSArray *itemsNow = [cv respondsToSelector:@selector(menuItemViews)] ? [cv menuItemViews] : nil;
+    NSUInteger tmplN = 0;   // 已经是模板图的图标数（微信换回原图 → 签名变 → 再染）
+    for (UIView *iv in itemsNow) if ([iv respondsToSelector:@selector(getIconImageView)]) { id x = [(MMMenuItemView *)iv getIconImageView]; if ([x isKindOfClass:[UIImageView class]] && ((UIImageView *)x).image.renderingMode == UIImageRenderingModeAlwaysTemplate) tmplN++; }
+    NSString *sig = [NSString stringWithFormat:@"%lu|%lu|%.0fx%.0f|%ld|%d", (unsigned long)itemsNow.count, (unsigned long)tmplN, cv.bounds.size.width, cv.bounds.size.height, (long)cv.traitCollection.userInterfaceStyle, glass.tag == kWCGTagMsgMenuGlass];
+    if ([sig isEqualToString:objc_getAssociatedObject(cv, &kWCGMenuStyleSigKey) ?: @""]) return;
+    objc_setAssociatedObject(cv, &kWCGMenuStyleSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
     UIColor *fg = [UIColor labelColor];
     NSUInteger nItems = 0, nIcons = 0, nSeps = 0;
     NSArray *items = [cv respondsToSelector:@selector(menuItemViews)] ? [cv menuItemViews] : nil;
@@ -398,7 +429,7 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
         tint.layer.masksToBounds = YES;
         BOOL isDark = (contentView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
         tint.backgroundColor = WCGMenuBgColor();
-        tint.alpha = isDark ? WCGMenuBgDarkAlpha() : WCGMenuBgLightAlpha();
+        tint.alpha = (WCGMsgMenuGlassEnabled() || !WCGMenuBgTintEnabled()) ? 0 : (isDark ? WCGMenuBgDarkAlpha() : WCGMenuBgLightAlpha());   // 0.1-4b：tag 83 关 / tag 82 玻璃开 = 不着色
         @try { WCGMsgMenuGlassStyle(contentView, glass, tint); } @catch (__unused NSException *e) {}   // 0.1-4 第 6 项（关着 = 换回深色磨砂）
         // 菜单项容器本身也要透明，不然会把磨砂盖住。
         UIView *container = nil;
@@ -497,6 +528,96 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
     } @catch (__unused NSException *e) {}
 }
 
+// ================= 0.1-4b 第 1b / 1c 项：消息菜单出现前就染好 + 弹簧动画（tag 84） =================
+// 1b：玻璃 / 图标在菜单进窗口之前就染好：updateWithData: 末尾（已有）+ willMoveToWindow:（新窗口非空、第一次）各做一次；
+//   第一次真正染上玻璃时记一行 `msg menu apply phase=<update|willMove|layout> win=0|1`（每个进程一次）。复用 / 小丑图标按「符号 + 颜色」缓存，「复制」图标颜色按图缓存。
+// 1c：MMMenuController -setMenuVisible:animated:（头文件有、仓库里 WCGHideMenu 已经在调）：开关开着时
+//   出现 = 原方法 animated:NO（微信自己的出现动画关掉）→ 菜单内容视图加 CA 弹簧（0.85→1 + 透明→不透明，往长按的消息那边长出来；只加动画、模型值不动，
+//   不跟菜单挪位置的 frame 抢）；内容视图 didMoveToWindow 也补一次（0.5 秒内加过就不加）；
+//   收起 = 菜单当前样子拍一张快照（tag 9513，放在聊天那个窗口上同一位置）→ 原方法 animated:NO → 快照缩小淡出后拿掉。
+//   诊断 `msg menu anim visible= animated= spring=`（每种组合一次）、`msg menu spring phase=`（每种一次）。
+static __weak MMMenuContentView *gWCGMenuCV = nil;
+static char kWCGMenuSpringAtKey;
+static void WCGMsgMenuApplyPhase(MMMenuContentView *cv, NSString *phase) {
+    static BOOL logged = NO;
+    if (logged || !WCGMsgMenuGlassEnabled()) return;
+    UIVisualEffectView *g = objc_getAssociatedObject(cv, &kWCGMenuGlassKey);
+    if (g.tag != kWCGTagMsgMenuGlass) return;
+    logged = YES;
+    WCGDiagLog([NSString stringWithFormat:@"msg menu apply phase=%@ win=%d", phase, cv.window != nil]);
+}
+static CGPoint WCGMsgMenuAnchor(UIView *cv) {
+    CGRect b = cv.bounds;
+    CGPoint p = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+    BOOL fresh = gWCGMenuTargetAt > 0 && [NSDate timeIntervalSinceReferenceDate] - gWCGMenuTargetAt < 5 && !CGRectIsEmpty(gWCGMenuTargetWin);
+    if (fresh && cv.window) {
+        CGRect t = [cv convertRect:gWCGMenuTargetWin fromView:nil];
+        p.x = MIN(MAX(CGRectGetMidX(t), CGRectGetMinX(b) + 20), CGRectGetMaxX(b) - 20);
+        if (CGRectGetMinY(t) >= CGRectGetMidY(b)) p.y = CGRectGetMaxY(b);        // 消息在菜单下面：从下边长出来
+        else if (CGRectGetMaxY(t) <= CGRectGetMidY(b)) p.y = CGRectGetMinY(b);   // 消息在上面：从上边
+    }
+    return p;
+}
+static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
+    if (!cv || !cv.window || !WCGMenuSpringEnabled() || cv.bounds.size.width < 10) return;
+    NSNumber *at = objc_getAssociatedObject(cv, &kWCGMenuSpringAtKey);
+    CFTimeInterval now = CACurrentMediaTime();
+    if (at && now - at.doubleValue < 0.5) return;
+    objc_setAssociatedObject(cv, &kWCGMenuSpringAtKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGSpringLayerShow(cv, WCGMsgMenuAnchor(cv));
+    WCGDiagOnChange([NSString stringWithFormat:@"msg menu spring phase=%@", phase], nil);
+}
+static UIWindow *WCGMsgMenuHostWindow(UIView *cv) {
+    UIWindow *best = nil;
+    NSArray *ws = cv.window.windowScene ? cv.window.windowScene.windows : [UIApplication sharedApplication].windows;
+    for (UIWindow *w in ws) {
+        if (w == cv.window || w.hidden || w.alpha < 0.01 || w.windowLevel > UIWindowLevelNormal) continue;
+        if (w.isKeyWindow) return w;
+        if (!best && w.rootViewController) best = w;
+    }
+    return best;
+}
+static void WCGMsgMenuGhostOut(MMMenuContentView *cv) {
+    if (!cv.window || cv.bounds.size.width < 10) return;
+    UIWindow *host = WCGMsgMenuHostWindow(cv);
+    if (!host) return;
+    UIView *snap = [cv snapshotViewAfterScreenUpdates:NO];
+    if (!snap) return;
+    CGPoint anchor = WCGMsgMenuAnchor(cv);
+    snap.frame = [cv convertRect:cv.bounds toView:host];
+    snap.tag = kWCGTagMenuGhost;
+    snap.userInteractionEnabled = NO;
+    [host addSubview:snap];
+    WCGSpringHide(snap, anchor, nil, ^{ [snap removeFromSuperview]; });
+}
+static IMP gWCGMenuWillMoveOrig = NULL, gWCGMenuDidMoveOrig = NULL;
+static void WCGMenuWillMoveToWindow(UIView *self, SEL _cmd, UIWindow *w) {
+    if (gWCGMenuWillMoveOrig) ((void (*)(id, SEL, id))gWCGMenuWillMoveOrig)(self, _cmd, w);
+    if (!w) return;
+    @try {
+        UIVisualEffectView *g = objc_getAssociatedObject(self, &kWCGMenuGlassKey);
+        if (WCGMsgMenuGlassEnabled() && g.tag != kWCGTagMsgMenuGlass) WCGMsgMenuGlassStyle((MMMenuContentView *)self, g, objc_getAssociatedObject(self, &kWCGMenuTintKey));
+        WCGMsgMenuApplyPhase((MMMenuContentView *)self, @"willMove");
+    } @catch (__unused NSException *e) {}
+}
+static void WCGMenuDidMoveToWindow(UIView *self, SEL _cmd) {
+    if (gWCGMenuDidMoveOrig) ((void (*)(id, SEL))gWCGMenuDidMoveOrig)(self, _cmd);
+    if (!self.window || !WCGMenuSpringEnabled()) return;
+    __weak MMMenuContentView *wv = (MMMenuContentView *)self;
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGMsgMenuSpringOnce(wv, @"didMove"); } @catch (__unused NSException *e) {} });
+}
+static void WCGMenuWindowHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    Class c = NSClassFromString(@"MMMenuContentView");
+    if (!c) return;
+    NSString *h1 = nil, *h2 = nil;
+    gWCGMenuWillMoveOrig = WCGHookOwnOrAdd(c, @selector(willMoveToWindow:), (IMP)WCGMenuWillMoveToWindow, &h1);
+    gWCGMenuDidMoveOrig = WCGHookOwnOrAdd(c, @selector(didMoveToWindow), (IMP)WCGMenuDidMoveToWindow, &h2);
+    WCGDiagLog([NSString stringWithFormat:@"msg menu window hooks will=%@ did=%@", h1 ?: @"-", h2 ?: @"-"]);
+}
+
 %hook MMMenuContentView
 - (id)initWithFrame:(CGRect)frame {
     @try { WCGHookLog(@"MMMenuContentView initWithFrame"); } @catch (__unused NSException *e) {}   // 0.0-8 A8
@@ -505,7 +626,7 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
 - (void)layoutSubviews {
     %orig;
     // v45：每次排版都把磨砂和圆角贴回最新尺寸（菜单尺寸随内容变）。
-    @try { WCGStyleMenuContentView(self); } @catch (__unused NSException *e) {}   // 0.0-8 A8
+    @try { WCGStyleMenuContentView(self); WCGMsgMenuApplyPhase(self, @"layout"); } @catch (__unused NSException *e) {}   // 0.0-8 A8
 }
 - (void)setMenuData:(id)data {
     @try { WCGHookLog([NSString stringWithFormat:@"setMenuData: %@", NSStringFromClass([data class])]); } @catch (__unused NSException *e) {}
@@ -667,9 +788,12 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
     } @catch (__unused NSException *e) {
         WCGHookLog([NSString stringWithFormat:@"updateWithData EXCEPTION: %@", e]);
     }
+    if (WCGMsgMenuGlassEnabled() || WCGMenuSpringEnabled()) WCGMenuWindowHooks();   // 0.1-4b：第一次用到才装（willMove / didMove）
+    gWCGMenuCV = self;
     %orig;
     // v45：菜单搭好后立刻贴磨砂和圆角（排版时 layoutSubviews 还会再贴一次）。
     WCGStyleMenuContentView(self);
+    @try { WCGMsgMenuApplyPhase(self, @"update"); } @catch (__unused NSException *e) {}
 }
 %end
 
@@ -739,5 +863,22 @@ static void WCGStyleMenuContentView(MMMenuContentView *contentView) {
         gWCGMenuShiftApplied = 0;
     } @catch (__unused NSException *e) {}
     %orig;
+}
+// 0.1-4b 第 1c 项：菜单弹簧动画（tag 84 关着 = 原样）
+- (void)setMenuVisible:(BOOL)visible animated:(BOOL)animated {
+    BOOL spring = WCGMenuSpringEnabled();
+    WCGDiagOnChange([NSString stringWithFormat:@"msg menu anim visible=%d animated=%d spring=%d", visible, animated, spring], nil);
+    if (!spring) { %orig; return; }
+    MMMenuContentView *cv = gWCGMenuCV;
+    if (visible) {
+        WCGMenuWindowHooks();
+        %orig(visible, NO);
+        if (cv.window && cv.bounds.size.width >= 10) { @try { WCGMsgMenuSpringOnce(cv, @"visible"); } @catch (__unused NSException *e) {} }
+        else { __weak MMMenuContentView *wv = cv; dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGMsgMenuSpringOnce(wv, @"visible+1"); } @catch (__unused NSException *e) {} }); }
+        return;
+    }
+    BOOL shown = cv.window && !cv.window.hidden && cv.alpha > 0.01;
+    if (shown && animated) { @try { WCGMsgMenuGhostOut(cv); } @catch (__unused NSException *e) {} }
+    %orig(visible, shown ? NO : animated);
 }
 %end

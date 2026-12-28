@@ -915,6 +915,35 @@ static void WCGCGOverlayRefreshTitle(WCGCGOverlay *ov) {
     static int mqLogN = 0;
     if (marquee && mqLogN < 4) { mqLogN++; WCGDiagLog([NSString stringWithFormat:@"chat glass title marquee fs=%.1f name=%.0f tail=%.0f clip=%.0f pill=%.0f", fs, wn, wt, clipW, pw]); }
 }
+// 0.1-4b 第 2b 项：长按标题「修改备注」确定后乐观地先换标题：微信标题视图里大字标签中文字 = 旧备注的那个（旧备注空 = 第一个不是「(人数)」的大字标签）换成新字，
+//   我们的玻璃标题胶囊跟着重排。返回换之前的字（失败时 TitleMenu 用它换回）；新字空（清掉备注）不换（不知道群名会显示成什么）。
+NSString *WCGChatGlassTitleSet(UIViewController *vc, NSString *oldText, NSString *newText) {
+    if (!vc || !newText.length) return nil;
+    UIView *tv = vc.navigationItem.titleView;
+    if (!tv) return nil;
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray *q = [NSMutableArray arrayWithObject:tv];
+    NSUInteger i = 0;
+    while (i < q.count && i < 80) {
+        UIView *x = q[i++];
+        if (x.hidden || x.alpha < 0.01) continue;
+        if ([x isKindOfClass:[UILabel class]]) { if (((UILabel *)x).text.length) [labels addObject:(UILabel *)x]; continue; }
+        [q addObjectsFromArray:x.subviews];
+    }
+    CGFloat maxF = 0;
+    for (UILabel *l in labels) maxF = MAX(maxF, l.font.pointSize);
+    UILabel *hit = nil;
+    for (UILabel *l in labels) if (l.font.pointSize >= maxF - 1 && oldText.length && [l.text isEqualToString:oldText]) { hit = l; break; }
+    if (!hit) for (UILabel *l in labels) if (l.font.pointSize >= maxF - 1 && !oldText.length && ![l.text hasPrefix:@"("] && ![l.text hasPrefix:@"（"]) { hit = l; break; }
+    if (!hit) return nil;
+    NSString *before = hit.text;
+    hit.text = newText;
+    [hit.superview setNeedsLayout];
+    WCGCGOverlay *ov = nil;
+    for (UIView *s in vc.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) { ov = (WCGCGOverlay *)s; break; }
+    if (ov) { ov.titleSig = nil; @try { WCGCGOverlayRefreshTitle(ov); } @catch (__unused NSException *e) {} }
+    return before;
+}
 static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     for (UIView *s in vc.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) return (WCGCGOverlay *)s;
     if (!create) return nil;

@@ -459,47 +459,23 @@ static CGFloat WCGJumpBarTop(UIViewController *vc, UIView *tool, UIView *plus, N
     WCGDiagOnChange([NSString stringWithFormat:@"jump btn anchor via=%@", v], [NSString stringWithFormat:@"jump btn anchor via=%@ top=%.0f H=%.0f", v, top, H]);   // 每种来源记一次
     return top;
 }
-// 0.1-4 第 4 项：点了常常停在半路（滚动动画中微信补行 / 行高估算变了，contentSize 变大，动画按旧终点停下）。
-//   现在点按 = 先照旧滚到最后一行（动画），之后每 0.08 秒看一次：还在动（offset 变了 / 减速中）就等；停了没到真底
-//   （maxY = contentSize.h − bounds.h + adjustedContentInset.bottom）就再滚一轮（前几轮带动画、最后一轮不带），最多 6 轮；
-//   停在真底且下一次看还在（contentSize 不再长）= 成功。用户手指碰到表格（isTracking / isDragging）马上停；再点一次 = 从头来（代数号）。
-//   诊断 `jump bottom rounds=N ok=0|1 [why=]`（每次点一行）。
-static NSUInteger gWCGJumpChaseGen = 0;
-static CGFloat WCGJumpBottomY(UITableView *tv) {
-    UIEdgeInsets in = tv.adjustedContentInset;
-    return MAX(-in.top, tv.contentSize.height - tv.bounds.size.height + in.bottom);
-}
-static void WCGJumpChaseEnd(NSUInteger gen, int rounds, BOOL ok, NSString *why) {
-    if (gen != gWCGJumpChaseGen) return;
-    gWCGJumpChaseGen++;
-    WCGDiagLog([NSString stringWithFormat:@"jump bottom rounds=%d ok=%d%@", rounds, ok, why.length ? [@" why=" stringByAppendingString:why] : @""]);
-}
-static void WCGJumpChase(UITableView *tv, NSUInteger gen, int rounds, int polls, CGFloat lastY, BOOL atOnce) {
-    if (gen != gWCGJumpChaseGen) return;
-    if (!tv || !tv.window) { WCGJumpChaseEnd(gen, rounds, NO, @"gone"); return; }
-    if (tv.isTracking || tv.isDragging) { WCGJumpChaseEnd(gen, rounds, NO, @"user"); return; }
-    CGFloat y = tv.contentOffset.y, target = WCGJumpBottomY(tv);
-    BOOL moving = fabs(y - lastY) > 0.5 || tv.isDecelerating;
-    BOOL at = fabs(y - target) <= 1.0;
-    BOOL next = NO;
-    if (at && !moving) {
-        if (atOnce) { WCGJumpChaseEnd(gen, rounds, YES, nil); return; }   // 连着两次停在真底
-        next = YES; atOnce = YES;
-    } else {
-        atOnce = NO;
-        if (moving && polls < 70) next = YES;
-        else if (rounds >= 6) { WCGJumpChaseEnd(gen, rounds, NO, moving ? @"moving" : @"short"); return; }
-        else {
-            rounds++;
-            [tv setContentOffset:CGPointMake(tv.contentOffset.x, target) animated:(rounds < 5)];
-            next = YES; polls = 0;
-        }
-    }
-    if (!next) return;
-    __weak UITableView *wt = tv;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        @try { WCGJumpChase(wt, gen, rounds, polls + 1, y, atOnce); } @catch (__unused NSException *e) { WCGJumpChaseEnd(gen, rounds, NO, @"exc"); }
-    });
+// 0.1-4 第 4 项 → 0.1-4b 第 4 项：点了还是停在半路（设备 `jump bottom rounds=1 ok=1`：我们到了「已加载内容」的底，
+//   但微信是懒加载更新的消息——只有用户拖 / 滚的时候才去拿下一页，contentSize 不是最终的）。
+//   现在：先照旧滚到最后一行（动画），然后交给共用的 WCGChaseStart 底部模式（src/ScrollChase.xm）：到当前底、停稳 → 装作用户拖完
+//   （表格 delegate 的公开 scrollViewWillBeginDragging: / DidScroll: / DidEndDragging:willDecelerate:NO / DidEndDecelerating:）→ 等 ≤0.4 秒看 contentSize 长没长，
+//   长了 = 拿到新一页，滚到新底再来；不长 = 真到底。≤25 轮 / 4 秒；手指碰到表格就停；再点一次 = 重新来（旧的记 why=superseded）。
+//   诊断 `jump bottom rounds=N grew=M ms=… ok=0|1 why=…`（每次点一行）；第一次点时一次性 `jump api dump`（聊天页类 + 表格 delegate 类上名字含
+//   Bottom / Latest / LoadMore / loadNext / scrollTo / Newest 的方法名，只读名字、不调用，给以后找直接的路用）。
+static void WCGJumpApiDump(UITableView *tv) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSArray *kws = @[@"Bottom", @"Latest", @"LoadMore", @"loadNext", @"scrollTo", @"Newest"];
+    UIViewController *vc = WCGOwnerVCOf(tv);
+    id d = tv.delegate;
+    NSString *m = [NSString stringWithFormat:@"jump api dump vc=%@: %@ | dlg=%@: %@", vc ? NSStringFromClass([vc class]) : @"-", vc ? WCGChaseMethodNames([vc class], kws, 60) : @"-",
+                   d ? NSStringFromClass([d class]) : @"-", (d && d != (id)vc) ? WCGChaseMethodNames([d class], kws, 60) : @"(same)"];
+    WCGDiagLog(m.length > 3600 ? [m substringToIndex:3600] : m);
 }
 @implementation WCGJumpButton
 - (void)wcgTap {
@@ -507,10 +483,7 @@ static void WCGJumpChase(UITableView *tv, NSUInteger gen, int rounds, int polls,
         UITableView *tv = self.wcgTable;
         if (!tv) return;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        if (gWCGJumpChaseGen & 1) WCGJumpChaseEnd(gWCGJumpChaseGen, 0, NO, @"retap");   // 上一次还在追：记一行收掉
-        gWCGJumpChaseGen |= 1;   // 奇数 = 正在追
-        NSUInteger gen = gWCGJumpChaseGen;
-        CGFloat y0 = tv.contentOffset.y;
+        WCGJumpApiDump(tv);
         BOOL scrolled = NO;
         NSInteger ns = tv.numberOfSections;
         for (NSInteger s = ns - 1; s >= 0; s--) {
@@ -520,11 +493,22 @@ static void WCGJumpChase(UITableView *tv, NSUInteger gen, int rounds, int polls,
             scrolled = YES;
             break;
         }
-        if (!scrolled) [tv setContentOffset:CGPointMake(tv.contentOffset.x, WCGJumpBottomY(tv)) animated:YES];
-        __weak UITableView *wt = tv;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            @try { WCGJumpChase(wt, gen, 1, 1, y0, NO); } @catch (__unused NSException *e) { WCGJumpChaseEnd(gen, 1, NO, @"exc"); }
-        });
+        if (!scrolled) [tv setContentOffset:CGPointMake(tv.contentOffset.x, WCGChaseBottomY(tv)) animated:YES];
+        WCGChaseSpec *sp = [WCGChaseSpec new];
+        sp.slot = @"jump";
+        sp.tv = tv;
+        sp.mode = 0;
+        sp.dir = 1;
+        sp.maxRounds = 25;
+        sp.maxSec = 4.0;
+        sp.growWait = 0.4;
+        sp.rounds = 1;   // 上面那次滚动算第一轮
+        __weak WCGChaseSpec *wsp = sp;
+        sp.done = ^(BOOL ok, __unused NSIndexPath *ip, NSString *why, double ms) {
+            WCGChaseSpec *x = wsp;
+            WCGDiagLog([NSString stringWithFormat:@"jump bottom rounds=%d grew=%d ms=%.0f ok=%d why=%@", x.rounds, x.loads, ms, ok, why ?: @"-"]);
+        };
+        WCGChaseStart(sp);
     } @catch (__unused NSException *e) {}
 }
 @end

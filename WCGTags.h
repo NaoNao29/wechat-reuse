@@ -80,6 +80,9 @@ enum {
     kWCGTagTitleCover         = 9509,   // 0.1-4：长按标题菜单无感改备注 / 昵称 / 置顶时盖在窗口最上面的静态截图
     kWCGTagTitleAlert         = 9510,   // 0.1-4：长按标题菜单「修改备注 / 我的昵称」我们自己的玻璃输入框弹窗（在截图上面）
     kWCGTagMsgMenuGlass       = 9511,   // 0.1-4：消息菜单液态玻璃（tag 82）的玻璃层（MMMenuContentView 里最底下）
+    kWCGTagToastGlass         = 9512,   // 0.1-4b：提示液态玻璃（tag 85）：贴在微信 toast / 我们自己 toast 最底下的玻璃
+    kWCGTagOwnToast           = 9514,   // 0.1-4b：插件自己的 toast（WCGShowToast，加在 key window 上；截图盖着时也放在截图上面）
+    kWCGTagMenuGhost          = 9513,   // 0.1-4b：消息菜单收起时的弹簧动画替身（菜单的快照，加在主窗口上，动画完拿掉）
 
     // 跳过区间上界：按引入的版本命名，数值原样保留
     kWCGTagSkipHiR13          = 9445,

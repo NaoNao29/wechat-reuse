@@ -116,3 +116,8 @@
 #define kWCGKeySysTimeMode                  @"WCGlowSysTimeMode"            // 0.1-2p：微信居中时间条 0 不改（默认）/ 1 隐藏 / 2 移除（找不到证实过的行高路径 = 同隐藏 + 一次 dump）
 #define kWCGKeyPlusMenu                     @"WCGlowPlusMenu"               // 0.1-4：tag 81，单击加号不展开微信底部功能面板，改成加号上方向上弹出我们的液态玻璃菜单（项从微信面板运行时读），默认关
 #define kWCGKeyMsgMenuGlass                 @"WCGlowMsgMenuGlass"           // 0.1-4：tag 82，长按消息菜单（MMMenuContentView）液态玻璃底 + 图标 / 字 / 分隔线跟浅深色走，默认关
+#define kWCGKeyMenuBgTint                   @"WCGlowMenuBgTint"             // 0.1-4b：tag 83，长按菜单「背景着色」（菜单背景颜色 + 浅 / 深透明度那层）；没存过 = 开（以前一直生效，保留原样）；tag 82 开着时不生效（只用玻璃）
+#define kWCGKeyMenuSpring                   @"WCGlowMenuSpring"             // 0.1-4b：tag 84，菜单弹簧动画（消息菜单 / 标题菜单 / 我们的改名弹窗 / 加号菜单的出现和收起），默认关
+#define kWCGKeyToastGlass                   @"WCGlowToastGlass"             // 0.1-4b：tag 85，提示液态玻璃（微信自己的深色 toast + 插件自己的 toast 换液态玻璃），默认关
+#define kWCGKeyPlusMenuOrder                @"WCGlowPlusMenuOrder"          // 0.1-4b：加号菜单项顺序（标题数组；第一次读到微信面板后存，新项追加在后面）
+#define kWCGKeyPlusMenuHidden               @"WCGlowPlusMenuHidden"         // 0.1-4b：加号菜单里隐藏的项（标题数组）

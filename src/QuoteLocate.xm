@@ -372,10 +372,19 @@ static void WCGQuoteCoverShow(UIViewController *chatVC, UITableView *tv) {
 }
 static __weak UIViewController *gWCGQuoteRunVC = nil;
 static __weak UITableView *gWCGQuoteRunTV = nil;
+// 0.1-4b 第 5 项：每次点一行 `quote locate rounds= loads= ms= ok= why=`（rounds = 加载轮 + 追行轮，loads = 节点数 / 表格真的变多的次数）
+static CFTimeInterval gQLT0 = 0;
+static int gQLRounds = 0, gQLLoads = 0;
+static NSString *gQLKick = nil;
+static void WCGQuoteLocateLog(BOOL ok, NSString *why, int chaseRounds, int chaseLoads, NSString *dir) {
+    WCGDiagLog([NSString stringWithFormat:@"quote locate rounds=%d loads=%d ms=%.0f ok=%d why=%@ dir=%@ kick=%@ jump=none", gQLRounds + chaseRounds, gQLLoads + chaseLoads,
+        gQLT0 > 0 ? (CACurrentMediaTime() - gQLT0) * 1000.0 : -1.0, ok, why ?: @"-", dir, gQLKick ?: @"-"]);
+}
 @implementation WCGQuoteCoverTarget
 + (instancetype)shared { static WCGQuoteCoverTarget *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGQuoteCoverTarget new]; }); return s; }
 - (void)onCancel:(id)sender {
     gWCGQuoteGen++;   // 正在跑的轮次看到代号变了就停
+    WCGChaseCancel(@"quote");
     UITableView *tv = gWCGQuoteRunTV;
     if (tv) {
         [tv setContentOffset:tv.contentOffset animated:NO];
@@ -386,41 +395,66 @@ static __weak UITableView *gWCGQuoteRunTV = nil;
 }
 @end
 // 0.0-9：找到：拿掉截图（下面已经放回用户原来看到的位置，看起来一样），再一次平滑滚过去 + 闪
-static void WCGQuoteFinish(UIViewController *chatVC, UITableView *tv, NSIndexPath *ip) {
+// 0.1-4b 第 5 项：「滚过去」改成共用的 WCGChaseStart 行模式（src/ScrollChase.xm）：滚到原消息居中 → 停稳后再算行的位置（行高估算变了会漂）、漂了再滚 →
+//   原消息那格在屏幕上、核对 svrId 是它、连着两次不动才闪；中途行号对不上 / 被挤出已加载范围 → 重新找 / 往更早那头装作拖完加载。≤25 轮 / 5 秒，手指碰到就停。
+static void WCGQuoteChaseTo(UIViewController *chatVC, UITableView *tv, long long svrId, NSIndexPath *ip0, NSString *dirName, CGFloat (^wantY)(CGRect, UITableView *), BOOL flash, void (^fail)(void)) {
+    WCGChaseSpec *sp = [WCGChaseSpec new];
+    sp.slot = @"quote";
+    sp.tv = tv;
+    sp.mode = 1;
+    sp.dir = [dirName isEqualToString:@"back"] ? 1 : -1;
+    sp.maxRounds = 25;
+    sp.maxSec = 5.0;
+    sp.growWait = 0.5;
+    sp.cachedIP = ip0;
+    __weak UIViewController *wvc = chatVC;
+    __weak UITableView *wtv = tv;
+    sp.find = ^NSIndexPath *{ UIViewController *vc = wvc; UITableView *t = wtv; return (vc && t) ? WCGQuoteFindRow(vc, t, svrId) : nil; };
+    sp.isTarget = ^BOOL(NSIndexPath *ip) { UITableView *t = wtv; long long v = t ? WCGQuoteSvrIdAtRow(t, ip) : 0; return v == 0 || v == svrId; };   // 读不到（不是消息格）不当错
+    sp.wantY = wantY;
+    __weak WCGChaseSpec *wsp = sp;
+    sp.done = ^(BOOL ok, NSIndexPath *ip, NSString *why, __unused double ms) {
+        WCGChaseSpec *x = wsp;
+        WCGQuoteLocateLog(ok, why, x.rounds, x.loads, dirName);
+        UITableView *t = wtv;
+        if (ok && flash && t && ip) WCGQuoteFlash(t, ip);
+        if (!ok && fail && ![why isEqualToString:@"user"] && ![why isEqualToString:@"superseded"]) fail();
+    };
+    WCGChaseStart(sp);
+}
+static void WCGQuoteFinish(UIViewController *chatVC, UITableView *tv, NSIndexPath *ip, long long svrId) {
     CGPoint from = WCGQuoteOriginOffset(chatVC, tv);
-    CGRect rr = [tv rectForRowAtIndexPath:ip];
-    CGPoint target = CGPointMake(from.x, CGRectGetMidY(rr) - tv.bounds.size.height / 2.0);
     tv.contentOffset = from;
     [tv layoutIfNeeded];
     WCGQuoteCoverRemove();
-    WCGQuoteAnimateTo(tv, from, target, ip);
+    WCGQuoteChaseTo(chatVC, tv, svrId, ip, @"quote", nil, YES, nil);
 }
 // 「回原位」：按记下的那条引用消息重新找行，滚回它当时在屏幕上的高度（加载了更早消息也不会错）
+// 0.1-4b 第 5 项：同一个追行（往更新的方向加载），锚点那条回到它当时在屏幕上的高度；追不到 → 用记下的 offset
 BOOL WCGQuoteReturnToAnchor(void) {
     UITableView *tv = gWCGQuoteTable;
     UIViewController *chatVC = gWCGQuoteChatVC;
     if (!tv) return NO;
-    CGPoint from = tv.contentOffset;
-    NSIndexPath *ip = (chatVC && gWCGQuoteAnchorSvrId) ? WCGQuoteFindRow(chatVC, tv, gWCGQuoteAnchorSvrId) : nil;
-    if (ip) {
-        CGRect rr = [tv rectForRowAtIndexPath:ip];
-        WCGDiagLog([NSString stringWithFormat:@"quote return anchor row=%ld sec=%ld", (long)ip.row, (long)ip.section]);
-        WCGQuoteAnimateTo(tv, from, CGPointMake(from.x, rr.origin.y - gWCGQuoteAnchorY), nil);
+    gQLT0 = CACurrentMediaTime(); gQLRounds = 0; gQLLoads = 0; gQLKick = nil;
+    if (!chatVC || !gWCGQuoteAnchorSvrId) {
+        WCGDiagLog(@"quote return: anchor not found, use offset");
+        WCGQuoteAnimateTo(tv, tv.contentOffset, gWCGQuoteReturnOffset, nil);
         return YES;
     }
-    WCGDiagLog(@"quote return: anchor not found, use offset");
-    WCGQuoteAnimateTo(tv, from, gWCGQuoteReturnOffset, nil);
+    CGFloat ay = gWCGQuoteAnchorY;
+    CGPoint fallback = gWCGQuoteReturnOffset;
+    __weak UITableView *wtv = tv;
+    WCGQuoteChaseTo(chatVC, tv, gWCGQuoteAnchorSvrId, nil, @"back", ^CGFloat(CGRect rr, __unused UITableView *t) { return rr.origin.y - ay; }, NO, ^{
+        UITableView *t = wtv;
+        if (t) WCGQuoteAnimateTo(t, t.contentOffset, fallback, nil);
+    });
     return YES;
 }
 // 0.0-9：触发微信加载更早消息：推到顶 + 假装滚动 / 拖完；聊天页上能找到的「加载更多」方法（只认无参数、无返回值的，名字是猜的）也调一下
 static NSString *WCGQuoteKickLoad(UIViewController *chatVC, UITableView *tv) {
     [tv setContentOffset:CGPointMake(tv.contentOffset.x, -tv.adjustedContentInset.top) animated:NO];
     NSMutableArray *used = [NSMutableArray arrayWithObject:@"top"];
-    @try {
-        id<UIScrollViewDelegate> d = tv.delegate;
-        if ([d respondsToSelector:@selector(scrollViewDidScroll:)]) [d scrollViewDidScroll:tv];
-        if ([d respondsToSelector:@selector(scrollViewDidEndDragging:willDecelerate:)]) [d scrollViewDidEndDragging:tv willDecelerate:NO];
-    } @catch (__unused NSException *e) {}
+    WCGScrollNudge(tv);   // 0.1-4b：共用（WillBeginDragging / DidScroll / DidEndDragging:NO / DidEndDecelerating，delegate 响应才调）
     for (NSString *nm in @[@"loadMoreMessage", @"loadMoreMessages", @"onLoadMoreMessage", @"loadMoreHistoryMessage", @"tryLoadMoreMessage", @"loadPreviousMessages"]) {
         SEL sel = NSSelectorFromString(nm);
         Method m = class_getInstanceMethod([chatVC class], sel);
@@ -438,7 +472,8 @@ static void WCGQuoteRound(UIViewController *chatVC, UITableView *tv, long long s
     NSIndexPath *ip = WCGQuoteFindRow(chatVC, tv, svrId);
     if (ip) {
         WCGDiagLog([NSString stringWithFormat:@"quote found rounds=%d time=%.2fs", round, CACurrentMediaTime() - t0]);   // 0.0-9
-        WCGQuoteFinish(chatVC, tv, ip);
+        gQLRounds = round;
+        WCGQuoteFinish(chatVC, tv, ip, svrId);
         return;
     }
     NSArray *nodes = WCGQuoteNodes(chatVC);
@@ -448,11 +483,14 @@ static void WCGQuoteRound(UIViewController *chatVC, UITableView *tv, long long s
         WCGDiagLog([NSString stringWithFormat:@"quote give up rounds=%d cap=%d stuck=%d passed=%d nodes=%lu time=%.2fs", round, cap, stuck, passed, (unsigned long)nodes.count, CACurrentMediaTime() - t0]);   // 0.0-9
         tv.contentOffset = WCGQuoteOriginOffset(chatVC, tv);
         WCGQuoteCoverRemove();
+        gQLRounds = round;
+        WCGQuoteLocateLog(NO, stuck >= 2 ? @"oldest" : (passed ? @"deleted" : @"cap"), 0, 0, @"quote");
         WCGShowToast(stuck >= 2 ? @"已经到最早的消息了，没找到原消息" : (passed ? @"原消息可能已被删除" : @"原消息太早了，没找到"));
         return;
     }
     NSUInteger before = nodes.count;
     NSString *how = WCGQuoteKickLoad(chatVC, tv);
+    if (round == 0) gQLKick = how;
     if (round == 0) WCGDiagLog([NSString stringWithFormat:@"quote load kick=%@ nodes=%lu cap=%d", how, (unsigned long)before, cap]);   // 0.0-9
     __weak UIViewController *wvc = chatVC; __weak UITableView *wtv = tv;
     __block int polls = 0;
@@ -463,6 +501,7 @@ static void WCGQuoteRound(UIViewController *chatVC, UITableView *tv, long long s
         NSUInteger now = WCGQuoteNodes(vc).count;
         polls++;
         if (now > before || polls >= 17) {   // 变多了，或这轮超时（约 2.5 秒）
+            if (now > before) gQLLoads++;
             void (^keep)(void) = poll; poll = nil; (void)keep;
             WCGQuoteRound(vc, t, svrId, referTime, gen, round + 1, cap, now > before ? 0 : stuck + 1, t0);
             return;
@@ -485,12 +524,13 @@ static void WCGQuoteLoadAndFind(UIViewController *chatVC, UITableView *tv, long 
     NSInteger gen = ++gWCGQuoteGen;
     gWCGQuoteRunVC = chatVC; gWCGQuoteRunTV = tv;
     CFTimeInterval t0 = CACurrentMediaTime();
+    gQLT0 = t0; gQLRounds = 0; gQLLoads = 0; gQLKick = nil;
     NSArray *nodes = WCGQuoteNodes(chatVC);
     unsigned int t = 0;
     if (nodes && WCGQuoteNodeIndex(nodes, svrId, &t) >= 0) {
         // 已加载：直接找（摸的话也是同步的，同一帧里放回原位，不用盖截图）
         NSIndexPath *ip = WCGQuoteFindRow(chatVC, tv, svrId);
-        if (ip) { WCGDiagLog(@"quote found rounds=0 loaded"); WCGQuoteFinish(chatVC, tv, ip); return; }
+        if (ip) { WCGDiagLog(@"quote found rounds=0 loaded"); WCGQuoteFinish(chatVC, tv, ip, svrId); return; }
     }
     int cap = WCGQuoteRoundCap(referTime, WCGQuoteOldestTime(nodes));
     WCGQuoteCoverShow(chatVC, tv);

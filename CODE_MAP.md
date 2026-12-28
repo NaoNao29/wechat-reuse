@@ -1155,3 +1155,33 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 加号：读面板要调两次原方法（开 / 收），收的那次微信会切到键盘再被我们 resign（原来键盘开着就留着），都在截图下面；键盘窗口在截图上面，原来开着键盘时能看到一下起落。隐藏状态下触发面板项是否生效没证实，靠 `react=` 判断，没反应才打开原生面板（某些没有可见反应的项可能会多开一次面板）。
 - 标题菜单：编辑页第一个输入框当成要改的那个（「设置备注和标签」页若第一个不是备注会改错，看 `via=…>类.输入框类`）；保存后等编辑页自己退，3.5 秒没退 toast「修改可能没有成功」。
 - 底部胶囊容器如果就是聊天页视图 / 系统类，不挪容器（`bottom pill container none` / `chooks fail why=system`），只有 0.1-3a 的按钮钩子。
+
+## 0.1-4b（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4 `4bebceb`）
+依据：设备诊断 WCGlow-0.1-4-diag（iOS 27.0.1，微信 8.0.81）、截图 IMG_3102（微信「已复制」深色 toast）。新文件 `src/ScrollChase.xm`（共用追滚动）。
+新开关：tag 83「菜单背景着色」`WCGlowMenuBgTint`（外观与玻璃；**没存过 = 开**，保留以前一直生效的样子）、tag 84「菜单弹簧动画」`WCGlowMenuSpring`（默认关）、tag 85「提示液态玻璃」`WCGlowToastGlass`（默认关）。
+新键：`WCGlowPlusMenuOrder`（加号菜单项标题顺序）、`WCGlowPlusMenuHidden`（隐藏的标题）。新设置子页「加号菜单项目」（手势组，tag 81 下面，`wcgOpenPlusMenuItems` → `WCGPlusItemsController`）。
+新视图 tag：9512 toast 玻璃、9513 消息菜单收起替身（快照）、9514 插件自己的 toast（截图遮罩期间也放在最上面）。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1a | 菜单背景颜色 / 浅深透明度那层（kWCGMenuTintKey）有了自己的开关 83；tag 82 玻璃开着时这层永远 alpha 0（只用玻璃）；设置里两条滑杆 + 颜色行 dep = 83 开且 82 关（灰掉），组脚注说明 | Menu.xm `WCGMenuBgTintEnabled`、`WCGStyleMenuContentView`；Settings.xm `menuTintOn` | 高 |
+| 1b | 弹出慢：复用 / 小丑 SF 图标按「符号+颜色」NSCache、「复制」图标主色按 UIImage 记一次（以前每次长按都重画 + 逐像素采样）；玻璃染色按签名（项数 / 已模板图标数 / 尺寸 / 浅深 / 玻璃态）跳过重复；`willMoveToWindow:`（WCGHookOwnOrAdd，第一次用到时装）进窗口前再保证一次玻璃 | Menu.xm `WCGSymbolImageWithColor`、`WCGDominantColorOfImage`、`WCGMsgMenuGlassStyle`、`WCGMenuWillMoveToWindow` | 中（慢的真正来源没量过；`msg menu apply phase=` 看是不是进窗口前就染好） |
+| 1c | 弹簧（84）：`%hook MMMenuController -setMenuVisible:animated:`：出现 = 原方法 animated:NO + 内容视图加 CA 弹簧（CASpringAnimation transform 0.85→1，stiffness=(2π/0.45)²、damping=2·0.78·√k，opacity 0→1 0.18s，以长按的消息方向为锚；只加动画不改模型值，不跟挪 frame 的代码抢）；`didMoveToWindow` 补一次（0.5s 去重）；收起 = 快照放到聊天窗口同位置缩小淡出 + 原方法 animated:NO。同一开关管标题菜单 / 改名弹窗 / 加号菜单（UIView spring 0.45/0.78/0.6，收起 0.2s 缩到 0.88 淡出） | Menu.xm `WCGMsgMenuSpringOnce`、`WCGMsgMenuGhostOut`；Common.xm `WCGSpringShow/Hide/LayerShow` | 中（微信 animated:NO 的出现路径没证实，看 `msg menu anim`） |
+| 2b | 改名确定：弹窗马上收起；修改备注先乐观换标题（微信 titleView 里文字 = 旧备注的大字标签，旧备注空 = 第一个非「(人数)」大字标签；玻璃胶囊重排）+ 马上 toast「已修改」；填字后下一拍就点保存（去掉 0.15s），0.03s 看编辑页退没退（原 0.1s），一退就回聊天页拿截图；流程开始 0.15→0.05s、轮询 0.1→0.05s；失败 = 标题换回 + 失败 toast | TitleMenu.xm `WCGTMApply`、`WCGTMSaveWait`、`WCGTMFinish`；ChatGlass.xm `WCGChatGlassTitleSet` | 中 |
+| 2c | 提示液态玻璃（85）：插件 toast = 玻璃胶囊（labelColor 14pt）；微信 toast 运行时认：85 开着时装 `UIView -didMoveToWindow`（只装一次、之后看开关）：40–320×24–120、不在 cell / 导航栏 / 我们的视图里，下一拍看：水平居中（≤24pt）+ 1–16 字标签 +（深底 / 类名含 Toast·HUD·Tips；模糊视图本身只认类名）→ 贴玻璃（模糊视图 = 换 effect）、字 labelColor，类名记住之后直接认；不认的记 `toast cand`（≤8 类） | Common.xm `WCGToastConsider`、`WCGToastGlassify`、`WCGToastGlassRefresh` | 低–中（类没证实，靠 `toast dump` / `toast cand`） |
+| 3 | 加号菜单：0.1-4 选择子钩子设备上没进过。现在认加号实例：81 开着时加号上加我们的 UITapGR（`kPMTapKey`），微信的 UITapGR 停用（记着，关开关换回）；`%hook UIControl -sendAction:to:forEvent:` 对标记的加号、抬手那一下、非 WCG 目标 → 吞掉改弹菜单（0.3s 内已弹就只吞）。开 / 收原生面板 = 重放微信的路：0 UpInside target-action / 1 微信点按手势 target（WCGGRFireTargets）/ 2 onAttachmentModeChangeButtonClicked:，读面板时依次试（每条等 0.6s 看面板），开出来的记住。菜单固定 4 列宽、高 2.5 行（露半行）竖滚，从顶开始；顺序 / 隐藏按设置子页；全部隐藏 = 开原生面板 | PlusMenu.xm `WCGPlusMenuTapEnsure`（InputBar `WCGPlusEnsure` 调）、`WCGPMNativeToggleWith`、`WCGPMArrange`、`WCGPMHandle`；Settings.xm `WCGPlusItemsController` | 中（要看 `plus tap dump` 证实微信走哪条） |
+| 4 | 回到最新：共用 `WCGChaseStart` 底部模式：到当前底停稳 → `WCGScrollNudge`（delegate 响应的公开 WillBeginDragging / DidScroll / DidEndDragging:NO / DidEndDecelerating）→ ≤0.4s 看 contentSize / 行数长没长，长了再滚新底；≤25 轮 / 4s，手指碰到停；一次性 `jump api dump`（只读方法名） | JumpLatest.xm `wcgTap`、`WCGJumpApiDump`；ScrollChase.xm | 中 |
+| 5 | 快速定位引用 / 回原位：加载阶段照旧（节点数轮询，上限按时间差 8–60 轮，长时间段的老消息要这么多），推加载换成 `WCGScrollNudge`；找到后（和回原位）用 `WCGChaseStart` 行模式：滚到原消息居中（回原位 = 锚点回当时高度）→ 停稳再算行位置、漂了再滚 → 那格在屏幕上且 svrId 对 + 连着两次不动才闪；行号对不上重新找；没加载往更早（回原位 = 更新）那头装作拖完。≤25 轮 / 5s。原代码没调微信跳转方法（只有猜名的 loadMore*，`kick=` 里写） | QuoteLocate.xm `WCGQuoteChaseTo`、`WCGQuoteFinish`、`WCGQuoteReturnToAnchor`、`WCGQuoteKickLoad` | 中 |
+
+### 0.1-4b 诊断前缀
+- `msg menu apply phase=update|willMove|layout win=0|1`（一次）、`msg menu window hooks will= did=`（一次）、`msg menu anim visible= animated= spring=`（每种一次）、`msg menu spring phase=visible|visible+1|didMove`（每种一次）
+- `title edit ok=0|1 ms=… act= via= why=`（ms = 点确定到收尾）
+- `toast hook how= ok=`（一次）、`toast dump cls= sup= win= frame= text= bg= r= hint= subs=`（一次）、`toast glass applied cls=`（每类一次）、`toast cand cls= sup= frame= text= bg= ev=`（没认的候选，≤8 类）
+- `plus tap dump plus= ctl=目标:动作@事件位… events= grs=类 en= st= dlg= act=… toolSel=`（一次，停用微信手势之前）、`plus menu tap install cls=`、`plus menu hook hit via=tapGR|sendAction|selector sel=…`（每种 via 一次）、`plus menu native try m= via=`、`plus menu native ok m= via=`、`plus menu order saved n= new=`、`plus menu fallback why=nonative|allhidden|nopanel last=…|toggle EXC…`
+- `jump api dump vc=类: 方法… | dlg=类: 方法…`（一次）、`jump bottom rounds=N grew=M ms=… ok=0|1 why=nogrow|user|gone|rounds|time|superseded`（每次点）
+- `quote locate rounds=N loads=M ms=… ok=0|1 why=visible|user|rounds|time|noload|oldest|deleted|cap|superseded dir=quote|back kick=… jump=none`（每次点 / 回原位）
+
+### 0.1-4b 风险
+- 「装作拖完」会让微信以为用户拖过（比如收起新消息提示），WillBegin 后马上配 DidEnd，状态应复原。
+- 85 的 UIView didMoveToWindow 钩子全局；开关关着只多一次判断。误认的居中小深色块会被换玻璃（只换底）。
+- 加号：停用了微信的点按手势，我们重放它的 target 时手势 state 不是 Ended；微信若检查 state，那条路会无效 → 自动试下一条（看 `native try`）。

@@ -448,6 +448,96 @@ CMessageWrap *WCGWrapForCellView(UIView *cellView) {
     return WCGWrapFromObject(cellView);
 }
 
+// ================= 0.1-4b：菜单弹簧动画（tag 84）/ 提示液态玻璃（tag 85） =================
+static BOOL WCGMenuSpringRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyMenuSpring]; }
+BOOL WCGMenuSpringEnabled(void) { WCG_PREF_CACHED(BOOL, WCGMenuSpringRead()); }
+static BOOL WCGToastGlassRead(void) { return [[NSUserDefaults standardUserDefaults] boolForKey:kWCGKeyToastGlass]; }
+BOOL WCGToastGlassEnabled(void) { WCG_PREF_CACHED(BOOL, WCGToastGlassRead()); }
+// 以 v 的 bounds 里的点 p 为中心缩放 s（不改 anchorPoint，frame 不跳）
+static CGAffineTransform WCGScaleAbout(UIView *v, CGPoint p, CGFloat s) {
+    CGFloat ox = p.x - CGRectGetMidX(v.bounds), oy = p.y - CGRectGetMidY(v.bounds);
+    CGAffineTransform t = CGAffineTransformMakeTranslation(ox, oy);
+    t = CGAffineTransformScale(t, s, s);
+    return CGAffineTransformTranslate(t, -ox, -oy);
+}
+void WCGSpringShow(UIView *v, CGPoint anchor, UIView *fade) {
+    if (!v) return;
+    v.transform = WCGScaleAbout(v, anchor, 0.85);
+    v.alpha = 0;
+    if (fade && fade != v) fade.alpha = 0;
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        v.transform = CGAffineTransformIdentity;
+        if (fade && fade != v) fade.alpha = 1;
+    } completion:nil];
+    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{ v.alpha = 1; } completion:nil];
+}
+void WCGSpringHide(UIView *v, CGPoint anchor, UIView *fade, void (^done)(void)) {
+    if (!v) { if (done) done(); return; }
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{
+        v.transform = WCGScaleAbout(v, anchor, 0.88);
+        v.alpha = 0;
+        if (fade && fade != v) fade.alpha = 0;
+    } completion:^(__unused BOOL f) { if (done) done(); }];
+}
+// CA 弹簧：阻尼比 0.78、周期 0.45 秒 → stiffness = (2π/0.45)²，damping = 2·0.78·√stiffness（质量 1）
+void WCGSpringLayerShow(UIView *v, CGPoint anchor) {
+    CALayer *l = v.layer;
+    if (!l) return;
+    CGFloat ox = anchor.x - CGRectGetMidX(v.bounds), oy = anchor.y - CGRectGetMidY(v.bounds);
+    CATransform3D from = CATransform3DMakeTranslation(ox, oy, 0);
+    from = CATransform3DScale(from, 0.85, 0.85, 1);
+    from = CATransform3DTranslate(from, -ox, -oy, 0);
+    CATransform3D model = l.transform;
+    CASpringAnimation *sp = [CASpringAnimation animationWithKeyPath:@"transform"];
+    sp.mass = 1;
+    sp.stiffness = pow(2 * M_PI / 0.45, 2);
+    sp.damping = 2 * 0.78 * sqrt(sp.stiffness);
+    sp.initialVelocity = 0.6;
+    sp.fromValue = [NSValue valueWithCATransform3D:CATransform3DConcat(from, model)];
+    sp.toValue = [NSValue valueWithCATransform3D:model];
+    sp.duration = sp.settlingDuration;
+    [l addAnimation:sp forKey:@"wcg.spring"];
+    CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    op.fromValue = @0;
+    op.toValue = @(l.opacity);
+    op.duration = 0.18;
+    op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [l addAnimation:op forKey:@"wcg.spring.op"];
+}
+
+// 提示液态玻璃：给 v 贴一层玻璃（tag 9512，最底下），v 自己的底色清掉，深色模糊子视图藏掉，字跟浅深色走
+static void WCGToastGlassify(UIView *v, CGFloat radius) {
+    if (!v || [v viewWithTag:kWCGTagToastGlass]) return;
+    if ([v isKindOfClass:[UIVisualEffectView class]]) {   // 本身是模糊视图：不往里直接加子视图，换它的效果
+        UIVisualEffectView *ev = (UIVisualEffectView *)v;
+        if (ev.tag == 0) ev.tag = kWCGTagToastGlass;
+        ev.effect = WCGLiquidGlassEffect() ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+        ev.contentView.backgroundColor = [UIColor clearColor];
+        for (UIView *x in ev.contentView.subviews) if ([x isKindOfClass:[UILabel class]]) ((UILabel *)x).textColor = [UIColor labelColor];
+        return;
+    }
+    UIVisualEffectView *g = WCGMakeGlassView(UIBlurEffectStyleSystemMaterial);
+    g.tag = kWCGTagToastGlass;
+    g.userInteractionEnabled = NO;
+    g.frame = v.bounds;
+    g.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    g.layer.cornerRadius = radius;
+    g.layer.cornerCurve = kCACornerCurveContinuous;
+    g.clipsToBounds = YES;
+    for (UIView *s in v.subviews) if ([s isKindOfClass:[UIVisualEffectView class]] && s != g) s.alpha = 0;
+    v.backgroundColor = [UIColor clearColor];
+    [v insertSubview:g atIndex:0];
+    NSMutableArray *q = [NSMutableArray arrayWithArray:v.subviews];
+    NSUInteger i = 0;
+    while (i < q.count && i < 40) {
+        UIView *x = q[i++];
+        if (x == g) continue;
+        if ([x isKindOfClass:[UILabel class]]) { ((UILabel *)x).textColor = [UIColor labelColor]; continue; }
+        if ([x isKindOfClass:[UIImageView class]]) { x.tintColor = [UIColor labelColor]; continue; }
+        if (x.backgroundColor && x.subviews.count) x.backgroundColor = [UIColor clearColor];
+        [q addObjectsFromArray:x.subviews];
+    }
+}
 void WCGShowToast(NSString *text) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = nil;
@@ -456,25 +546,129 @@ void WCGShowToast(NSString *text) {
         }
         if (!win) win = [UIApplication sharedApplication].windows.firstObject;
         if (!win) return;
+        BOOL glass = WCGToastGlassEnabled();   // 0.1-4b：tag 85
         UILabel *l = [[UILabel alloc] init];
         l.text = text;
-        l.font = [UIFont systemFontOfSize:13];
-        l.textColor = [UIColor colorWithWhite:0.62 alpha:1];
-        l.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.35];
+        l.font = [UIFont systemFontOfSize:glass ? 14 : 13 weight:glass ? UIFontWeightMedium : UIFontWeightRegular];
+        l.textColor = glass ? [UIColor labelColor] : [UIColor colorWithWhite:0.62 alpha:1];
+        l.backgroundColor = glass ? [UIColor clearColor] : [[UIColor blackColor] colorWithAlphaComponent:0.35];
         l.textAlignment = NSTextAlignmentCenter;
         l.layer.cornerRadius = 18;
         l.layer.masksToBounds = YES;
         CGSize sz = [l sizeThatFits:CGSizeMake(win.bounds.size.width - 80, 60)];
-        CGFloat w = MIN(sz.width + 36, win.bounds.size.width - 40);
-        l.frame = CGRectMake((win.bounds.size.width - w) / 2.0, win.bounds.size.height - 190, w, 30);
-        l.alpha = 0;
-        [win addSubview:l];
-        [UIView animateWithDuration:0.25 animations:^{ l.alpha = 1; } completion:^(__unused BOOL fin) {
+        CGFloat w = MIN(sz.width + 36, win.bounds.size.width - 40), h = glass ? 36 : 30;
+        CGRect fr = CGRectMake((win.bounds.size.width - w) / 2.0, win.bounds.size.height - 190, w, h);
+        UIView *host = l;
+        if (glass) {
+            UIView *box = [[UIView alloc] initWithFrame:fr];
+            box.userInteractionEnabled = NO;
+            l.frame = box.bounds;
+            l.layer.masksToBounds = NO;
+            [box addSubview:l];
+            WCGToastGlassify(box, h / 2.0);
+            host = box;
+        } else l.frame = fr;
+        host.alpha = 0;
+        host.tag = kWCGTagOwnToast;
+        [win addSubview:host];
+        [UIView animateWithDuration:0.25 animations:^{ host.alpha = 1; } completion:^(__unused BOOL fin) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [UIView animateWithDuration:0.3 animations:^{ l.alpha = 0; } completion:^(__unused BOOL f2) { [l removeFromSuperview]; }];
+                [UIView animateWithDuration:0.3 animations:^{ host.alpha = 0; } completion:^(__unused BOOL f2) { [host removeFromSuperview]; }];
             });
         }];
     });
+}
+// 微信自己的深色 toast（类名不知道，运行时认）：tag 85 开着时 UIView -didMoveToWindow 钩子（第一次开时装，之后只看开关）。
+//   候选：进窗口、40–320 × 24–120、不是标签 / 图片 / 控件 / 我们的视图、不在 cell / 导航栏里；下一拍再看（字可能后设）：
+//   水平居中（离窗口中线 ≤ 24pt）、里面有 1–16 字的 UILabel，且（底色深 alpha>0.25 亮度<0.45 / 有模糊子视图 / 类名或父类名含 Toast / HUD / Tips）。
+//   一次性 `toast dump cls= sup= frame= text= bg= r=`；之后同一个类直接认（类名记在内存里），换玻璃：只换底，字 labelColor，行为全是微信的。
+static NSMutableSet<NSString *> *gWCGToastClasses = nil;
+static BOOL WCGToastNameHint(Class c) {
+    NSString *n = NSStringFromClass(c);
+    return [n rangeOfString:@"Toast" options:NSCaseInsensitiveSearch].location != NSNotFound || [n rangeOfString:@"HUD"].location != NSNotFound || [n rangeOfString:@"Tips"].location != NSNotFound;
+}
+static NSString *WCGToastLabelText(UIView *v, int depth) {
+    for (UIView *x in v.subviews) {
+        if (x.hidden) continue;
+        if ([x isKindOfClass:[UILabel class]]) { NSString *t = ((UILabel *)x).text ?: ((UILabel *)x).attributedText.string; if (t.length >= 1 && t.length <= 16) return t; continue; }
+        if (depth < 2) { NSString *t = WCGToastLabelText(x, depth + 1); if (t) return t; }
+    }
+    return nil;
+}
+static BOOL WCGToastDarkBg(UIView *v, NSString **bgOut) {
+    for (UIView *x in [@[v] arrayByAddingObjectsFromArray:v.subviews]) {
+        if ([x isKindOfClass:[UIVisualEffectView class]]) { if (bgOut) *bgOut = @"blur"; return YES; }
+        UIColor *c = x.backgroundColor;
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (c && [c getRed:&r green:&g blue:&b alpha:&a] && a > 0.25 && (0.299 * r + 0.587 * g + 0.114 * b) < 0.45 && x.bounds.size.width >= v.bounds.size.width * 0.6) {
+            if (bgOut) *bgOut = [NSString stringWithFormat:@"%.2f/%.2f", 0.299 * r + 0.587 * g + 0.114 * b, a];
+            return YES;
+        }
+    }
+    return NO;
+}
+static void WCGToastConsider(UIView *v) {
+    if (!WCGToastGlassEnabled() || !v.window || [v viewWithTag:kWCGTagToastGlass]) return;
+    UIWindow *w = v.window;
+    CGRect r = [v convertRect:v.bounds toView:nil];
+    if (fabs(CGRectGetMidX(r) - CGRectGetMidX(w.bounds)) > 24) return;
+    NSString *cls = NSStringFromClass(object_getClass(v));
+    BOOL known = [gWCGToastClasses containsObject:cls];
+    NSString *text = WCGToastLabelText(v, 0);
+    if (!text) return;
+    NSString *bg = @"-";
+    BOOL dark = WCGToastDarkBg(v, &bg);
+    BOOL hint = WCGToastNameHint(object_getClass(v)) || (v.superview && WCGToastNameHint(object_getClass(v.superview)));
+    BOOL isEV = [v isKindOfClass:[UIVisualEffectView class]];
+    if (!known && (isEV ? !hint : (!dark && !hint))) {   // 不认：只记候选（每个类一次、最多 8 个类），给下一轮认类用
+        static int candN = 0;
+        if (candN < 8 && WCGDiagChanged([@"toast.cand." stringByAppendingString:cls], @"1")) { candN++; WCGDiagLog([NSString stringWithFormat:@"toast cand cls=%@ sup=%@ frame=%@ text=%@ bg=%@ ev=%d", cls, v.superview ? NSStringFromClass(object_getClass(v.superview)) : @"-", NSStringFromCGRect(r), text, bg, isEV]); }
+        return;
+    }
+    static BOOL dumped = NO;
+    if (!dumped) {
+        dumped = YES;
+        NSMutableString *sub = [NSMutableString string];
+        for (UIView *x in v.subviews) [sub appendFormat:@"%@%@", sub.length ? @"," : @"", NSStringFromClass(object_getClass(x))];
+        WCGDiagLog([NSString stringWithFormat:@"toast dump cls=%@ sup=%@ win=%@ frame=%@ text=%@ bg=%@ r=%.1f hint=%d subs=%@", cls, v.superview ? NSStringFromClass(object_getClass(v.superview)) : @"-", NSStringFromClass(object_getClass(w)), NSStringFromCGRect(r), text, bg, v.layer.cornerRadius, hint, sub]);
+    }
+    if (!gWCGToastClasses) gWCGToastClasses = [NSMutableSet set];
+    [gWCGToastClasses addObject:cls];
+    CGFloat rad = v.layer.cornerRadius > 1 ? v.layer.cornerRadius : v.bounds.size.height / 2.0;
+    for (UIView *x in v.subviews) if (x.layer.cornerRadius > 1 && x.bounds.size.width >= v.bounds.size.width * 0.6) { rad = x.layer.cornerRadius; x.backgroundColor = [UIColor clearColor]; }
+    WCGToastGlassify(v, MIN(rad, v.bounds.size.height / 2.0));
+    WCGDiagOnChange([NSString stringWithFormat:@"toast glass applied cls=%@", cls], nil);
+}
+static BOOL WCGToastQuickReject(UIView *v) {
+    CGSize z = v.bounds.size;
+    if (z.width < 40 || z.width > 320 || z.height < 24 || z.height > 120) return YES;
+    if ([v isKindOfClass:[UILabel class]] || [v isKindOfClass:[UIImageView class]] || [v isKindOfClass:[UIControl class]] || [v isKindOfClass:[UIWindow class]] ||
+        [v isKindOfClass:[UIScrollView class]]) return YES;
+    if (![v isKindOfClass:[UIVisualEffectView class]] && (v.subviews.count == 0 || v.subviews.count > 6)) return YES;   // 模糊视图的子视图在 contentView 里，不按个数判断
+    int k = 0;
+    for (UIView *x = v; x && k < 10; x = x.superview, k++) {
+        if (x.tag >= 9400 && x.tag <= 9999) return YES;   // 我们的视图
+        if ([x isKindOfClass:[UITableViewCell class]] || [x isKindOfClass:[UICollectionViewCell class]] || [x isKindOfClass:[UINavigationBar class]]) return YES;
+    }
+    return NO;
+}
+static IMP gWCGToastOrigDMW = NULL;
+static void WCGToastDMW(UIView *self, SEL _cmd) {
+    if (gWCGToastOrigDMW) ((void (*)(id, SEL))gWCGToastOrigDMW)(self, _cmd);
+    if (!WCGToastGlassEnabled() || !self.window) return;
+    @try {
+        if (WCGToastQuickReject(self)) return;
+        __weak UIView *wv = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGToastConsider(wv); } @catch (__unused NSException *e) {} });
+    } @catch (__unused NSException *e) {}
+}
+void WCGToastGlassRefresh(void) {
+    static BOOL done = NO;
+    if (done || !WCGToastGlassEnabled()) return;
+    done = YES;
+    NSString *how = nil;
+    gWCGToastOrigDMW = WCGHookOwnOrAdd([UIView class], @selector(didMoveToWindow), (IMP)WCGToastDMW, &how);
+    WCGDiagLog([NSString stringWithFormat:@"toast hook how=%@ ok=%d", how ?: @"-", gWCGToastOrigDMW != NULL]);
 }
 
 // ================= 0.1-2c 第 6 项：玻璃按钮按下动画 =================

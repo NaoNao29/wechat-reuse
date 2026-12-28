@@ -654,6 +654,7 @@ static void WCGPlusEnsure(UIView *tool, NSString *from) {
         if (!objc_getAssociatedObject(tool, &kWCGPlusTreeKey)) { objc_setAssociatedObject(tool, &kWCGPlusTreeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGPlusLogTree(tool); }
         return;
     }
+    @try { WCGPlusMenuTapEnsure(tool, found); } @catch (__unused NSException *e) {}   // 0.1-4b：tag 81 认加号实例（我们的点按 / 停用微信的点按；关着 = 换回）
     BOOL marked = objc_getAssociatedObject(found, &kWCGPlusR21MarkKey) != nil;
     BOOL healthy = WCGPlusHealthy(found);
     if (found == cur && healthy) return;

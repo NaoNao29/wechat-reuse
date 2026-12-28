@@ -384,11 +384,12 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
     BOOL (^cursorOn)(void) = ^BOOL { return WCGSmoothCursorEnabled(); };
     BOOL (^bubbleOn)(void) = ^BOOL { return WCGRoundBubbleEnabled() || WCGBubbleGlassEnabled(); };   // 0.1-2b：气泡玻璃也用圆角 / 颜色
     void (^antiRefresh)(void) = ^{ WCGAntiRecallRefreshVisibleLabels(); };
+    BOOL (^menuTintOn)(void) = ^BOOL { return WCGMenuBgTintEnabled() && !WCGMsgMenuGlassEnabled(); };   // 0.1-4b
     void (^bubbleRefresh)(void) = ^{ WCGBubbleRefreshVisible(); };
     // 0.1-2i 第 4 项：8 组（外观与玻璃 / 聊天页 / 首页与底栏 / 搜索面板 / 群聊工具 / 消息功能 / 手势 / 诊断与关于），按常用程度排；
     //   每一行的类型、设置键、开关 tag、取值 / 依赖 / 刷新原样搬过来，只换了位置、图标，少数挪了组后看不懂的标题加了前缀（菜单背景…、撤回标签…、光标…）。
     secs = @[
-        @{@"h": @"外观与玻璃", @"f": @"聊天页液态玻璃总开关、新消息提示玻璃、头像圆角、长按菜单的圆角和背景。深浅两档分别对应浅色和深色模式。", @"rows": @[
+        @{@"h": @"外观与玻璃", @"f": @"聊天页液态玻璃总开关、新消息提示玻璃、头像圆角、长按菜单的圆角和背景。深浅两档分别对应浅色和深色模式。「消息菜单液态玻璃」开着时菜单只用玻璃，背景着色不生效。", @"rows": @[
             @{@"k": @"sw", @"t": @"聊天页液态玻璃", @"i": @"drop.fill", @"c": teal, @"tag": @62, @"key": kWCGKeyChatGlass, @"on": ^BOOL { return WCGChatGlassEnabled(); }},   // 0.1-0，默认关
             // 0.1-2e 第 3 项：tab 胶囊尺寸（只在 tag 64 开着时显示；改了马上重排）
             @{@"k": @"sw", @"t": @"新消息提示玻璃", @"i": @"chevron.up.circle", @"c": teal, @"tag": @55, @"key": kWCGKeyNewMsgPillGlass, @"on": ^BOOL { return WCGNewMsgPillGlassEnabled(); }},
@@ -401,12 +402,18 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
               @"after": ^{ if (WCGGlobalAvatarEnabled()) WCGGlobalAvatarRefresh(); }},
             @{@"k": @"sl", @"t": @"长按菜单圆角", @"i": @"rectangle.roundedtop", @"c": purple, @"key": kWCGKeyMenuCornerRadius, @"min": @0, @"max": @40,
               @"get": ^CGFloat { return WCGMenuCornerRadius(); }, @"fmt": num},
+            // 0.1-4b：菜单背景着色自己的开关（没存过 = 开，保留以前一直生效的样子）；消息菜单液态玻璃（82）开着时只用玻璃，下面三行变灰
+            @{@"k": @"sw", @"t": @"菜单背景着色", @"i": @"paintbrush", @"c": purple, @"tag": @83, @"key": kWCGKeyMenuBgTint, @"on": ^BOOL { return WCGMenuBgTintEnabled(); }},
             @{@"k": @"sl", @"t": @"菜单背景 · 浅色模式", @"i": @"sun.max", @"c": purple, @"key": kWCGKeyMenuBgLightAlpha, @"min": @0, @"max": @0.9,
-              @"get": ^CGFloat { return WCGMenuBgLightAlpha(); }, @"fmt": pct},
+              @"get": ^CGFloat { return WCGMenuBgLightAlpha(); }, @"fmt": pct, @"dep": menuTintOn},
             @{@"k": @"sl", @"t": @"菜单背景 · 深色模式", @"i": @"moon", @"c": purple, @"key": kWCGKeyMenuBgDarkAlpha, @"min": @0, @"max": @0.9,
-              @"get": ^CGFloat { return WCGMenuBgDarkAlpha(); }, @"fmt": pct},
+              @"get": ^CGFloat { return WCGMenuBgDarkAlpha(); }, @"fmt": pct, @"dep": menuTintOn},
             @{@"k": @"nav", @"t": @"菜单背景颜色", @"i": @"paintpalette", @"c": purple, @"sel": @"wcgShowMenuBgColorPicker",
-              @"detail": ^NSString * { return WCGMenuBgColorName(); }},
+              @"detail": ^NSString * { return WCGMenuBgColorName(); }, @"dep": menuTintOn},
+            // 0.1-4b：消息菜单 / 标题菜单 / 改名弹窗 / 加号菜单出现和收起用弹簧，默认关
+            @{@"k": @"sw", @"t": @"菜单弹簧动画", @"i": @"wand.and.rays", @"c": purple, @"tag": @84, @"key": kWCGKeyMenuSpring, @"on": ^BOOL { return WCGMenuSpringEnabled(); }},
+            // 0.1-4b：微信自己的深色提示（如「已复制」）和插件的提示换液态玻璃，默认关
+            @{@"k": @"sw", @"t": @"提示液态玻璃", @"i": @"text.bubble", @"c": teal, @"tag": @85, @"key": kWCGKeyToastGlass, @"on": ^BOOL { return WCGToastGlassEnabled(); }},
         ]},
         @{@"h": @"聊天页", @"f": @"气泡、输入栏、模糊。圆角气泡去掉小尖角，只对文字消息生效；浅色模式文字是黑的，选浅一点的气泡颜色，深色模式反之。光标参数改完下次打字生效。", @"rows": @[
             // 0.1-2i 第 6 项：右上胶囊「…」换成这个聊天的头像（动作不变），默认关；聊天页液态玻璃开着才有浮层
@@ -573,6 +580,9 @@ static NSArray<NSDictionary *> *WCGSettingsSections(void) {
             @{@"k": @"sw", @"t": @"长按加号进设置", @"i": @"plus.circle", @"c": green, @"tag": @1, @"key": kWCGKeyPlusLongPressEnabled, @"on": ^BOOL { return WCGPlusLongPressEnabled(); }},
             // 0.1-4：单击加号不展开微信底部功能面板，加号上方向上弹出液态玻璃菜单（项 = 微信面板里的照片 / 拍摄 / 位置 / 红包…，运行时读，点了触发微信自己的那一项），默认关
             @{@"k": @"sw", @"t": @"加号向上弹出菜单", @"i": @"rectangle.grid.2x2", @"c": green, @"tag": @81, @"key": kWCGKeyPlusMenu, @"on": ^BOOL { return WCGPlusMenuEnabled(); }},
+            // 0.1-4b：加号菜单里显示哪些、什么顺序（第一次在聊天里点加号读到微信面板后才有）
+            @{@"k": @"nav", @"t": @"加号菜单项目", @"i": @"list.number", @"c": green, @"sel": @"wcgOpenPlusMenuItems",
+              @"detail": ^NSString * { NSUInteger n = WCGPlusMenuSavedOrder().count, h = WCGPlusMenuHiddenSet().count; return n ? (h ? [NSString stringWithFormat:@"%lu 项 · 隐藏 %lu", (unsigned long)n, (unsigned long)h] : [NSString stringWithFormat:@"%lu 项", (unsigned long)n]) : @"未读取"; }},
             @{@"k": @"sw", @"t": @"双指长按打开设置", @"i": @"hand.point.up.left.and.text", @"c": green, @"tag": @67, @"key": kWCGKeyTwoFingerPanel, @"on": ^BOOL { return WCGTwoFingerPanelEnabled(); }},   // 0.1-2k 第 6 项，默认关
             @{@"k": @"sw", @"t": @"左滑加号清空输入框", @"i": @"delete.left", @"c": green, @"tag": @2, @"key": kWCGKeyPlusSwipeClearEnabled, @"on": ^BOOL { return WCGPlusSwipeClearEnabled(); }},
             @{@"k": @"sw", @"t": @"加号下滑换行", @"i": @"arrow.turn.down.left", @"c": green, @"tag": @73, @"key": kWCGKeyEmojiSwipeNewline, @"on": ^BOOL { return WCGEmojiSwipeNewlineEnabled(); }},   // 0.1-2s 表情按钮下滑换行 → 0.1-2t 挪到加号、挪进「手势」（键 / tag 不变，已开的照旧开），默认关：在加号上往下滑 = 输入框光标处插一个换行（不发送）
@@ -2671,4 +2681,91 @@ NSString *WCGSwitchStatesString(void) {
     UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:p];
     [self presentViewController:n animated:YES completion:nil];
 }
+@end
+
+// ================= 0.1-4b 第 3 项：设置子页「加号菜单项目」 =================
+// 列出读到过的加号菜单项（WCGlowPlusMenuOrder，第一次在聊天里点加号读微信面板后存；新项追加在后面），
+// 拖右边把柄排顺序（表格一直在编辑模式、只排序不删除），每行右边开关 = 在菜单里显示 / 隐藏（WCGlowPlusMenuHidden）。改了马上存，下次弹菜单生效。
+// 还没读到过：空表 + 提示「先在聊天里点一次加号」。
+@interface WCGPlusItemsController : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSString *> *order;
+@property (nonatomic, strong) NSMutableSet<NSString *> *hidden;
+@end
+@implementation WCGPlusItemsController
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"加号菜单项目";
+    self.order = [WCGPlusMenuSavedOrder() mutableCopy] ?: [NSMutableArray array];
+    self.hidden = [WCGPlusMenuHiddenSet() mutableCopy] ?: [NSMutableSet set];
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"c"];
+    self.tableView.editing = YES;
+    self.tableView.allowsSelectionDuringEditing = NO;
+    [self wcgEmptyState];
+}
+- (void)wcgEmptyState {
+    if (self.order.count) { self.tableView.backgroundView = nil; return; }
+    UILabel *l = [UILabel new];
+    l.text = @"先在聊天里点一次加号\n读到微信的功能面板后这里会列出全部项目";
+    l.numberOfLines = 0;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.textColor = [UIColor secondaryLabelColor];
+    l.font = [UIFont systemFontOfSize:15];
+    self.tableView.backgroundView = l;
+}
+- (void)wcgSave { WCGPlusMenuSaveOrder(self.order, self.hidden); }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.order.count; }
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return self.order.count ? @"拖右边的把柄调整顺序；关掉开关 = 不在加号菜单里显示。微信新增的项目会自动加在最后。" : nil; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"c" forIndexPath:ip];
+    NSString *t = self.order[(NSUInteger)ip.row];
+    c.textLabel.text = t;
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    UISwitch *sw = [c.editingAccessoryView isKindOfClass:[UISwitch class]] ? (UISwitch *)c.editingAccessoryView : nil;
+    if (!sw) { sw = [UISwitch new]; [sw addTarget:self action:@selector(wcgFlip:) forControlEvents:UIControlEventValueChanged]; c.editingAccessoryView = sw; }
+    sw.on = ![self.hidden containsObject:t];
+    sw.accessibilityLabel = t;
+    c.textLabel.textColor = sw.on ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+    return c;
+}
+- (void)wcgFlip:(UISwitch *)sw {
+    NSString *t = sw.accessibilityLabel;
+    if (!t.length) return;
+    if (sw.on) [self.hidden removeObject:t]; else [self.hidden addObject:t];
+    [self wcgSave];
+    NSUInteger i = [self.order indexOfObject:t];
+    if (i != NSNotFound) {
+        UITableViewCell *c = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)i inSection:0]];
+        c.textLabel.textColor = sw.on ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+    }
+}
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip { return UITableViewCellEditingStyleNone; }
+- (BOOL)tableView:(UITableView *)tv shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip { return NO; }
+- (BOOL)tableView:(UITableView *)tv canMoveRowAtIndexPath:(NSIndexPath *)ip { return YES; }
+- (void)tableView:(UITableView *)tv moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
+    if (from.row == to.row) return;
+    NSString *t = self.order[(NSUInteger)from.row];
+    [self.order removeObjectAtIndex:(NSUInteger)from.row];
+    [self.order insertObject:t atIndex:(NSUInteger)to.row];
+    [self wcgSave];
+}
+@end
+@interface WCGSettingsViewController (WCGPlusItems)
+- (void)wcgOpenPlusMenuItems;
+@end
+@implementation WCGSettingsViewController (WCGPlusItems)
+- (void)wcgOpenPlusMenuItems {
+    WCGPlusItemsController *p = [WCGPlusItemsController new];
+    UINavigationController *nav = self.navigationController;
+    if (nav) { [nav pushViewController:p animated:YES]; return; }
+    UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:p];
+    p.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:n action:@selector(wcgDismissSelf)];
+    [self presentViewController:n animated:YES completion:nil];
+}
+@end
+@interface UINavigationController (WCGPlusItemsDismiss)
+- (void)wcgDismissSelf;
+@end
+@implementation UINavigationController (WCGPlusItemsDismiss)
+- (void)wcgDismissSelf { [self dismissViewControllerAnimated:YES completion:nil]; }
 @end

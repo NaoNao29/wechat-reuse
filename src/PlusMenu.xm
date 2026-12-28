@@ -35,6 +35,10 @@ BOOL WCGPlusMenuEnabled(void) { WCG_PREF_CACHED(BOOL, WCGPlusMenuRead()); }
 @end
 
 static NSArray<WCGPlusItem *> *gPMItems = nil;
+static NSArray<WCGPlusItem *> *gPMShown = nil;   // 0.1-4b：按保存的顺序排好、去掉隐藏项后真正显示的
+static int gPMNativeMethod = -1;                 // 0.1-4b：打开 / 收起微信原生面板证实可用的方式（0 ctl / 1 gr / 2 sel），-1 = 还没证实
+static char kPMTapKey, kPMPlusMarkKey, kPMDisabledKey, kPMToolKey;
+static NSHashTable *gPMTouchedPlus = nil;         // 我们动过的加号（关开关时换回）
 static __weak UIView *gPMTool = nil;
 static __weak UIView *gPMPanel = nil;
 static BOOL gPMPass = NO;          // 我们自己调原方法
@@ -357,6 +361,104 @@ static BOOL WCGPMItemsAlive(void) {
     return NO;
 }
 
+// ---------------- 0.1-4b：顺序 / 隐藏（设置子页「加号菜单项目」） ----------------
+NSArray<NSString *> *WCGPlusMenuSavedOrder(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyPlusMenuOrder];
+    NSMutableArray *out = [NSMutableArray array];
+    if ([v isKindOfClass:[NSArray class]]) for (id t in (NSArray *)v) if ([t isKindOfClass:[NSString class]] && [t length] && ![out containsObject:t]) [out addObject:t];
+    return out;
+}
+NSSet<NSString *> *WCGPlusMenuHiddenSet(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kWCGKeyPlusMenuHidden];
+    NSMutableSet *out = [NSMutableSet set];
+    if ([v isKindOfClass:[NSArray class]]) for (id t in (NSArray *)v) if ([t isKindOfClass:[NSString class]]) [out addObject:t];
+    return out;
+}
+void WCGPlusMenuSaveOrder(NSArray<NSString *> *order, NSSet<NSString *> *hidden) {
+    if (order) WCGSetPref(kWCGKeyPlusMenuOrder, [order copy]);
+    if (hidden) WCGSetPref(kWCGKeyPlusMenuHidden, hidden.count ? [hidden.allObjects sortedArrayUsingSelector:@selector(compare:)] : nil);
+}
+// 读到面板后：保存的顺序 + 新项追加在后面（变了才存）；返回按顺序、去掉隐藏项的显示列表
+static NSArray<WCGPlusItem *> *WCGPMArrange(NSArray<WCGPlusItem *> *items) {
+    NSArray *saved = WCGPlusMenuSavedOrder();
+    NSMutableArray *order = [saved mutableCopy];
+    for (WCGPlusItem *it in items) if (it.title.length && ![order containsObject:it.title]) [order addObject:it.title];
+    if (![order isEqualToArray:saved]) { WCGPlusMenuSaveOrder(order, nil); WCGDiagLog([NSString stringWithFormat:@"plus menu order saved n=%lu new=%lu", (unsigned long)order.count, (unsigned long)(order.count - saved.count)]); }
+    NSSet *hidden = WCGPlusMenuHiddenSet();
+    NSMutableDictionary *byTitle = [NSMutableDictionary dictionary];
+    for (WCGPlusItem *it in items) if (it.title.length && !byTitle[it.title]) byTitle[it.title] = it;
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *t in order) { WCGPlusItem *it = byTitle[t]; if (it && ![hidden containsObject:t]) [out addObject:it]; }
+    return out;
+}
+
+// ---------------- 0.1-4b：加号的真实点按路径 + 打开 / 收起原生面板 ----------------
+// 设备 0.1-4 诊断：开着 81 点加号从没进过 onAttachmentModeChangeButtonClicked:（没有 `plus menu hook hit`），加号 = MMUIButton（WCGPin_）带微信的 UITapGR。
+// 所以不认选择子，认这个按钮实例：开关开着时加号上加我们自己的点按手势（标记 kPMTapKey），微信的点按手势先停用（记在 kPMDisabledKey，关开关换回）；
+// 微信要是走 target-action，UIControl -sendAction:to:forEvent: 钩子里认出是这个加号（kPMPlusMarkKey）且是抬手那一下，吞掉、改弹我们的菜单。长按 / 左滑 / 下滑不动。
+// 打开 / 收起原生面板 = 重放微信自己的那条路：0 加号 UpInside 的 target-action（不算我们的 WCG* 目标）/ 1 微信点按手势的 target（WCGGRFireTargets）/ 2 onAttachmentModeChangeButtonClicked:；
+// 读面板时按顺序试，哪条真的开出面板就记住（gPMNativeMethod），之后收起 / 兜底都用它。
+static BOOL gPMPass2 = NO;   // 我们自己在重放（sendAction 钩子放行）
+static NSArray *WCGPMCtlPairs(UIView *plus) {
+    if (![plus isKindOfClass:[UIControl class]]) return @[];
+    UIControl *c = (UIControl *)plus;
+    NSMutableArray *out = [NSMutableArray array];
+    for (id t in c.allTargets) {
+        if ([NSStringFromClass(object_getClass(t)) hasPrefix:@"WCG"]) continue;
+        for (NSString *a in [c actionsForTarget:t forControlEvent:UIControlEventTouchUpInside] ?: @[]) [out addObject:@[t, a]];
+        for (NSString *a in [c actionsForTarget:t forControlEvent:UIControlEventPrimaryActionTriggered] ?: @[]) [out addObject:@[t, a]];
+    }
+    return out;
+}
+static NSArray<UIGestureRecognizer *> *WCGPMWeChatTaps(UIView *plus) {
+    NSMutableArray *out = [NSMutableArray array];
+    NSHashTable *dis = objc_getAssociatedObject(plus, &kPMDisabledKey);
+    for (UIGestureRecognizer *g in plus.gestureRecognizers) {
+        if (![g isKindOfClass:[UITapGestureRecognizer class]] || objc_getAssociatedObject(g, &kPMTapKey) || objc_getAssociatedObject(g, &kWCGPlusR21MarkKey)) continue;
+        [out addObject:g];
+    }
+    for (UIGestureRecognizer *g in dis) if (![out containsObject:g] && g.view == plus) [out addObject:g];
+    return out;
+}
+static NSString *WCGPMGRAction(UIGestureRecognizer *g) {   // 只从 description 里读（action=xxx, target=<Cls …>）
+    NSString *d = g.description ?: @"";
+    NSMutableArray *acts = [NSMutableArray array];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"action=([A-Za-z0-9_:]+), target=<([A-Za-z0-9_]+)" options:0 error:nil];
+    for (NSTextCheckingResult *m in [re matchesInString:d options:0 range:NSMakeRange(0, d.length)]) [acts addObject:[NSString stringWithFormat:@"%@:%@", [d substringWithRange:[m rangeAtIndex:2]], [d substringWithRange:[m rangeAtIndex:1]]]];
+    return acts.count ? [acts componentsJoinedByString:@"/"] : @"-";
+}
+static BOOL WCGPMMethodAvail(int m, UIView *tool, UIView *plus) {
+    if (m == 0) return WCGPMCtlPairs(plus).count > 0;
+    if (m == 1) return WCGPMWeChatTaps(plus).count > 0;
+    if (m == 2) return [tool respondsToSelector:@selector(onAttachmentModeChangeButtonClicked:)];
+    return NO;
+}
+static int WCGPMNextMethod(int after, UIView *tool, UIView *plus) {
+    for (int m = after + 1; m <= 2; m++) if (WCGPMMethodAvail(m, tool, plus)) return m;
+    return -1;
+}
+static NSString *WCGPMNativeToggleWith(int m, UIView *tool, UIView *plus, id sender) {
+    NSString *via = nil;
+    gPMPass = YES; gPMPass2 = YES;
+    @try {
+        if (m == 0) {
+            for (NSArray *pr in WCGPMCtlPairs(plus)) { [(UIControl *)plus sendAction:NSSelectorFromString(pr[1]) to:pr[0] forEvent:nil]; via = [NSString stringWithFormat:@"ctl:%@", pr[1]]; break; }
+        } else if (m == 1) {
+            for (UIGestureRecognizer *g in WCGPMWeChatTaps(plus)) if (WCGGRFireTargets(g)) { via = [@"gr:" stringByAppendingString:WCGPMGRAction(g)]; break; }
+        } else if (m == 2) {
+            [(MMInputToolView *)tool onAttachmentModeChangeButtonClicked:sender ?: plus];
+            via = @"sel:onAttachmentModeChangeButtonClicked:";
+        }
+    } @catch (NSException *e) { via = nil; WCGPMFallbackLog([NSString stringWithFormat:@"toggle EXC m=%d %@", m, e.reason]); }
+    gPMPass = NO; gPMPass2 = NO;
+    return via;
+}
+static NSString *WCGPMNativeToggle(UIView *tool, UIView *plus, id sender) {
+    int m = gPMNativeMethod >= 0 ? gPMNativeMethod : WCGPMNextMethod(-1, tool, plus);
+    if (m < 0) return nil;
+    return WCGPMNativeToggleWith(m, tool, plus, sender);
+}
+
 // ---------------- 菜单 ----------------
 @interface WCGPMTarget : NSObject
 + (instancetype)shared;
@@ -368,9 +470,12 @@ static void WCGPMDismiss(BOOL animated) {
     if (!ov) return;
     if (!animated) { [ov removeFromSuperview]; return; }
     UIView *card = [ov viewWithTag:1];
+    if (WCGMenuSpringEnabled()) {   // 0.1-4b：tag 84（anchorPoint 已经在加号那边，往那里缩回去）
+        [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ ov.alpha = 0; card.transform = CGAffineTransformMakeScale(0.88, 0.88); } completion:^(__unused BOOL f) { [ov removeFromSuperview]; }];
+        return;
+    }
     [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ ov.alpha = 0; card.transform = CGAffineTransformMakeScale(0.6, 0.6); } completion:^(__unused BOOL f) { [ov removeFromSuperview]; }];
 }
-void WCGPlusMenuDismissAll(void) { dispatch_async(dispatch_get_main_queue(), ^{ WCGPMDismiss(NO); }); }
 static UIViewController *WCGPMTopVC(UIWindow *w) {
     UIViewController *v = w.rootViewController;
     for (int i = 0; v && i < 12; i++) {
@@ -392,9 +497,8 @@ static void WCGPMOpenNative(UIView *tool, NSString *why) {
     WCGPMFallbackLog(why);
     if (!tool.window) return;
     id sender = [tool respondsToSelector:@selector(attachmentButton)] ? [(MMInputToolView *)tool attachmentButton] : nil;
-    gPMPass = YES;
-    @try { [(MMInputToolView *)tool onAttachmentModeChangeButtonClicked:sender]; } @catch (__unused NSException *e) {}
-    gPMPass = NO;
+    UIView *plus = WCGPlusFind(tool, NULL) ?: ([sender isKindOfClass:[UIView class]] ? sender : nil);
+    WCGPMNativeToggle(tool, plus, sender);   // 0.1-4b：重放微信自己的那条路
 }
 static NSString *WCGPMFire(WCGPlusItem *it) {
     if ([it.kind isEqualToString:@"cv"]) {
@@ -428,8 +532,9 @@ static NSString *WCGPMFire(WCGPlusItem *it) {
     NSInteger idx = b.tag - 100;
     UIView *tool = self.tool;
     WCGPMDismiss(YES);
-    if (idx < 0 || idx >= (NSInteger)gPMItems.count || !tool) return;
-    WCGPlusItem *it = gPMItems[idx];
+    NSArray *shown = gPMShown;
+    if (idx < 0 || idx >= (NSInteger)shown.count || !tool) return;
+    WCGPlusItem *it = shown[idx];
     NSString *before = WCGPMState(tool);
     NSString *via = nil;
     @try { via = WCGPMFire(it); } @catch (NSException *e) { via = nil; WCGPMFallbackLog([NSString stringWithFormat:@"fire EXC %@", e.reason]); }
@@ -498,9 +603,10 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
     if (![chat isKindOfClass:[UIViewController class]] || !chat.view.window) return;
     UIView *root = chat.view;
-    NSArray<WCGPlusItem *> *items = gPMItems;
+    NSArray<WCGPlusItem *> *items = WCGPMArrange(gPMItems);   // 0.1-4b：保存的顺序、去掉隐藏项
+    gPMShown = items;
     NSUInteger n = items.count;
-    if (!n) return;
+    if (!n) { WCGPMOpenNative(tool, @"allhidden"); return; }
     [WCGPMTarget shared].tool = tool;
     UIView *ov = [[UIView alloc] initWithFrame:root.bounds];
     ov.tag = kWCGTagPlusMenu;
@@ -510,11 +616,13 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
     [bg addTarget:[WCGPMTarget shared] action:@selector(bgTap) forControlEvents:UIControlEventTouchUpInside];
     [ov addSubview:bg];
     CGRect pr = (plus && plus.window) ? [plus convertRect:plus.bounds toView:root] : CGRectMake(root.bounds.size.width - 52, root.bounds.size.height - root.safeAreaInsets.bottom - 50, 40, 40);
+    // 0.1-4b：固定大小：4 列宽；高 = 2.5 行（露半行提示能往下滑），项少于这么多就按实际高；竖着滚
     const CGFloat tw = 74, th = 84, pad = 12;
-    NSUInteger cols = MIN((NSUInteger)4, n), rows = (n + cols - 1) / cols;
+    NSUInteger cols = 4, rows = (n + cols - 1) / cols;
     CGFloat W = cols * tw + pad * 2, contentH = rows * th + pad * 2;
+    CGFloat fixedH = round(th * 2.5 + pad);
     CGFloat maxH = CGRectGetMinY(pr) - 10 - (root.safeAreaInsets.top + 56);
-    CGFloat H = MIN(contentH, MAX(maxH, th + pad * 2));
+    CGFloat H = MIN(MIN(contentH, fixedH), MAX(maxH, th + pad * 2));
     CGFloat right = MIN(CGRectGetMaxX(pr) + 4, root.bounds.size.width - 8);
     CGFloat left = MAX(8, right - W);
     CGRect cf = CGRectMake(round(left), round(CGRectGetMinY(pr) - 10 - H), W, H);
@@ -533,9 +641,8 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
     UIScrollView *sv = [[UIScrollView alloc] initWithFrame:glass.bounds];
     sv.contentSize = CGSizeMake(W, contentH);
     sv.showsVerticalScrollIndicator = contentH > H;
-    sv.alwaysBounceVertical = NO;
+    sv.alwaysBounceVertical = contentH > H;
     sv.backgroundColor = [UIColor clearColor];
-    if (contentH > H) sv.contentOffset = CGPointMake(0, contentH - H);   // 放不下：先显示最下面几行（离加号近）
     [glass.contentView addSubview:sv];
     for (NSUInteger i = 0; i < n; i++) {
         UIView *t = WCGPMTile(items[i], tw, th, (NSInteger)i);
@@ -549,15 +656,22 @@ static void WCGPMShow(UIView *tool, UIView *plus) {
     CGFloat ax = MIN(MAX((CGRectGetMidX(pr) - cf.origin.x) / W, 0), 1);
     card.layer.anchorPoint = CGPointMake(ax, 1);
     card.layer.position = CGPointMake(cf.origin.x + ax * W, CGRectGetMaxY(cf));
-    card.transform = CGAffineTransformMakeScale(0.3, 0.3);
     card.alpha = 0;
     WCGHapticTick();
-    [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{ card.transform = CGAffineTransformIdentity; card.alpha = 1; } completion:nil];
+    if (WCGMenuSpringEnabled()) {   // 0.1-4b：tag 84，iOS 26 式弹簧
+        card.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction animations:^{ card.transform = CGAffineTransformIdentity; } completion:nil];
+        [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{ card.alpha = 1; } completion:nil];
+    } else {
+        card.transform = CGAffineTransformMakeScale(0.3, 0.3);
+        [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{ card.transform = CGAffineTransformIdentity; card.alpha = 1; } completion:nil];
+    }
     WCGDiagOnChange([NSString stringWithFormat:@"plus menu show n=%lu cols=%lu rows=%lu scroll=%d", (unsigned long)n, (unsigned long)cols, (unsigned long)rows, contentH > H], nil);
 }
 
 // ---------------- 读面板 ----------------
-static void WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, UIView *cover, BOOL kbUp, NSUInteger gen, int tries) {
+// 0.1-4b：开 / 收面板用 WCGPMNativeToggleWith(method)；这条路 0.6 秒内开不出面板 → 换下一条（ctl → gr → sel）再等，开出来的那条记进 gPMNativeMethod。
+static void WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, UIView *cover, BOOL kbUp, NSUInteger gen, int tries, int method, NSString *openVia) {
     if (gen != gPMGen) return;
     void (^finish)(void) = ^{ gPMBusy = NO; dispatch_async(dispatch_get_main_queue(), ^{ [cover removeFromSuperview]; }); };
     if (!tool.window) { WCGPMFallbackLog(@"tool gone"); finish(); return; }
@@ -573,19 +687,28 @@ static void WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, UIView *cove
     if (panel) { @try { items = WCGPMCollect(panel, hits, &kind, &pages); } @catch (NSException *e) { items = nil; WCGPMFallbackLog([NSString stringWithFormat:@"collect EXC %@", e.reason]); } }
     if (items.count < 3) {
         if (tries < 12) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cover, kbUp, gen, tries + 1); });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cover, kbUp, gen, tries + 1, method, openVia); });
             return;
         }
-        WCGPMFallbackLog(panel ? [NSString stringWithFormat:@"fewitems n=%lu", (unsigned long)items.count] : @"nopanel");   // 原生面板留着（= 微信原样）
+        if (!panel) {   // 这条路没开出面板：换下一条
+            int next = WCGPMNextMethod(method, tool, plus);
+            if (next >= 0) {
+                __block NSString *v2 = nil;
+                WCGPMNoAnim(^{ v2 = WCGPMNativeToggleWith(next, tool, plus, sender); [chat.view layoutIfNeeded]; });
+                WCGDiagOnChange([NSString stringWithFormat:@"plus menu native try m=%d via=%@ (m=%d %@ opened nothing)", next, v2 ?: @"-", method, openVia ?: @"-"], nil);
+                dispatch_async(dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cover, kbUp, gen, 0, next, v2); });
+                return;
+            }
+        }
+        WCGPMFallbackLog(panel ? [NSString stringWithFormat:@"fewitems n=%lu", (unsigned long)items.count] : [NSString stringWithFormat:@"nopanel last=%@", openVia ?: @"-"]);   // 原生面板留着（= 微信原样）
         finish();
         return;
     }
+    if (gPMNativeMethod != method) { gPMNativeMethod = method; WCGDiagLog([NSString stringWithFormat:@"plus menu native ok m=%d via=%@", method, openVia ?: @"-"]); }
     if (gPMDumpPending) { WCGDiagLog(gPMDumpPending); gPMDumpPending = nil; }
     // 收起面板（在截图下面、不带动画）；0.12 秒后（微信可能下一拍才真收）再看收没收，截图到那时才拿掉
     WCGPMNoAnim(^{
-        gPMPass = YES;
-        @try { [(MMInputToolView *)tool onAttachmentModeChangeButtonClicked:sender]; } @catch (__unused NSException *e) {}
-        gPMPass = NO;
+        WCGPMNativeToggleWith(method, tool, plus, sender);
         if (!kbUp && input.isFirstResponder) [input resignFirstResponder];
         [chat.view layoutIfNeeded];
     });
@@ -606,6 +729,8 @@ static void WCGPMHarvest(UIView *tool, id sender, UIView *plus) {
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
     UIWindow *w = tool.window;
     if (![chat isKindOfClass:[UIViewController class]] || !w) { WCGPMOpenNative(tool, @"nochat"); return; }
+    int method = gPMNativeMethod >= 0 ? gPMNativeMethod : WCGPMNextMethod(-1, tool, plus);
+    if (method < 0) { WCGPMFallbackLog(@"nonative"); return; }
     UITextView *input = WCGFindInputTextView(chat);
     BOOL kbUp = input.isFirstResponder;
     UIImageView *cov = WCGStaticSnapshot(w, nil);
@@ -616,26 +741,16 @@ static void WCGPMHarvest(UIView *tool, id sender, UIView *plus) {
     [w addSubview:cov];
     gPMBusy = YES; gPMBusyAt = CACurrentMediaTime();
     NSUInteger gen = ++gPMGen;
+    __block NSString *via = nil;
     WCGPMNoAnim(^{
-        gPMPass = YES;
-        @try { [(MMInputToolView *)tool onAttachmentModeChangeButtonClicked:sender]; } @catch (__unused NSException *e) {}
-        gPMPass = NO;
+        via = WCGPMNativeToggleWith(method, tool, plus, sender);
         [chat.view layoutIfNeeded];
     });
-    dispatch_async(dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cov, kbUp, gen, 0); });
+    dispatch_async(dispatch_get_main_queue(), ^{ WCGPMHarvestStep(tool, sender, plus, cov, kbUp, gen, 0, method, via); });
 }
 
-// MMInputToolView -onAttachmentModeChangeButtonClicked: 钩子里调
-BOOL WCGPlusMenuIntercept(UIView *tool, id sender) {
-    if (gPMPass || !WCGPlusMenuEnabled() || !tool.window) return NO;
-    UIView *plus = WCGPlusFind(tool, NULL);
-    id ab = [tool respondsToSelector:@selector(attachmentButton)] ? [(MMInputToolView *)tool attachmentButton] : nil;
-    BOOL isPlus = NO;
-    if (sender && (sender == ab || sender == plus)) isPlus = YES;
-    else if ([sender isKindOfClass:[UIView class]] && plus && ([(UIView *)sender isDescendantOfView:plus] || [plus isDescendantOfView:(UIView *)sender])) isPlus = YES;
-    static BOOL hitLogged = NO;
-    if (!hitLogged) { hitLogged = YES; WCGDiagLog([NSString stringWithFormat:@"plus menu hook hit sender=%@ isPlus=%d ab=%@", sender ? NSStringFromClass(object_getClass(sender)) : @"nil", isPlus, ab ? NSStringFromClass(object_getClass(ab)) : @"nil"]); }
-    if (!isPlus) return NO;
+// 点了加号（不管从哪条路来）：已有菜单 = 收起；读面板中 = 吞掉；原生面板开着（兜底开的）= 照旧让微信收它；读过 = 直接弹；没读过 = 读
+static BOOL WCGPMHandle(UIView *tool, UIView *plus, id sender) {
     if (gPMBusy && CACurrentMediaTime() - gPMBusyAt > 3.0) {   // 保险：读面板卡住了 → 拿掉截图、放开
         gPMBusy = NO; gPMGen++;
         for (UIView *x in [tool.window.subviews copy]) if (x.tag == kWCGTagPlusCover) [x removeFromSuperview];
@@ -644,7 +759,139 @@ BOOL WCGPlusMenuIntercept(UIView *tool, id sender) {
     if (gPMBusy) return YES;   // 正在读面板：吞掉
     if (gPMOverlay) { WCGPMDismiss(YES); return YES; }
     if (gPMTool == tool && WCGPMPanelShown(gPMPanel)) return NO;   // 微信面板正开着（兜底打开的）：照旧让 ⊕ 收它
-    if (gPMTool == tool && gPMItems.count && WCGPMItemsAlive()) { WCGPMShow(tool, plus ?: ([ab isKindOfClass:[UIView class]] ? ab : nil)); return YES; }
-    @try { WCGPMHarvest(tool, sender, plus ?: ([ab isKindOfClass:[UIView class]] ? ab : nil)); } @catch (NSException *e) { gPMBusy = NO; WCGPMFallbackLog([NSString stringWithFormat:@"harvest EXC %@", e.reason]); return NO; }
+    if (gPMTool == tool && gPMItems.count && WCGPMItemsAlive()) { WCGPMShow(tool, plus); return YES; }
+    @try { WCGPMHarvest(tool, sender, plus); } @catch (NSException *e) { gPMBusy = NO; WCGPMFallbackLog([NSString stringWithFormat:@"harvest EXC %@", e.reason]); return NO; }
     return YES;
 }
+static void WCGPMHitLog(NSString *via, NSString *sel) {
+    WCGDiagOnChange([NSString stringWithFormat:@"plus menu hook hit via=%@", via], [NSString stringWithFormat:@"plus menu hook hit via=%@ sel=%@", via, sel ?: @"-"]);
+}
+// MMInputToolView -onAttachmentModeChangeButtonClicked: 钩子里调（0.1-4 的路；设备上没走到，留着：哪天微信走它也接得住）
+BOOL WCGPlusMenuIntercept(UIView *tool, id sender) {
+    if (gPMPass || !WCGPlusMenuEnabled() || !tool.window) return NO;
+    UIView *plus = WCGPlusFind(tool, NULL);
+    id ab = [tool respondsToSelector:@selector(attachmentButton)] ? [(MMInputToolView *)tool attachmentButton] : nil;
+    BOOL isPlus = NO;
+    if (sender && (sender == ab || sender == plus)) isPlus = YES;
+    else if ([sender isKindOfClass:[UIView class]] && plus && ([(UIView *)sender isDescendantOfView:plus] || [plus isDescendantOfView:(UIView *)sender])) isPlus = YES;
+    if (!isPlus) return NO;
+    WCGPMHitLog(@"selector", @"onAttachmentModeChangeButtonClicked:");
+    return WCGPMHandle(tool, plus ?: ([ab isKindOfClass:[UIView class]] ? ab : nil), sender);
+}
+
+// ---------------- 0.1-4b：认加号这个实例（点按手势 + sendAction） ----------------
+@interface WCGPMTapTarget : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+@end
+static CFTimeInterval gPMLastTapAt = 0;
+static NSString *WCGPMNativeDesc(UIView *tool, UIView *plus) {
+    NSMutableArray *a = [NSMutableArray array];
+    for (NSArray *pr in WCGPMCtlPairs(plus)) [a addObject:[NSString stringWithFormat:@"ctl:%@", pr[1]]];
+    for (UIGestureRecognizer *g in WCGPMWeChatTaps(plus)) [a addObject:[@"gr:" stringByAppendingString:WCGPMGRAction(g)]];
+    if ([tool respondsToSelector:@selector(onAttachmentModeChangeButtonClicked:)]) [a addObject:@"sel:onAttachmentModeChangeButtonClicked:"];
+    return a.count ? [a componentsJoinedByString:@","] : @"-";
+}
+@implementation WCGPMTapTarget
++ (instancetype)shared { static WCGPMTapTarget *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGPMTapTarget new]; }); return s; }
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return WCGPlusMenuEnabled(); }
+- (void)plusTap:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded || !WCGPlusMenuEnabled()) return;
+    UIView *plus = g.view;
+    WCGWeakBox *box = objc_getAssociatedObject(plus, &kPMToolKey);
+    UIView *tool = box.view;
+    if (!tool || !tool.window) return;
+    gPMLastTapAt = CACurrentMediaTime();
+    WCGPMHitLog(@"tapGR", WCGPMNativeDesc(tool, plus));
+    @try { WCGPMHandle(tool, plus, plus); } @catch (__unused NSException *e) {}
+}
+@end
+static void WCGPMRestorePlus(UIView *plus) {
+    if (!plus) return;
+    for (UIGestureRecognizer *g in [plus.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kPMTapKey)) [plus removeGestureRecognizer:g];
+    NSHashTable *dis = objc_getAssociatedObject(plus, &kPMDisabledKey);
+    for (UIGestureRecognizer *g in dis) g.enabled = YES;
+    objc_setAssociatedObject(plus, &kPMDisabledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(plus, &kPMPlusMarkKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [gPMTouchedPlus removeObject:plus];
+}
+static void WCGPMTapDump(UIView *tool, UIView *plus) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSMutableString *m = [NSMutableString stringWithFormat:@"plus tap dump plus=%@ ctl=", NSStringFromClass(object_getClass(plus))];
+    if ([plus isKindOfClass:[UIControl class]]) {
+        UIControl *c = (UIControl *)plus;
+        NSUInteger k = 0;
+        for (id t in c.allTargets) {
+            for (int b = 0; b <= 13; b++) {
+                NSArray *acts = [c actionsForTarget:t forControlEvent:(UIControlEvents)(1u << b)];
+                for (NSString *a in acts) [m appendFormat:@"%@%@:%@@%d", k++ ? @"," : @"", NSStringFromClass(object_getClass(t)), a, b];
+            }
+        }
+        if (!k) [m appendString:@"-"];
+        [m appendFormat:@" events=0x%lx", (unsigned long)c.allControlEvents];
+    } else [m appendString:@"(not UIControl)"];
+    [m appendString:@" grs="];
+    NSUInteger k = 0;
+    for (UIGestureRecognizer *g in plus.gestureRecognizers) {
+        [m appendFormat:@"%@%@%@ en=%d st=%ld dlg=%@ act=%@", k++ ? @" | " : @"", objc_getAssociatedObject(g, &kWCGPlusR21MarkKey) ? @"*" : @"", NSStringFromClass(object_getClass(g)), g.enabled, (long)g.state,
+            g.delegate ? NSStringFromClass(object_getClass(g.delegate)) : @"-", WCGPMGRAction(g)];
+    }
+    [m appendFormat:@" toolSel=%d", [tool respondsToSelector:@selector(onAttachmentModeChangeButtonClicked:)]];
+    WCGDiagLog(m);
+}
+// InputBar 找到 / 核对加号时调（WCGPlusEnsure：didMoveToWindow、聊天页出现、layoutSubviews 1 秒一次）
+void WCGPlusMenuTapEnsure(UIView *tool, UIView *plus) {
+    if (!plus || !tool) return;
+    BOOL on = WCGPlusMenuEnabled();
+    UIGestureRecognizer *ours = nil;
+    for (UIGestureRecognizer *g in plus.gestureRecognizers) if (objc_getAssociatedObject(g, &kPMTapKey)) { ours = g; break; }
+    if (!on) { if (ours || objc_getAssociatedObject(plus, &kPMDisabledKey)) WCGPMRestorePlus(plus); return; }
+    WCGPMTapDump(tool, plus);   // 停用微信手势之前记（en= 是微信原样）
+    WCGWeakBox *box = objc_getAssociatedObject(plus, &kPMToolKey);
+    if (!box) { box = [WCGWeakBox new]; objc_setAssociatedObject(plus, &kPMToolKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (box.view != tool) box.view = tool;
+    objc_setAssociatedObject(plus, &kPMPlusMarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!gPMTouchedPlus) gPMTouchedPlus = [NSHashTable weakObjectsHashTable];
+    [gPMTouchedPlus addObject:plus];
+    if (!ours) {
+        UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:[WCGPMTapTarget shared] action:@selector(plusTap:)];
+        t.delegate = [WCGPMTapTarget shared];
+        objc_setAssociatedObject(t, &kPMTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [plus addGestureRecognizer:t];
+        WCGDiagOnChange([NSString stringWithFormat:@"plus menu tap install cls=%@", NSStringFromClass(object_getClass(plus))], nil);
+    }
+    NSHashTable *dis = objc_getAssociatedObject(plus, &kPMDisabledKey);
+    for (UIGestureRecognizer *g in plus.gestureRecognizers) {
+        if (![g isKindOfClass:[UITapGestureRecognizer class]] || objc_getAssociatedObject(g, &kPMTapKey) || objc_getAssociatedObject(g, &kWCGPlusR21MarkKey) || !g.enabled) continue;
+        if (!dis) { dis = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(plus, &kPMDisabledKey, dis, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        [dis addObject:g];
+        g.enabled = NO;
+    }
+}
+void WCGPlusMenuDismissAll(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WCGPMDismiss(NO);
+        if (!WCGPlusMenuEnabled()) for (UIView *p in [gPMTouchedPlus.allObjects copy]) WCGPMRestorePlus(p);
+    });
+}
+
+// 微信走 target-action 的话：抬手那一下发给加号的动作吞掉，改弹我们的菜单（我们的点按手势 0.3 秒内已经弹过就只吞）。按下 / 拖动等别的阶段照旧。
+%hook UIControl
+- (void)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
+    if (gPMPass2 || !WCGPlusMenuEnabled() || !objc_getAssociatedObject(self, &kPMPlusMarkKey)) { %orig; return; }
+    @try {
+        if ([NSStringFromClass(object_getClass(target)) hasPrefix:@"WCG"]) { %orig; return; }
+        UITouch *t = event.allTouches.anyObject;
+        BOOL up = !t || t.phase == UITouchPhaseEnded;
+        if (!up) { %orig; return; }
+        WCGWeakBox *box = objc_getAssociatedObject(self, &kPMToolKey);
+        UIView *tool = box.view;
+        if (!tool.window) { %orig; return; }
+        WCGPMHitLog(@"sendAction", NSStringFromSelector(action));
+        if (CACurrentMediaTime() - gPMLastTapAt > 0.3) { gPMLastTapAt = CACurrentMediaTime(); WCGPMHandle(tool, self, self); }
+        return;
+    } @catch (__unused NSException *e) {}
+    %orig;
+}
+%end

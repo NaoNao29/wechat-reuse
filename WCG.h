@@ -671,6 +671,47 @@ BOOL WCGPlusMenuEnabled(void);        // src/PlusMenu.xm：tag 81 加号向上�
 void WCGPlusMenuDismissAll(void);     // 拨开关关掉
 BOOL WCGPlusMenuIntercept(UIView *tool, id sender);   // MMInputToolView onAttachmentModeChangeButtonClicked: 钩子里调：YES = 我们接管（不调微信原方法）
 BOOL WCGMsgMenuGlassEnabled(void);    // src/Menu.xm：tag 82 消息菜单液态玻璃
+// ---- 0.1-4b ----
+BOOL WCGMenuBgTintEnabled(void);      // src/Menu.xm：tag 83 菜单背景着色（没存过 = 开）
+BOOL WCGMenuSpringEnabled(void);      // src/Common.xm：tag 84 菜单弹簧动画
+BOOL WCGToastGlassEnabled(void);      // src/Common.xm：tag 85 提示液态玻璃
+void WCGToastGlassRefresh(void);      // src/Common.xm：拨 85 时装钩子
+// 弹簧：v 从 0.85 → 1、透明 → 不透明（UIView 动画，改 v.transform，只给我们自己的视图用）；anchor = v 自己 bounds 里的点（往这里缩 / 从这里长出来）
+void WCGSpringShow(UIView *v, CGPoint anchor, UIView *fade);
+void WCGSpringHide(UIView *v, CGPoint anchor, UIView *fade, void (^done)(void));
+// 弹簧（只加 CA 动画、模型值不动：给微信的视图用，不跟它的 frame / transform 抢）
+void WCGSpringLayerShow(UIView *v, CGPoint anchor);
+NSArray<NSString *> *WCGPlusMenuSavedOrder(void);   // src/PlusMenu.xm：设置子页用
+NSSet<NSString *> *WCGPlusMenuHiddenSet(void);
+void WCGPlusMenuSaveOrder(NSArray<NSString *> *order, NSSet<NSString *> *hidden);
+void WCGPlusMenuTapEnsure(UIView *tool, UIView *plus);   // src/PlusMenu.xm：InputBar 找到 / 核对加号时调
+// src/ScrollChase.xm（0.1-4b 第 4 / 5 项）：追到底 / 追到某一行（等懒加载、行高变化），见文件头
+@interface WCGChaseSpec : NSObject
+@property (nonatomic, copy) NSString *slot;            // 同一个 slot 再开 = 旧的停
+@property (nonatomic, weak) UITableView *tv;
+@property (nonatomic) int mode;                        // 0 底部 / 1 行
+@property (nonatomic) int dir;                         // 行模式没加载时往哪头加载：-1 更早（顶）/ +1 更新（底）
+@property (nonatomic, copy) NSIndexPath *(^find)(void);              // 目标行（nil = 还没加载）
+@property (nonatomic, copy) BOOL (^isTarget)(NSIndexPath *ip);       // 屏幕上那格是不是目标
+@property (nonatomic, copy) CGFloat (^wantY)(CGRect rowRect, UITableView *tv);   // 想要的 contentOffset.y（默认行居中）
+@property (nonatomic, copy) void (^done)(BOOL ok, NSIndexPath *ip, NSString *why, double ms);
+@property (nonatomic) double maxSec, growWait;
+@property (nonatomic) int maxRounds;
+// 运行状态
+@property (nonatomic) int rounds, loads, stable, stuck, misses;
+@property (nonatomic) NSUInteger gen;
+@property (nonatomic) BOOL finished;
+@property (nonatomic) CFTimeInterval t0, scrollAt, nudgeAt;
+@property (nonatomic) CGFloat lastY, nudgeH;
+@property (nonatomic) NSInteger nudgeRows;
+@property (nonatomic, strong) NSIndexPath *cachedIP;
+@end
+void WCGScrollNudge(UIScrollView *sv);
+CGFloat WCGChaseBottomY(UITableView *tv);
+void WCGChaseStart(WCGChaseSpec *sp);
+void WCGChaseCancel(NSString *slot);
+NSString *WCGChaseMethodNames(Class c, NSArray<NSString *> *kws, NSUInteger cap);
+NSString *WCGChatGlassTitleSet(UIViewController *vc, NSString *oldText, NSString *newText);   // src/ChatGlass.xm：改备注后乐观地换标题（返回换之前那个标签的字，nil = 没换）
 BOOL WCGTitleMenuBlocksFocus(UIView *v);   // src/TitleMenu.xm：无感改备注 / 昵称期间挡住微信输入框抢焦点（我们自己的弹窗输入框除外）
 BOOL WCGTitleMenuQuietNav(void);      // src/TitleMenu.xm：无感流程期间 push 一律不带动画
 void WCGQuoteReferRadiusHook(UIView *refer);   // src/QuoteDecor.xm：引用块类第一次见到时装 layoutSubviews / setFrame: 钩子（尺寸变了重算圆角）
