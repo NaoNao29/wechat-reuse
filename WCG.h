@@ -336,6 +336,12 @@ void WCGSearchEmbedCloseBegin(void);
 void WCGSearchEmbedDetach(NSString *why);
 BOOL WCGSearchEmbedOwnsDismiss(UIViewController *vc);
 BOOL WCGSearchEmbedCovered(void);
+// 0.1-4m（SearchEmbed.xm）：可见性修正 / 0.3 s 核对（看不见回旧流程）、整个复位、聊天页离开、ChatGlass 浮层排序
+NSString *WCGSearchEmbedVisFix(UIViewController *sv);
+void WCGSearchEmbedVisArm(UIViewController *sv);
+void WCGSearchEmbedReset(NSString *why);
+void WCGSearchEmbedChatWillDisappear(UIViewController *chat);
+UIView *WCGSearchEmbedFrontView(UIView *chatView);
 void WCGGlassSetName(UIView *g, NSString *name);
 NSString *WCGGlassName(UIView *g);
 void WCGGlassBtnRegister(UIVisualEffectView *g, UIView *ctl, NSString *name);   // 0.1-4h 第 1 项：名字 + 一次性按下命中探针

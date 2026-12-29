@@ -235,7 +235,10 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
                 if (!sv) return;
                 UIView *under = nil;
                 @try { under = WCGSearchEmbedPresented(sv); } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"search embed ok=0 why=presented-exc %@", e.name]); }
+                @try { WCGSearchEmbedVisFix(sv); } @catch (__unused NSException *e) {}   // 0.1-4m 第 1 项：面板 / 搜索页路径上不藏
                 WCGSearchSheetRestyle(sv, under, NO);
+                @try { WCGSearchEmbedVisFix(sv); } @catch (__unused NSException *e) {}   // 0.1-4m：暗层 < 面板玻璃 < 搜索页
+                WCGSearchEmbedVisArm(sv);   // 0.1-4m：0.3 s 核对，看不见 → 旧流程
                 BOOL ok = gWCGSearchSheetVC == sv;
                 if (!ok) { sv.view.alpha = 1; gWCGSearchFocusHold = NO; }
                 WCGSearchEmbedOpenResult(ok, ok ? nil : @"restyle");

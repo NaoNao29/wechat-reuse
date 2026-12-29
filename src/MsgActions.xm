@@ -1359,6 +1359,7 @@ static void WCGSearchOpenViaInfoPush(UIViewController *vc, id contact, Class inf
     });
 }
 - (void)onChatSearchTap:(UIBarButtonItem *)item {
+    @try { WCGSearchEmbedReset(@"tap"); } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"search embed reset exc=%@", e.name]); }   // 0.1-4m 第 2 项：每次点 🔍 先整个复位
     UIViewController *vc = gWCGSearchVC;
     if (!vc || ![vc isKindOfClass:[UIViewController class]] || !vc.view.window) {
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {

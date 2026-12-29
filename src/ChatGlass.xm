@@ -1193,7 +1193,11 @@ static void WCGCGNavApply(UIViewController *vc) {
     WCGCGBarsHide(vc, sv);
     WCGCGOverlay *ov = WCGCGOverlayOf(vc, YES);
     UIView *lastV = vc.view.subviews.lastObject;
-    if (lastV != ov) {
+    UIView *embW = WCGSearchEmbedFrontView(vc.view);   // 0.1-4m：搜索在聊天页里开着：包装视图最上面、浮层在它下面
+    if (embW) {
+        if (lastV != embW) [vc.view bringSubviewToFront:embW];
+        if ([vc.view.subviews indexOfObject:ov] > [vc.view.subviews indexOfObject:embW]) [vc.view insertSubview:ov belowSubview:embW];
+    } else if (lastV != ov) {
         // 长按表情的静态截图（挡触摸的 UIImageView）盖在最上面时，浮层放到它下面
         if ([lastV isKindOfClass:[UIImageView class]] && lastV.userInteractionEnabled) { if ([vc.view.subviews indexOfObject:ov] + 2 != vc.view.subviews.count) [vc.view insertSubview:ov belowSubview:lastV]; }
         else [vc.view bringSubviewToFront:ov];
@@ -2182,6 +2186,7 @@ static void WCGCGHookWillAppear(UIViewController *self, SEL _cmd, BOOL animated)
 static void WCGCGHookWillDisappear(UIViewController *self, SEL _cmd, BOOL animated) {
     IMP o = WCGCGOrigFor(self, _cmd);
     if (o) ((void (*)(id, SEL, BOOL))o)(self, _cmd, animated);
+    @try { WCGSearchEmbedChatWillDisappear(self); } @catch (__unused NSException *e) {}   // 0.1-4m 第 2 项
     // 0.1-1：导航栏是共用的：离开聊天页（返回 / 推下一页）时跟着转场把 alpha 换回去
     @try {
         NSMutableDictionary *sv = objc_getAssociatedObject(self, &kWCGCGVCSavedKey);

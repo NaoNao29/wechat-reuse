@@ -1418,3 +1418,23 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 搜索：面板玻璃仍在弹出容器里（聊天窗口上面），不在 9518 导航玻璃容器里——暗层 / 搜索页都在容器里，玻璃放进 9518 会被暗层压暗、并和 ‹ / 标题玻璃融成一块；所以「从胶囊长出来」是同形状同位置接力（胶囊玻璃同一帧藏 / 显），不是 UIGlassContainerEffect 融合，两种玻璃材质交接那一帧可能略有差别。
 - 群详情页做子控制器时会收到 viewWillAppear / viewDidAppear（和以前推进去一样）；它若改共用导航栏以外的东西（标签栏、手势）要看上机。
 - 弹出后聊天页若不在窗口（微信弹出拿掉下面的页）：ok=0，静态图垫底，和旧流程一样不活。
+
+## 0.1-4m（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4l `1a156d9`）
+依据：0.1-4l 录屏 + 诊断 861848c363b7：点 🔍 胶囊藏了、键盘升了，面板 / 暗层 / 搜索页全看不见，胶囊不回来；`search embed host=ChatRoomInfoViewController presentStyle=4 ctx=UITransitionView sib=1 infoChild=1 ok=1` + `search sheet morph open`，没有关的记录就离开聊天页；之后每次点都是 `search embed close ok=0 ms=-1`（上次状态卡着）+ 旧的 `search sheet open anim=1`。推断：自定义弹出（style 4）的容器插在 presenting（群详情页）视图的父视图里 = 我们 hidden 的包装视图里，面板跟着隐形。没有新文件、新键、新 tag、新开关。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 可见：`WCGSearchEmbedVisFix`（弹完 Restyle 前后各一次、0.3 s 核对前一次）：搜索页 / 容器 / 容器往上每层祖先不 hidden、alpha 不为 0；祖先是包装视图或在它里面 → 显出来、接触摸、同层其它子视图（群详情页自己的）藏掉、底色清；包装视图 frame = 聊天页 bounds、放聊天页视图最上面（ChatGlass 浮层排序时 `WCGSearchEmbedFrontView` → 浮层排到包装视图下面，不互相抢）；容器里暗层 < 面板玻璃 < 搜索页。`WCGSearchEmbedPresented` 藏兄弟视图时跳过是 / 包着面板或搜索页的。`WCGSearchEmbedVisArm`：开好 0.3 s 后搜索页和面板玻璃都要在窗口里、往上 alpha > 0.01 且不藏、frame 不空且和窗口相交；不行 → `WCGSearchEmbedVisFail`：收键盘、胶囊显回、`WCGSearchEmbedReset(invisible)`（无动画关搜索页、拆子控制器），下一拍走 0.1-4k 旧流程；本进程以后直接旧流程（`why=visfail`） | src/SearchEmbed.xm；src/UIKitHooks.xm present 钩子；src/ChatGlass.xm 浮层排序 | 中高（根因按推断；dump 会给容器在哪） |
+| 2 | 状态：`WCGSearchEmbedReset(why)`：搜索页还在就无动画关（先 `gWCGSearchShown = NO`，dismiss 钩子不接管）、`WCGSearchSheetForget`（不出「回到查找」）、清 shown / sheet / intercept / preClosed / infoVC、拆群详情子控制器和包装视图、胶囊和玻璃无条件放回（alpha 1、不藏、transform 归零）、清 embed 静态量和 guard。调用：每次点 🔍（`onChatSearchTap:` 第一行）、`WCGSearchEmbedTry`、WCSearchController `viewDidDisappear:`（运行时钩，真关了 0.7 s 后我们的关法还没收尾 → svgone）、聊天页 viewWillDisappear: 是离开（moving from parent / dismiss，ChatGlass 钩子）、看门狗（0.25 s：embed 开着但聊天页没了 / 不在窗口且没卡片子页 / 搜索页不在窗口 >0.5 s → chatgone / chatdealloc）、进后台。胶囊看门狗：胶囊或它的玻璃在窗口里却 hidden / alpha 0、又不是 embed 开着我们藏的 >0.5 s → 放回。点 🔍 换了胶囊时上一块藏着的也放回 | src/SearchEmbed.xm（`WCGSearchEmbedReset`、`WCGSearchEmbedSVDisappeared`、`WCGSearchEmbedChatWillDisappear`、`WCGEmbDogTick`、`WCGSearchEmbedInstallOnce`）；src/MsgActions.xm；src/ChatGlass.xm `WCGCGHookWillDisappear` | 高 |
+| 3 | 失败 / 看不见时不留键盘：回旧流程前 `endEditing:` 搜索页和窗口；复位时也对旧搜索页 endEditing | src/SearchEmbed.xm | 高 |
+
+### 0.1-4m 诊断前缀
+- `search embed vis dump fix=inWrap= unhid= hid= c=<类frame a> up=<祖先链，[wrap] 标包装视图> subs=<类frame a H P/S>… vis=1|0 why=`（一次）
+- `search embed ok=0 why=invisible <原因> -> legacy`、`search embed ok=0 why=visfail`（之后）
+- `search embed reset why=tap|try|svgone|chatgone|chatdealloc|background|invisible stale=embed,child,sv,flags,cap`（≤10；stale=0 只记一次）
+- `rightcap watchdog restore cap= glass= embed=`（≤5）、`search embed sv hook skip`（没找到 WCSearchController）
+
+### 0.1-4m 风险
+- 包装视图显出来后整块盖在聊天页上（接触摸）；关掉时随子控制器一起拿掉，看门狗 / 复位兜底。
+- 进后台会关掉开着的搜索（要求如此）。
+- 容器若不在包装视图里而是被别的东西藏 / 挡（dump 会写），会走看不见 → 旧流程。
