@@ -930,10 +930,6 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 // 聊天输入框那条老路（MMInputToolView 的 didMoveToWindow）留着，
 // 两条路装的是同一个管理器，不会冲突。
 %hook UITextView
-- (void)setText:(NSString *)text {
-    %orig;
-    if (WCGChatGlassEnabled()) { @try { WCGInputBarTextSet(self); } @catch (__unused NSException *e) {} }   // 0.1-4o 第 2 项：发送清空 / 程序改字没有打字通知
-}
 - (void)didMoveToWindow {
     %orig;
     @try {
@@ -1052,7 +1048,6 @@ UITextView *WCGFindChatInputTextView(void) {
 // v62：判断一个输入框是不是聊天页底部的那个——顺着 superview 链往上找，
 //      找到 MMInputToolView 就是聊天输入框；搜索框里的输入框不在工具栏里，
 //      那圈黑框就出在它身上，聊天输入框才画边框，搜索框里不画。
-static char kWCGGrowLastHKey;   // 0.1-4o 第 2 项：MMGrowTextView 上次的高
 static BOOL WCGIsInsideInputToolView(UIView *view) {
     Class toolClass = WCGClsInputTool();
     if (!toolClass) return YES;
@@ -1110,14 +1105,6 @@ static BOOL WCGIsInsideInputToolView(UIView *view) {
         UIView *dictationIcon = nil;
         @try { dictationIcon = [self valueForKey:@"_dictationIcon"]; } @catch (__unused NSException *e) {}
         WCGClearDictationIconBackground(dictationIcon);
-    } @catch (__unused NSException *e) {}
-    @try {   // 0.1-4o 第 2 项：高度变了（发送后缩回一行、粘贴、删字）→ 底栏玻璃跟着重排（同一个调用 = 同一个动画块）
-        CGFloat h = self.bounds.size.height;
-        NSNumber *oh = objc_getAssociatedObject(self, &kWCGGrowLastHKey);
-        if (!oh || fabs(oh.doubleValue - h) > 0.5) {
-            objc_setAssociatedObject(self, &kWCGGrowLastHKey, @(h), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (oh && WCGChatGlassEnabled() && WCGIsInsideInputToolView(self)) WCGInputBarGrowHeightChanged(self, oh.doubleValue, h);
-        }
     } @catch (__unused NSException *e) {}
 }
 %end

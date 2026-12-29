@@ -554,8 +554,8 @@ void WCGGrowLayerShow(UIView *v, CGRect src) {
     CATransform3D from = CATransform3DMakeAffineTransform(WCGGrowXform(v.bounds, src));
     CASpringAnimation *sp = [CASpringAnimation animationWithKeyPath:@"transform"];
     sp.mass = 1;
-    sp.stiffness = pow(2 * M_PI / 0.45, 2);
-    sp.damping = 2 * 0.8 * sqrt(sp.stiffness);
+    sp.stiffness = pow(2 * M_PI / 0.5, 2);       // 0.1-4m-bounce：周期 0.5 秒、阻尼比 0.69（≈ 5% 过冲）；只在 tag 84 开时被调（消息菜单）
+    sp.damping = 2 * 0.69 * sqrt(sp.stiffness);
     sp.initialVelocity = 0;
     sp.fromValue = [NSValue valueWithCATransform3D:CATransform3DConcat(from, model)];
     sp.toValue = [NSValue valueWithCATransform3D:model];
@@ -564,9 +564,186 @@ void WCGGrowLayerShow(UIView *v, CGRect src) {
     CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
     op.fromValue = @0;
     op.toValue = @(l.opacity);
-    op.duration = 0.16;
+    op.duration = 0.12;
     op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     [l addAnimation:op forKey:@"wcg.spring.op"];
+}
+// ================= 0.1-4m-bounce：菜单弹簧 + 过冲（tag 84 开时 ⊕ / 标题 / 消息菜单用；关 = 调用方走 0.1-4m 原样）=================
+// 开：frame 从来源长到最终位置。layer anchorPoint 放在「来源那一侧」（来源中心在最终框里的相对位置，夹 0–1）：
+//   位置（= 锚点）弹簧 bounce 0 不过冲，大小弹簧 bounce 0.35 过冲（≈ 1.05 再回 1）→ 过冲以来源那边为锚往外鼓，靠来源的边不离开来源。
+//   UIKit +animateWithSpringDuration:bounce:…（iOS 17+，运行时核对，api=sys）；没有 = usingSpringWithDamping（bounce 0.35 → 0.6，api=damp）。
+//   内容 0.06 秒后 0.12 秒淡入。完了 anchorPoint 放回 0.5（frame 不变；中途开始收起 = 代数变了不放）。
+// 关：先放大到 1.03（0.08 秒，锚同上）→ 弹簧 bounce 0、0.3 秒缩回来源 frame / 圆角，最后 0.1 秒淡掉（fades）；落回来源 = landed（来源按钮弹一下）。
+// 来源弹一下：0.94 → 1（CA 弹簧，bounce 0.4、0.35 秒，只加动画）。`menu bounce type= open|close api=sys|damp|ca`（每种 type+phase 一次）
+static NSMutableSet *gWCGBounceLogged = nil;
+void WCGBounceLog(NSString *type, NSString *phase, NSString *api) {
+    NSString *k = [NSString stringWithFormat:@"%@|%@", type ?: @"-", phase ?: @"-"];
+    if (!gWCGBounceLogged) gWCGBounceLogged = [NSMutableSet set];
+    if ([gWCGBounceLogged containsObject:k]) return;
+    [gWCGBounceLogged addObject:k];
+    WCGDiagLog([NSString stringWithFormat:@"menu bounce type=%@ %@ api=%@", type ?: @"-", phase ?: @"-", api ?: @"-"]);
+}
+NSString *WCGBounceSpring(NSTimeInterval dur, CGFloat bounce, NSTimeInterval delay, UIViewAnimationOptions o, void (^anims)(void), void (^done)(BOOL)) {
+    static int avail = -1;
+    SEL s = NSSelectorFromString(@"animateWithSpringDuration:bounce:initialSpringVelocity:delay:options:animations:completion:");
+    if (avail < 0) avail = [UIView respondsToSelector:s] ? 1 : 0;
+    if (avail == 1) {
+        @try {
+            ((void (*)(id, SEL, NSTimeInterval, CGFloat, CGFloat, NSTimeInterval, UIViewAnimationOptions, void (^)(void), void (^)(BOOL)))objc_msgSend)([UIView class], s, dur, bounce, 0.0, delay, o, anims, done);
+            return @"sys";
+        } @catch (__unused NSException *e) { avail = 0; }
+    }
+    CGFloat damp = MIN(1.0, MAX(0.3, 1.0 - bounce * 1.15));
+    [UIView animateWithDuration:dur delay:delay usingSpringWithDamping:damp initialSpringVelocity:0 options:o animations:anims completion:done];
+    return @"damp";
+}
+static char kWCGBounceGenKey;
+static NSInteger WCGBounceGenBump(UIView *v) {
+    NSInteger g = [objc_getAssociatedObject(v, &kWCGBounceGenKey) integerValue] + 1;
+    objc_setAssociatedObject(v, &kWCGBounceGenKey, @(g), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return g;
+}
+static CGPoint WCGBounceAnchor(CGRect src, CGRect fin) {
+    CGFloat ax = fin.size.width > 1 ? (CGRectGetMidX(src) - CGRectGetMinX(fin)) / fin.size.width : 0.5;
+    CGFloat ay = fin.size.height > 1 ? (CGRectGetMidY(src) - CGRectGetMinY(fin)) / fin.size.height : 0.5;
+    return CGPointMake(MIN(MAX(ax, 0), 1), MIN(MAX(ay, 0), 1));
+}
+static CGPoint WCGBouncePos(CGRect r, CGPoint ap) { return CGPointMake(r.origin.x + r.size.width * ap.x, r.origin.y + r.size.height * ap.y); }
+static void WCGBouncePlace(UIView *v, CGPoint ap, CGRect r) {   // anchorPoint = ap，frame = r（transform 当 identity）
+    v.layer.anchorPoint = ap;
+    CGRect b = v.bounds; b.size = r.size; v.bounds = b;
+    v.center = WCGBouncePos(r, ap);
+}
+static void WCGBounceAnchorReset(NSArray<UIView *> *vs, NSInteger gen) {   // 放回 0.5，frame 不变（代数变了 = 别的动画接管，不动）
+    [UIView performWithoutAnimation:^{
+        for (UIView *v in vs) {
+            if ([objc_getAssociatedObject(v, &kWCGBounceGenKey) integerValue] != gen) continue;
+            CGPoint ap = v.layer.anchorPoint;
+            if (fabs(ap.x - 0.5) < 0.001 && fabs(ap.y - 0.5) < 0.001) continue;
+            CGRect b = v.bounds;
+            CGRect f = CGRectMake(v.center.x - b.size.width * ap.x, v.center.y - b.size.height * ap.y, b.size.width, b.size.height);
+            WCGBouncePlace(v, CGPointMake(0.5, 0.5), f);
+        }
+    }];
+}
+void WCGMorphBounceOpen(NSArray<UIView *> *frameViews, NSArray<UIView *> *cornerViews, CGRect src, CGFloat srcR, CGRect fin, CGFloat finR, NSArray<UIView *> *content, NSString *type, void (^done)(BOOL ok)) {
+    NSArray<UIView *> *fv = [frameViews copy] ?: @[], *crn = [cornerViews copy] ?: @[], *cs = [content copy] ?: @[];
+    UIView *v = fv.firstObject;
+    if (!v) { if (done) done(NO); return; }
+    CGPoint ap = WCGBounceAnchor(src, fin);
+    CGFloat r0 = srcR >= 0 ? srcR : MIN(src.size.width, src.size.height) / 2.0;
+    NSMutableArray *gens = [NSMutableArray array];
+    [UIView performWithoutAnimation:^{
+        for (UIView *x in fv) {
+            [x.layer removeAllAnimations];
+            x.transform = CGAffineTransformIdentity;
+            WCGBouncePlace(x, ap, src);
+            x.alpha = 1;
+            [gens addObject:@(WCGBounceGenBump(x))];
+        }
+        for (UIView *x in crn) x.layer.cornerRadius = r0;
+        for (UIView *x in cs) x.alpha = 0;
+        [v layoutIfNeeded];
+    }];
+    NSInteger gen = [gens.firstObject integerValue];
+    void (^snapFin)(void) = ^{
+        [UIView performWithoutAnimation:^{
+            for (UIView *x in fv) WCGBouncePlace(x, CGPointMake(0.5, 0.5), fin);
+            for (UIView *x in crn) x.layer.cornerRadius = finR;
+            for (UIView *x in cs) x.alpha = 1;
+        }];
+    };
+    dispatch_async(dispatch_get_main_queue(), ^{   // 来源那一帧先提交（不然同一拍里设的起点被合并掉）
+        if (!v.superview || !v.window) { snapFin(); if (done) done(NO); return; }
+        if ([objc_getAssociatedObject(v, &kWCGBounceGenKey) integerValue] != gen) return;   // 还没开始就被收起接管
+        UIViewAnimationOptions o = UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState;
+        NSString *api = WCGBounceSpring(0.5, 0, 0, o, ^{
+            for (UIView *x in fv) x.center = WCGBouncePos(fin, ap);
+            for (UIView *x in crn) x.layer.cornerRadius = finR;
+        }, nil);
+        WCGBounceSpring(0.5, 0.35, 0, o, ^{
+            for (UIView *x in fv) { CGRect b = x.bounds; b.size = fin.size; x.bounds = b; }
+            for (UIView *x in fv) [x layoutIfNeeded];
+        }, ^(__unused BOOL f) {
+            WCGBounceAnchorReset(fv, gen);
+            if (done) done(YES);
+        });
+        [UIView animateWithDuration:0.12 delay:0.06 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+            for (UIView *x in cs) x.alpha = 1;
+        } completion:nil];
+        WCGBounceLog(type, @"open", api);
+    });
+}
+void WCGMorphBounceClose(NSArray<UIView *> *frameViews, NSArray<UIView *> *cornerViews, CGRect to, CGFloat toR, NSArray<UIView *> *content, NSArray<UIView *> *fades, NSString *type, void (^landed)(void)) {
+    NSArray<UIView *> *fv = [frameViews copy] ?: @[], *crn = [cornerViews copy] ?: @[], *cs = [content copy] ?: @[], *fd = [fades copy] ?: @[];
+    UIView *v = fv.firstObject;
+    if (!v) { if (landed) landed(); return; }
+    CALayer *pl = v.layer.presentationLayer;
+    CGRect cur = pl ? pl.frame : v.frame;
+    if (CGRectIsEmpty(cur)) cur = v.frame;
+    CGPoint ap = WCGBounceAnchor(to, cur);
+    NSMutableArray *gens = [NSMutableArray array];
+    NSMutableArray *rs = [NSMutableArray array];
+    for (UIView *x in crn) { CALayer *p = x.layer.presentationLayer; [rs addObject:@(p ? p.cornerRadius : x.layer.cornerRadius)]; }
+    [UIView performWithoutAnimation:^{
+        for (UIView *x in fv) {
+            [x.layer removeAllAnimations];
+            x.transform = CGAffineTransformIdentity;
+            WCGBouncePlace(x, ap, cur);
+            [gens addObject:@(WCGBounceGenBump(x))];
+        }
+        for (NSUInteger i = 0; i < crn.count; i++) { [crn[i].layer removeAllAnimations]; crn[i].layer.cornerRadius = [rs[i] doubleValue]; }
+        for (UIView *x in fv) [x layoutIfNeeded];
+    }];
+    NSInteger gen = [gens.firstObject integerValue];
+    [UIView animateWithDuration:0.1 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ for (UIView *x in cs) x.alpha = 0; } completion:nil];
+    CGSize big = CGSizeMake(cur.size.width * 1.03, cur.size.height * 1.03);
+    [UIView animateWithDuration:0.08 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        for (UIView *x in fv) { CGRect b = x.bounds; b.size = big; x.bounds = b; }
+        for (UIView *x in fv) [x layoutIfNeeded];
+    } completion:^(__unused BOOL f0) {
+        if ([objc_getAssociatedObject(v, &kWCGBounceGenKey) integerValue] != gen) { if (landed) landed(); return; }
+        NSString *api = WCGBounceSpring(0.3, 0, 0, UIViewAnimationOptionBeginFromCurrentState, ^{
+            for (UIView *x in fv) { CGRect b = x.bounds; b.size = to.size; x.bounds = b; x.center = WCGBouncePos(to, ap); }
+            for (UIView *x in crn) x.layer.cornerRadius = toR;
+            for (UIView *x in fv) [x layoutIfNeeded];
+        }, ^(__unused BOOL f) {
+            WCGBounceAnchorReset(fv, gen);
+            if (landed) landed();
+        });
+        if (fd.count) [UIView animateWithDuration:0.1 delay:0.2 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ for (UIView *x in fd) x.alpha = 0; } completion:nil];
+        WCGBounceLog(type, @"close", api);
+    }];
+}
+// transform 版收起（快照用）：放大到 1.03（0.08 秒）→ 弹簧 bounce 0、0.3 秒缩回来源，最后 0.1 秒淡掉
+void WCGGrowBounceHide(UIView *v, CGRect src, NSString *type, void (^done)(void)) {
+    if (!v) { if (done) done(); return; }
+    v.userInteractionEnabled = NO;
+    CGAffineTransform to = WCGGrowXform(WCGGrowModelFrame(v), src);
+    [UIView animateWithDuration:0.08 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+        v.transform = CGAffineTransformMakeScale(1.03, 1.03);
+    } completion:^(__unused BOOL f0) {
+        NSString *api = WCGBounceSpring(0.3, 0, 0, UIViewAnimationOptionBeginFromCurrentState, ^{ v.transform = to; }, ^(__unused BOOL f) { if (done) done(); });
+        [UIView animateWithDuration:0.1 delay:0.2 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ v.alpha = 0; } completion:nil];
+        WCGBounceLog(type, @"close", api);
+    }];
+}
+// 来源按钮弹一下：0.94 → 1（bounce 0.4、0.35 秒：stiffness = (2π/0.35)²，damping = 4π(1−0.4)/0.35；只加动画，模型值不动）
+void WCGBounceSourcePop(NSArray<UIView *> *views) {
+    for (UIView *v in views) {
+        if (![v isKindOfClass:[UIView class]] || !v.window) continue;
+        CALayer *l = v.layer;
+        CATransform3D model = l.transform;
+        CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"transform"];
+        a.mass = 1;
+        a.stiffness = pow(2 * M_PI / 0.35, 2);
+        a.damping = 4 * M_PI * (1 - 0.4) / 0.35;
+        a.initialVelocity = 0;
+        a.fromValue = [NSValue valueWithCATransform3D:CATransform3DScale(model, 0.94, 0.94, 1)];
+        a.toValue = [NSValue valueWithCATransform3D:model];
+        a.duration = MIN(0.7, a.settlingDuration);
+        [l addAnimation:a forKey:@"wcg.bpop"];
+    }
 }
 
 // 提示液态玻璃：给 v 贴一层玻璃（tag 9512，最底下），v 自己的底色清掉，深色模糊子视图藏掉，字跟浅深色走
