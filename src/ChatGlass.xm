@@ -1183,6 +1183,99 @@ static void WCGCGBarsRestore(NSMutableDictionary *sv, id<UIViewControllerTransit
     } else put();
     [saved removeAllObjects];
 }
+// ================= 0.1-4m-a 第 1 项：右滑返回 / 点返回时顶部重影 =================
+// 设备截图：右滑到一半，聊天页自己的导航内容（群名标题、🔍、⋯、返回+未读）半透明叠在我们的玻璃标题胶囊上。
+//   原因：离开时 WCGCGBarsRestore 把共用导航栏 + 聊天页视图里的 NavigationBar 类视图 alpha 跟着转场一起换回，栏里聊天页自己的 item 跟着淡入淡出。
+//   现在：离开到导航栈里另一页（返回 / 推下一页，不是模态）时：
+//     - 共用导航栏 alpha 照旧跟着转场换回（目标页自己的 item 淡入），但聊天页自己的 item（titleView、左右 customView、没 titleView 时栏里文字等于标题的 UILabel）整个转场 hidden + alpha 0；
+//     - 聊天页视图里的栏整个转场保持 alpha 0；
+//     - 完成：没取消 → 不带动画全部换回（之后再显示一切正常）；取消（还是栈顶）→ 栏重藏（原值记回），item 换回原样（栏 alpha 0 看不见）。
+//   诊断：`pop bars dump kind= kept= items= bar=`、`pop bars restore cancelled=`（各 ≤ 5）。
+static BOOL WCGCGLeavingInNav(UIViewController *vc, id<UIViewControllerTransitionCoordinator> tc, UIViewController **dest, BOOL *isPop) {
+    UINavigationController *nav = vc.navigationController;
+    if (!nav || !tc || ![tc isAnimated]) return NO;
+    UIViewController *to = [tc viewControllerForKey:UITransitionContextToViewControllerKey];
+    UIViewController *from = [tc viewControllerForKey:UITransitionContextFromViewControllerKey];
+    if (!to || to == vc || from != vc || to.isBeingPresented || vc.isBeingDismissed) return NO;
+    NSArray *vcs = nav.viewControllers;
+    NSUInteger ti = [vcs indexOfObject:to], si = [vcs indexOfObject:vc];
+    if (ti == NSNotFound) return NO;
+    if (dest) *dest = to;
+    if (isPop) *isPop = vc.isMovingFromParentViewController || si == NSNotFound || ti < si;
+    return YES;
+}
+static NSArray *WCGCGChatItemViews(UIViewController *vc, UIView *bar, UIViewController *dest) {
+    NSMutableArray *a = [NSMutableArray array];
+    UINavigationItem *it = vc.navigationItem, *dit = dest.navigationItem;
+    NSMutableSet *destViews = [NSMutableSet set];
+    if (dit.titleView) [destViews addObject:[NSValue valueWithNonretainedObject:dit.titleView]];
+    for (UIBarButtonItem *b in [(dit.leftBarButtonItems ?: @[]) arrayByAddingObjectsFromArray:dit.rightBarButtonItems ?: @[]]) if (b.customView) [destViews addObject:[NSValue valueWithNonretainedObject:b.customView]];
+    void (^add)(UIView *) = ^(UIView *v) { if (v && ![a containsObject:v] && ![destViews containsObject:[NSValue valueWithNonretainedObject:v]]) [a addObject:v]; };
+    add(it.titleView);
+    for (UIBarButtonItem *b in [(it.leftBarButtonItems ?: @[]) arrayByAddingObjectsFromArray:it.rightBarButtonItems ?: @[]]) add(b.customView);
+    NSString *t = it.titleView ? nil : (it.title ?: vc.title);
+    NSString *dt = dit.title ?: dest.title;
+    if (t.length && bar && ![t isEqualToString:dt ?: @""]) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:@[bar, @0]];
+        NSUInteger i = 0;
+        while (i < q.count && i < 300) {
+            NSArray *e = q[i++];
+            UIView *x = e[0]; int d = [e[1] intValue];
+            if ([x isKindOfClass:[UILabel class]] && [((UILabel *)x).text isEqualToString:t]) { add(x); continue; }
+            if (d < 7) for (UIView *c in x.subviews) [q addObject:@[c, @(d + 1)]];
+        }
+    }
+    return a;
+}
+static void WCGCGBarsRestoreLeaving(UIViewController *vc, NSMutableDictionary *sv, id<UIViewControllerTransitionCoordinator> tc, UIViewController *dest, BOOL isPop) {
+    NSMapTable *saved = sv[@"bars"];
+    UIView *nb = vc.navigationController.navigationBar;
+    NSArray *keys = [[saved keyEnumerator] allObjects] ?: @[];
+    NSMutableArray *shared = [NSMutableArray array], *inView = [NSMutableArray array];
+    NSMutableArray *vals = [NSMutableArray array];
+    for (UIView *b in keys) { [(b == nb ? shared : inView) addObject:b]; }
+    for (UIView *b in keys) [vals addObject:[saved objectForKey:b] ?: @1];
+    NSArray *items = WCGCGChatItemViews(vc, nb, dest);
+    NSMutableArray *itemState = [NSMutableArray array];
+    [UIView performWithoutAnimation:^{
+        for (UIView *x in items) { [itemState addObject:@[@(x.hidden), @(x.alpha)]]; x.hidden = YES; x.alpha = 0; }
+        for (UIView *b in inView) if (b.alpha > 0.001) b.alpha = 0;
+    }];
+    static int dn = 0;
+    if (dn < 5) {
+        dn++;
+        NSMutableString *m = [NSMutableString stringWithFormat:@"pop bars dump kind=%@ kept=", isPop ? @"pop" : @"push"];
+        for (UIView *b in inView) [m appendFormat:@"%@,", NSStringFromClass([b class])];
+        [m appendFormat:@" items=%lu(", (unsigned long)items.count];
+        for (UIView *x in items) [m appendFormat:@"%@,", NSStringFromClass([x class])];
+        [m appendFormat:@") bar=%@", shared.count ? [NSString stringWithFormat:@"%.2f", [vals[[keys indexOfObject:shared.firstObject]] doubleValue]] : @"none"];
+        WCGDiagLog(m);
+    }
+    __weak UIViewController *wv = vc;
+    [tc animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> c) {
+        for (UIView *b in shared) b.alpha = [vals[[keys indexOfObject:b]] doubleValue];
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> c) {
+        @try {
+            UIViewController *v = wv;
+            BOOL cancelled = [c isCancelled] && v && WCGChatGlassEnabled() && v.navigationController.topViewController == v;
+            NSMutableDictionary *s2 = v ? objc_getAssociatedObject(v, &kWCGCGVCSavedKey) : nil;
+            __block NSMapTable *sm = s2[@"bars"];
+            [UIView performWithoutAnimation:^{
+                for (NSUInteger i = 0; i < items.count && i < itemState.count; i++) { UIView *x = items[i]; x.hidden = [itemState[i][0] boolValue]; x.alpha = [itemState[i][1] doubleValue]; }
+                if (cancelled && s2) {   // 还在聊天页：原值记回，栏重藏
+                    if (!sm) { sm = [NSMapTable weakToStrongObjectsMapTable]; s2[@"bars"] = sm; }
+                    for (NSUInteger i = 0; i < keys.count; i++) { UIView *b = keys[i]; if (![sm objectForKey:b]) [sm setObject:vals[i] forKey:b]; }
+                    WCGCGBarsHide(v, s2);
+                } else {
+                    for (UIView *b in inView) b.alpha = [vals[[keys indexOfObject:b]] doubleValue];
+                    for (UIView *b in keys) [sm removeObjectForKey:b];
+                }
+            }];
+            static int rn = 0;
+            if (rn < 5) { rn++; WCGDiagLog([NSString stringWithFormat:@"pop bars restore cancelled=%d kind=%@", cancelled, isPop ? @"pop" : @"push"]); }
+        } @catch (__unused NSException *e) {}
+    }];
+}
 static void WCGCGHairApply(UIViewController *vc, NSMutableDictionary *sv);   // 0.1-2b
 static void WCGCGNavApply(UIViewController *vc) {
     UINavigationController *nav = vc.navigationController;
@@ -2195,7 +2288,11 @@ static void WCGCGHookWillDisappear(UIViewController *self, SEL _cmd, BOOL animat
             if (mn++ < 3) WCGDiagLog(@"chat glass bars kept hidden: modal present");
             return;
         }
-        if (sv) { WCGCGBarsRestore(sv, self.transitionCoordinator, self); WCGCGHairRestore(sv, self); [sv removeObjectForKey:@"hairAt"]; }   // 0.1-2b：细线 / 栏阴影也换回（导航控制器视图是共用的）
+        UIViewController *leaveTo = nil; BOOL leavePop = NO;
+        if (sv && WCGChatGlassEnabled() && WCGCGLeavingInNav(self, self.transitionCoordinator, &leaveTo, &leavePop)) {   // 0.1-4m-a 第 1 项：聊天页自己的导航内容整个转场不出来
+            @try { WCGCGBarsRestoreLeaving(self, sv, self.transitionCoordinator, leaveTo, leavePop); } @catch (__unused NSException *e) { WCGCGBarsRestore(sv, self.transitionCoordinator, self); }
+            WCGCGHairRestore(sv, self); [sv removeObjectForKey:@"hairAt"];
+        } else if (sv) { WCGCGBarsRestore(sv, self.transitionCoordinator, self); WCGCGHairRestore(sv, self); [sv removeObjectForKey:@"hairAt"]; }   // 0.1-2b：细线 / 栏阴影也换回（导航控制器视图是共用的）
         // 0.1-2d：右滑返回到一半松手（转场取消）：还在聊天页，细线马上再藏
         id<UIViewControllerTransitionCoordinator> tc = self.transitionCoordinator;
         if (sv && tc) {

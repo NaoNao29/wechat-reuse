@@ -1438,3 +1438,21 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 包装视图显出来后整块盖在聊天页上（接触摸）；关掉时随子控制器一起拿掉，看门狗 / 复位兜底。
 - 进后台会关掉开着的搜索（要求如此）。
 - 容器若不在包装视图里而是被别的东西藏 / 挡（dump 会写），会走看不见 → 旧流程。
+
+## 0.1-4m-a（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4m `cddb838`）
+依据：设备截图 IMG_3179（右滑返回到一半，微信聊天页自己的导航内容「一加交流1群(495)」、🔍、⋯、返回+未读半透明叠在我们的玻璃标题胶囊上）；照片选择打开仍不在最新（最底）。没有新文件、新键、新 tag、新开关。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 离开聊天页到导航栈里另一页（返回：右滑 / 点返回；推下一页也一样；模态不变）：`WCGCGLeavingInNav`（转场 from = 聊天页、to 在导航栈里、不是 present/dismiss）→ `WCGCGBarsRestoreLeaving`：共用导航栏 alpha 照旧跟转场换回（目标页 item 淡入）；聊天页自己的 item（`navigationItem.titleView`、左右 `customView`、没 titleView 时栏里文字等于标题的 UILabel；目标页同一视图不算）整个转场 hidden + alpha 0；聊天页视图里的 NavigationBar 类视图保持 alpha 0。完成：没取消 → 不带动画全部换回、saved 清掉；取消且还是栈顶 → 原值记回 saved、`WCGCGBarsHide` 重藏、item 换回（栏 alpha 0 看不见）。异常回旧 `WCGCGBarsRestore` | src/ChatGlass.xm `WCGCGLeavingInNav`、`WCGCGChatItemViews`、`WCGCGBarsRestoreLeaving`、`WCGCGHookWillDisappear` | 中高（系统返回按钮若不是 customView 不在 items 里；dump 会给 items） |
+| 2 | 照片选择每次弹出都开一轮（不再每进程一次）：`viewWillAppear:`（新弹出 / 首次）、选择器里 `pushViewController:animated:`（相册 → 最近）开会话；`viewDidLayoutSubviews` / `viewDidAppear:` / 每 0.1 s 放到最底（顶层页最大竖向 UICollectionView ≥ 40%，横向 flow 不算）；微信挪了也再放回；跟 1.5 s，contentSize 变高再延 1.5 s（最多 5 s）；用户碰了 / 顶层页换了 / 选择器没了停。盖在上面的全屏页关掉回来不开新一轮 | src/PhotoPicker.xm | 中高 |
+
+### 0.1-4m-a 诊断前缀
+- `pop bars dump kind=pop|push kept=<聊天页视图里的栏类> items=<n>(<类>) bar=<共用栏原 alpha|none>`（≤5）
+- `pop bars restore cancelled=0|1 kind=`（≤5）
+- `photo picker offset from= to= max= n=<放了几次> why=touch|timeout|topchanged|nogrid|restart`（每轮一行，≤20）
+
+### 0.1-4m-a 风险
+- 返回途中目标页若也是聊天页（聊天→聊天），两边 alongside 动画争共用栏 alpha（旧问题）。
+- 从下一页返回聊天页（WillAppear 栏淡出）时聊天页 item 淡入的反向重影没改。
+- 照片：WeChat 若把相册列表做成大竖向 collection view，推进相册列表时也会滚到底。
