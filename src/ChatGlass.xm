@@ -1032,7 +1032,14 @@ NSString *WCGChatGlassTitleSet(UIViewController *vc, NSString *oldText, NSString
     return before;
 }
 static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
-    for (UIView *s in vc.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) return (WCGCGOverlay *)s;
+    // 0.1-4k 第 4 项：一个聊天页只留一块浮层（多出来的拿掉，复用第一块）
+    WCGCGOverlay *found = nil;
+    for (UIView *s in [vc.view.subviews copy]) if ([s isKindOfClass:[WCGCGOverlay class]]) {
+        if (!found) { found = (WCGCGOverlay *)s; continue; }
+        [s removeFromSuperview];
+        WCGDiagOnChange(@"nav dup removed", @"nav dup removed extra overlay");
+    }
+    if (found) return found;
     if (!create) return nil;
     WCGCGOverlay *ov = [[WCGCGOverlay alloc] initWithFrame:CGRectZero];
     ov.tag = kWCGTagChatOverlay;
@@ -2091,6 +2098,48 @@ static void WCGCGHookLayout(UIViewController *self, SEL _cmd) {
     if (o) ((void (*)(id, SEL))o)(self, _cmd);
     if (WCGChatGlassEnabled() || objc_getAssociatedObject(self, &kWCGCGVCSavedKey)) { @try { WCGCGLayout(self); } @catch (__unused NSException *e) {} }
 }
+// 0.1-4k 第 4 项：这次出现 / 消失是不是模态弹出 / 关掉（聊天页一直是导航栈顶，导航栏没换人）。
+//   是的话导航栏不放回（消失）/ 立刻藏（出现，不跟转场淡），不然关「选择文件」那 0.3–0.5 秒微信自己的标题 / 返回 / 🔍 和我们的浮层叠成两份。
+static BOOL WCGCGModalTransition(UIViewController *vc, BOOL appearing) {
+    UINavigationController *nav = vc.navigationController;
+    if (!nav || nav.topViewController != vc) return NO;
+    if (vc.isMovingToParentViewController || vc.isMovingFromParentViewController) return NO;
+    id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator;
+    UIViewController *from = [tc viewControllerForKey:UITransitionContextFromViewControllerKey];
+    UIViewController *to = [tc viewControllerForKey:UITransitionContextToViewControllerKey];
+    if (appearing) {
+        if (from && from.isBeingDismissed) return YES;
+        UIViewController *pv = nav.presentedViewController ?: vc.presentedViewController;
+        return pv && pv.isBeingDismissed;
+    }
+    if (to && to.isBeingPresented) return YES;
+    UIViewController *pv = nav.presentedViewController ?: vc.presentedViewController;
+    return pv && pv.isBeingPresented;
+}
+static void WCGCGNavDupDump(UIViewController *vc, NSString *when) {
+    static int n = 0;
+    if (n >= 2) return;
+    n++;
+    UIWindow *w = vc.view.window ?: vc.navigationController.view.window;
+    NSMutableString *m = [NSMutableString stringWithFormat:@"nav dup dump when=%@", when];
+    int inVC = 0, inWin = 0;
+    for (UIView *s in vc.view.subviews) if ([s isKindOfClass:[WCGCGOverlay class]]) { inVC++; [m appendFormat:@" vc%d=%@", inVC, NSStringFromCGRect(s.frame)]; }
+    if (w) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+        NSUInteger i = 0;
+        while (i < q.count && i < 1500) {
+            UIView *x = q[i++];
+            if ([x isKindOfClass:[WCGCGOverlay class]]) { inWin++; if (inWin <= 4) [m appendFormat:@" win%d=%@%@", inWin, NSStringFromCGRect([x convertRect:x.bounds toView:nil]), x.superview == vc.view ? @"" : [NSString stringWithFormat:@"(sup=%@)", NSStringFromClass([x.superview class])]]; continue; }
+            if ([x isKindOfClass:[UITableView class]]) continue;
+            [q addObjectsFromArray:x.subviews];
+        }
+    }
+    [m appendFormat:@" cntVC=%d cntWin=%d", inVC, inWin];
+    for (UIView *b in WCGCGBarsOf(vc)) [m appendFormat:@" bar=%@ a=%.2f h=%d", NSStringFromClass([b class]), b.alpha, b.hidden];
+    UINavigationBar *nb = vc.navigationController.navigationBar;
+    if (nb) [m appendFormat:@" navbar a=%.2f h=%d", nb.alpha, nb.hidden];
+    WCGDiagLog(m);
+}
 static void WCGCGHookWillAppear(UIViewController *self, SEL _cmd, BOOL animated) {
     IMP o = WCGCGOrigFor(self, _cmd);
     if (o) ((void (*)(id, SEL, BOOL))o)(self, _cmd, animated);
@@ -2101,7 +2150,10 @@ static void WCGCGHookWillAppear(UIViewController *self, SEL _cmd, BOOL animated)
             NSMutableDictionary *sv = WCGCGVCSaved(self, YES);
             id<UIViewControllerTransitionCoordinator> tc = self.transitionCoordinator;
             __weak UIViewController *wv = self;
-            if (tc && [tc isAnimated]) {
+            if (WCGCGModalTransition(self, YES)) {   // 0.1-4k 第 4 项：模态关掉回来：栏立刻藏、浮层马上排好（不等下一轮）
+                [UIView performWithoutAnimation:^{ WCGCGBarsHide(self, sv); @try { WCGCGLayout(self); } @catch (__unused NSException *e) {} }];
+                WCGCGNavDupDump(self, @"modal-dismiss");
+            } else if (tc && [tc isAnimated]) {
                 NSHashTable *bars = WCGCGBarsOf(self);
                 NSMapTable *saved = sv[@"bars"];
                 if (!saved) { saved = [NSMapTable weakToStrongObjectsMapTable]; sv[@"bars"] = saved; }
@@ -2122,6 +2174,11 @@ static void WCGCGHookWillDisappear(UIViewController *self, SEL _cmd, BOOL animat
     // 0.1-1：导航栏是共用的：离开聊天页（返回 / 推下一页）时跟着转场把 alpha 换回去
     @try {
         NSMutableDictionary *sv = objc_getAssociatedObject(self, &kWCGCGVCSavedKey);
+        if (sv && WCGChatGlassEnabled() && WCGCGModalTransition(self, NO)) {   // 0.1-4k 第 4 项：弹模态（选择文件等）：聊天页还是栈顶，栏不放回
+            static int mn = 0;
+            if (mn++ < 3) WCGDiagLog(@"chat glass bars kept hidden: modal present");
+            return;
+        }
         if (sv) { WCGCGBarsRestore(sv, self.transitionCoordinator, self); WCGCGHairRestore(sv, self); [sv removeObjectForKey:@"hairAt"]; }   // 0.1-2b：细线 / 栏阴影也换回（导航控制器视图是共用的）
         // 0.1-2d：右滑返回到一半松手（转场取消）：还在聊天页，细线马上再藏
         id<UIViewControllerTransitionCoordinator> tc = self.transitionCoordinator;

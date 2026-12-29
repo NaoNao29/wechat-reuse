@@ -234,10 +234,15 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
             BOOL zoom = NO;
             @try { zoom = WCGSearchNativeZoomPrepare(vc); } @catch (__unused NSException *e) { zoom = NO; }
             if (zoom) {
+                WCGSearchZoomPrelayout(vc);   // 0.1-4k 第 2 项：弹出前排好（不再先出一帧空 sheet）
                 %orig(vc, YES, ^{
                     if (completion) completion();
                     WCGSearchSheetRestyleZoom(wvc);
                 });
+                @try {
+                    id<UIViewControllerTransitionCoordinator> ztc = vc.transitionCoordinator;
+                    if (ztc) [ztc animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) { UIViewController *z = wvc; if (z) WCGSearchSheetRestyleZoomEx(z, NO); } completion:nil];
+                } @catch (__unused NSException *e) {}
                 gWCGSearchShown = YES;
                 WCGSearchWatch(2000);
                 return;
@@ -325,6 +330,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
             static int zn = 0;
             if (zn++ < 10) WCGDiagLog([NSString stringWithFormat:@"search sheet zoom dismiss anim=%d", animated]);
             %orig(YES, ^{
+                WCGSearchZoomSrcRemove();   // 0.1-4k 第 1 项：过渡一完就拿掉 🔍 替身
                 if (completion) completion();
                 land();
             });

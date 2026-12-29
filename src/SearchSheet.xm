@@ -789,10 +789,27 @@ static NSString *gWCGSearchCloseAnim = nil;
 static CGRect gWCGSMSrcWin = {{0, 0}, {0, 0}};
 static CFTimeInterval gWCGSMSrcAt = 0;
 static CGRect gWCGSMSrcInC = {{0, 0}, {0, 0}};   // 这次打开用的来源（面板容器坐标），关的时候缩回这里；空 = 没有
+static CGRect gWCGSMCapWin = {{0, 0}, {0, 0}};   // 0.1-4k 第 1 项：🔍 所在胶囊（窗口坐标），替身形状按它的圆角
+static UIImage *gWCGSMSrcGlyph = nil;              // 0.1-4k 第 1 项：🔍 按钮自己的图（替身里只放这个）
+static CGRect gWCGSMSrcGlyphWin = {{0, 0}, {0, 0}};
+static UIColor *gWCGSMSrcGlyphTint = nil;
 void WCGSearchMorphNoteSource(UIView *b) {
     if (!b.window || b.bounds.size.width < 4) return;
     gWCGSMSrcWin = [b convertRect:b.bounds toView:nil];
     gWCGSMSrcAt = CACurrentMediaTime();
+    UIView *cap = b.superview;
+    gWCGSMCapWin = (cap && cap.bounds.size.width >= b.bounds.size.width) ? [cap convertRect:cap.bounds toView:nil] : CGRectZero;
+    gWCGSMSrcGlyph = nil; gWCGSMSrcGlyphWin = CGRectZero; gWCGSMSrcGlyphTint = nil;
+    if ([b isKindOfClass:[UIButton class]]) {
+        UIButton *bt = (UIButton *)b;
+        UIImageView *iv = bt.imageView;
+        UIImage *im = iv.image ?: bt.currentImage;
+        if (im) {
+            gWCGSMSrcGlyph = im;
+            gWCGSMSrcGlyphTint = iv.tintColor ?: bt.tintColor;
+            gWCGSMSrcGlyphWin = (iv.window && iv.bounds.size.width > 1) ? [iv convertRect:iv.bounds toView:nil] : CGRectZero;
+        }
+    }
 }
 static NSArray *WCGSearchSheetContentLayers(UIViewController *vc) {
     NSMutableArray *a = [WCGSearchSheetLayers(vc) mutableCopy];
@@ -1380,19 +1397,42 @@ BOOL WCGSearchNativeZoomPrepare(UIViewController *vc) {
         WCGSearchZoomLog(NO, why);
         return NO;
     }
-    // 🔍 替身：聊天截图上 🔍 那块的裁图（截图在窗口里、sheet 下面）
-    UIImageView *px = [[UIImageView alloc] initWithFrame:srcWin];
+    // 0.1-4k 第 1 项：🔍 替身 = 和胶囊上 🔍 那半块同大小、同形状（贴胶囊外沿的两个角用胶囊圆角，靠 … 那边直角；没有胶囊信息 = 圆）、
+    //   透明底、里面只有 🔍 图标的独立视图（不再是聊天截图的裁图：裁图带着胶囊玻璃的白底，关的时候落成一块方白片）。
+    //   系统过渡时藏的是这个替身，真的胶囊（和下面截图里的 🔍）一直在；关完马上拿掉。`search zoom src shape= bg=clear`（变了才记）
+    UIView *px = [[UIView alloc] initWithFrame:srcWin];
     px.userInteractionEnabled = NO;
-    UIImage *img = gWCGSearchCoverImg;
-    if (img.CGImage) {
-        CGFloat sc = img.scale;
-        CGRect pr = CGRectIntegral(CGRectMake(srcWin.origin.x * sc, srcWin.origin.y * sc, srcWin.size.width * sc, srcWin.size.height * sc));
-        CGImageRef cr = CGImageCreateWithImageInRect(img.CGImage, pr);
-        if (cr) { px.image = [UIImage imageWithCGImage:cr scale:sc orientation:UIImageOrientationUp]; CGImageRelease(cr); }
+    px.backgroundColor = [UIColor clearColor];
+    px.opaque = NO;
+    CGRect capW = gWCGSMCapWin;
+    NSString *shape = @"circle";
+    CGFloat rad = MIN(srcWin.size.width, srcWin.size.height) / 2.0;
+    CACornerMask corners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    if (!CGRectIsEmpty(capW) && capW.size.width > srcWin.size.width + 4 && CGRectContainsPoint(CGRectInset(capW, -2, -2), CGPointMake(CGRectGetMidX(srcWin), CGRectGetMidY(srcWin)))) {
+        rad = MIN(capW.size.height, srcWin.size.width * 2) / 2.0;
+        BOOL atL = fabs(CGRectGetMinX(srcWin) - CGRectGetMinX(capW)) < 2, atR = fabs(CGRectGetMaxX(srcWin) - CGRectGetMaxX(capW)) < 2;
+        if (atL && !atR) { corners = kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner; shape = @"capL"; }
+        else if (atR && !atL) { corners = kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner; shape = @"capR"; }
+        else shape = @"cap";
+        rad = MIN(rad, MIN(srcWin.size.width, srcWin.size.height) / 2.0);
     }
-    px.layer.cornerRadius = MIN(srcWin.size.width, srcWin.size.height) / 2.0;
+    px.layer.cornerRadius = rad;
+    px.layer.maskedCorners = corners;
     px.layer.cornerCurve = kCACornerCurveContinuous;
     px.clipsToBounds = YES;
+    BOOL glyph = NO;
+    if (gWCGSMSrcGlyph) {
+        UIImageView *gi = [[UIImageView alloc] initWithImage:gWCGSMSrcGlyph];
+        gi.userInteractionEnabled = NO;
+        gi.contentMode = UIViewContentModeCenter;
+        gi.tintColor = gWCGSMSrcGlyphTint ?: [UIColor labelColor];
+        CGRect gr = gWCGSMSrcGlyphWin;
+        if (CGRectIsEmpty(gr)) { CGSize z = gWCGSMSrcGlyph.size; gr = CGRectMake(CGRectGetMidX(srcWin) - z.width / 2.0, CGRectGetMidY(srcWin) - z.height / 2.0, z.width, z.height); }
+        gi.frame = CGRectOffset(gr, -srcWin.origin.x, -srcWin.origin.y);
+        [px addSubview:gi];
+        glyph = YES;
+    }
+    WCGDiagOnChange(@"search zoom src", [NSString stringWithFormat:@"search zoom src shape=%@ bg=clear r=%.1f size=%.0fx%.0f glyph=%d", shape, rad, srcWin.size.width, srcWin.size.height, glyph]);
     [gWCGSearchZoomSrc removeFromSuperview];
     if (cov.window == w) { px.frame = [cov convertRect:srcWin fromView:nil]; [cov addSubview:px]; }
     else [w addSubview:px];
@@ -1402,15 +1442,68 @@ BOOL WCGSearchNativeZoomPrepare(UIViewController *vc) {
     gWCGSearchSheetZoom = YES;
     return YES;
 }
+// 0.1-4k 第 1 项：关的过渡一走完就拿掉 🔍 替身
+void WCGSearchZoomSrcRemove(void) {
+    UIView *s = gWCGSearchZoomSrc;
+    if (s) { [s removeFromSuperview]; gWCGSearchZoomSrc = nil; }
+}
 void WCGSearchSheetZoomWillDismiss(UIViewController *vc) {
     @try { WCGSearchCloseKeyboard(vc); [vc.view endEditing:YES]; WCGSearchPanelSettingsHide(NO); } @catch (__unused NSException *e) {}
     if (gWCGSearchOwnCap) gWCGSearchOwnCap.hidden = YES;
 }
-void WCGSearchSheetRestyleZoom(UIViewController *vc) {
-    WCGSearchZoomGuard(NO);   // 弹出走完了
-    @try { WCGSearchResultTapInstall(); } @catch (__unused NSException *e) {}
+// 0.1-4k 第 2 项：内容和 sheet 一起出现：弹出前先把搜索页排好（loadView + 按 sheet 大小 layoutIfNeeded + 清底 / 胶囊），
+//   改内容那一大段挪到过渡一开始（animateAlongsideTransition 第一帧，performWithoutAnimation），弹完只做聚焦 / 日志。
+void WCGSearchZoomPrelayout(UIViewController *vc) {
+    if (!vc || !gWCGSearchSheetZoom) return;
+    @try {
+        [vc loadViewIfNeeded];
+        UIView *v = vc.view;
+        UIWindow *w = gWCGSearchCover.window;
+        if (!w) for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) if ([sc isKindOfClass:[UIWindowScene class]]) { for (UIWindow *x in ((UIWindowScene *)sc).windows) if (x.isKeyWindow) w = x; }
+        [UIView performWithoutAnimation:^{
+            if (w && !v.superview) {
+                CGFloat top = MAX(20, w.safeAreaInsets.top) + 4;
+                v.frame = CGRectMake(0, 0, w.bounds.size.width, w.bounds.size.height - top - top);
+            }
+            if (v.alpha < 1) v.alpha = 1;
+            if (v.hidden) v.hidden = NO;
+            WCGSearchSheetStyle(vc);
+            WCGSearchSheetClear(vc);
+            [v setNeedsLayout];
+            [v layoutIfNeeded];
+            WCGSearchHideCancel(vc);
+            WCGSearchSheetField(vc);
+            WCGSearchSheetClear(vc);
+            [v layoutIfNeeded];
+        }];
+    } @catch (__unused NSException *e) {}
+}
+static __weak UIViewController *gWCGSearchZoomStartedVC = nil;
+static void WCGSearchSheetRestyleZoomBody(UIViewController *vc, BOOL final);
+void WCGSearchSheetRestyleZoomEx(UIViewController *vc, BOOL final) {
+    if (final) WCGSearchZoomGuard(NO);   // 弹出走完了
     UIView *v = vc.view, *c = v.superview;
+    if (!final) {   // 过渡第一帧
+        if (!v || !c || !gWCGSearchSheetZoom || gWCGSearchZoomStartedVC == vc) return;
+        gWCGSearchZoomStartedVC = vc;
+    } else if (gWCGSearchZoomStartedVC == vc && v && c && gWCGSearchSheetZoom) {
+        gWCGSearchZoomStartedVC = nil;
+        @try {
+            gWCGSearchSheetAnimating = NO;
+            WCGSearchSheetClear(vc);
+            if (gWCGSearchFocusHold) { gWCGSearchFocusHold = NO; WCGSearchFixCursor(vc); WCGDiagLog(@"search open focus after zoom"); }
+            WCGSearchZoomLog(YES, nil);
+            WCGDiagLog([NSString stringWithFormat:@"search sheet zoom frame=%@ container=%@", NSStringFromCGRect(v.frame), NSStringFromClass([c class])]);
+        } @catch (__unused NSException *e) {}
+        return;
+    }
+    @try { WCGSearchResultTapInstall(); } @catch (__unused NSException *e) {}
     if (!v || !c || !gWCGSearchSheetZoom) { WCGSearchZoomLog(NO, @"nocontainer"); gWCGSearchFocusHold = NO; if (v.window) WCGSearchFixCursor(vc); return; }
+    [UIView performWithoutAnimation:^{ WCGSearchSheetRestyleZoomBody(vc, final); }];
+}
+void WCGSearchSheetRestyleZoom(UIViewController *vc) { WCGSearchSheetRestyleZoomEx(vc, YES); }
+static void WCGSearchSheetRestyleZoomBody(UIViewController *vc, BOOL final) {
+    UIView *v = vc.view, *c = v.superview;
     @try {
         gWCGSearchSheetVC = vc;
         gWCGSearchSheetNative = NO;
@@ -1429,12 +1522,14 @@ void WCGSearchSheetRestyleZoom(UIViewController *vc) {
         @try { [v layoutIfNeeded]; WCGSearchOwnFieldSetup(vc); } @catch (NSException *eo) { WCGDiagLog([NSString stringWithFormat:@"search own field setup fail %@", eo.name]); WCGSearchOwnTeardown(YES); }
         WCGSearchSheetField(vc);
         @try { WCGSearchHideCancel(vc); WCGSearchSheetFitRow(vc); WCGSearchSheetBarLayout(vc); WCGSearchSheetOpenPrep(vc); } @catch (__unused NSException *e2) {}
-        gWCGSearchSheetAnimating = NO;
-        if (gWCGSearchFocusHold) { gWCGSearchFocusHold = NO; WCGSearchFixCursor(vc); WCGDiagLog(@"search open focus after zoom"); }
+        gWCGSearchSheetAnimating = !final;
         WCGSearchSheetKeep(1000000);
         [[WCGSearchSheetTicker shared] start];
-        WCGSearchZoomLog(YES, nil);
-        WCGDiagLog([NSString stringWithFormat:@"search sheet zoom frame=%@ container=%@", NSStringFromCGRect(v.frame), NSStringFromClass([c class])]);
+        if (final) {
+            if (gWCGSearchFocusHold) { gWCGSearchFocusHold = NO; WCGSearchFixCursor(vc); WCGDiagLog(@"search open focus after zoom"); }
+            WCGSearchZoomLog(YES, nil);
+            WCGDiagLog([NSString stringWithFormat:@"search sheet zoom frame=%@ container=%@", NSStringFromCGRect(v.frame), NSStringFromClass([c class])]);
+        }
     } @catch (NSException *e) {
         WCGDiagLog([NSString stringWithFormat:@"search sheet zoom restyle fail %@", e.reason]);
         WCGSearchOwnTeardown(YES);

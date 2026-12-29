@@ -544,6 +544,9 @@ extern BOOL gWCGSearchSheetZoom;                                   // 0.1-4j 第
 BOOL WCGSearchNativeZoomPrepare(UIViewController *vc);             // 0.1-4j 第 1 项：弹出前把搜索页设成 pageSheet + 自定义高度 + 从 🔍 zoom（不行返回 NO = 原来的面板）
 void WCGSearchSheetRestyleZoom(UIViewController *vc);              // 0.1-4j 第 1 项：系统 sheet 弹完后只改内容（不加我们的玻璃 / 暗层 / 拖动条 / 下拉手势 / 开关动画）
 void WCGSearchSheetZoomWillDismiss(UIViewController *vc);          // 0.1-4j 第 1 项：系统缩回 🔍 之前（收键盘）
+void WCGSearchZoomPrelayout(UIViewController *vc);                 // 0.1-4k 第 2 项：zoom 弹出前把搜索页排好（loadView + layoutIfNeeded + 清底）
+void WCGSearchSheetRestyleZoomEx(UIViewController *vc, BOOL final); // 0.1-4k 第 2 项：NO = 过渡第一帧改内容，YES = 弹完（聚焦 / 日志；第一帧没做到就全做）
+void WCGSearchZoomSrcRemove(void);                                  // 0.1-4k 第 1 项：关的过渡完拿掉 🔍 替身
 void WCGSearchSheetForget(void);
 void WCGSearchCloseToChatNav(UINavigationController *pn, NSString *why);
 void WCGSearchCloseToChat(NSString *why);

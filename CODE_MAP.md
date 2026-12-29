@@ -1378,3 +1378,23 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 右胶囊没有系统果冻了（要的就是这个）。
 - 来源玻璃 morph 期间不可交互：0.6 秒内再点 ⊕ 没有系统果冻（点按照常）。
 - 容器 spacing 降到很小（底栏）时菜单融合只靠「从来源那块长出来」的重叠。
+
+## 0.1-4k（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4j `1894ebd`）
+依据：0.1-4j 两段录屏（浅色）：系统 zoom 搜索 sheet 能用，但打开先出一帧空的模糊整块 sheet 再出内容；关闭落成 🔍 上一块方白片（截图裁图替身）、胶囊上 🔍 闪没；⊕ → 文件（选择文件模态）取消后 0.3–0.5 秒导航标题 / 🔍 / 返回叠成两份（偏左上）。没有新开关、新 tag、新键。⊕ / 标题可交互玻璃不动。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 搜索 zoom 替身不再是聊天截图裁图：`WCGSearchMorphNoteSource` 点 🔍 时另记胶囊窗口矩形（`gWCGSMCapWin`）和 🔍 按钮自己的图 / 位置 / tint；替身 = 和 🔍 那半块同大小的透明 UIView（clear 底、不 opaque），layer.cornerRadius = 胶囊高 / 2 + maskedCorners 只圆贴胶囊外沿那两个角（capL / capR；没胶囊信息 = 圆），continuous，clipsToBounds，里面只放 🔍 图（UIImageView，同位置同 tint）。系统过渡藏的是替身，真胶囊 / 截图上的 🔍 不受影响。关：dismiss `%orig(YES)` 完成回调第一件事 `WCGSearchZoomSrcRemove()` | SearchSheet.xm `WCGSearchMorphNoteSource`、`WCGSearchNativeZoomPrepare`、`WCGSearchZoomSrcRemove`；UIKitHooks.xm dismiss | 中（系统 zoom 是否按替身 cornerRadius / maskedCorners 裁收尾形状要上机看；sheet 自己的白底缩小那段仍是系统画的） |
+| 2 | 内容和 sheet 一起出：弹出前 `WCGSearchZoomPrelayout`（loadViewIfNeeded、按 sheet 大小设 view frame、Style / Clear / HideCancel / Field、layoutIfNeeded，performWithoutAnimation）；`%orig` 后在 `vc.transitionCoordinator animateAlongsideTransition` 第一帧跑 `WCGSearchSheetRestyleZoomEx(vc, NO)`（原弹完才做的那一大段：✕、清底、自己的搜索胶囊、Keep / Ticker；performWithoutAnimation，Animating = YES 期间 ticker 只做 OpenPrep），弹完 `…Ex(vc, YES)` 只清 guard、聚焦、日志（第一帧没跑到 = 全做，和 0.1-4j 一样）。没有新日志 | SearchSheet.xm `WCGSearchZoomPrelayout`、`WCGSearchSheetRestyleZoomEx`、`WCGSearchSheetRestyleZoomBody`；UIKitHooks.xm present | 中（空白那帧若是微信搜索页自己 viewDidAppear 才建表格，这里管不到） |
+| 3 | 消息长按菜单（MMMenuContentView，tag 84 开时）：开 = 菜单玻璃 + 着色层先摆在长按气泡那块（菜单内容视图坐标；圆角 = 我们的气泡玻璃 tag 9484 的圆角 → 目标视图圆角 → min(18, 高/2)），下一帧弹簧 0.5 s / 阻尼 0.8 长到面板 frame / 圆角，菜单项（除箭头外的子视图）0.2 s 后淡入；`WCGMsgMorphBusy` 期间样式函数不写玻璃 / 着色 frame。关（animated:YES 且看得见）= 菜单项 0.12 s 淡掉、玻璃缩回气泡当前位置（按关那一刻量，列表挪过也对；气泡不在 = 淡出）、末段淡掉，完了才 `%orig(NO, NO)`（0.7 s 保底）；途中再开 = 先立刻关完；途中再关 = 忽略。融合不做：气泡玻璃在聊天窗口的格子里、菜单在菜单窗口里，不挪微信格子进不了同一个 UIGlassContainerEffect → mode=grow。失败回 0.1-4e 层弹簧 / 快照缩回 | Menu.xm `WCGMsgBubbleRect`、`WCGMsgMenuMorphOpen`、`WCGMsgMenuMorphClose`、`gWCGMsgCloseFinish`、`WCGMsgMenuSpringOnce`、`setMenuVisible:animated:`、`WCGStyleMenuContentView` | 中 |
+| 4 | 导航叠两份：根因（推断）= 弹全屏模态（选择文件）时聊天页 viewWillDisappear 把共用的微信导航栏 alpha 放回，关模态回来 viewWillAppear 再跟转场淡到 0 → 那 0.3–0.5 秒微信自己的标题 / 返回 / 🔍 和我们的浮层叠着。`WCGCGModalTransition`（聊天页仍是导航栈顶、不是 push/pop、对方 isBeingPresented / isBeingDismissed）：消失时栏不放回；出现时栏立刻藏（不淡）+ 浮层同步排好 + 一次 `nav dup dump`。`WCGCGOverlayOf` 一个聊天页只留一块浮层（多的拿掉） | ChatGlass.xm `WCGCGModalTransition`、`WCGCGNavDupDump`、`WCGCGHookWillAppear`、`WCGCGHookWillDisappear`、`WCGCGOverlayOf` | 中高（选择文件若是 pageSheet 则聊天页不收 willDisappear，看 dump） |
+
+### 0.1-4k 诊断前缀
+- `search zoom src shape=capL|capR|cap|circle bg=clear r= size= glyph=0|1`（变了才记）
+- `msg menu morph mode=grow r= src= fin=`（一次）、`msg menu morph close to=bubble|fade`（每种一次）
+- `nav dup dump when=modal-dismiss vc1= win1= cntVC= cntWin= bar= a= h= navbar a= h=`（最多 2 次）、`chat glass bars kept hidden: modal present`（≤3）、`nav dup removed extra overlay`（一次）
+
+### 0.1-4k 风险
+- 搜索：转场第一帧改内容时微信搜索页可能还没进容器（拿不到 superview）→ 回落到弹完再做（= 0.1-4j）。替身里 🔍 和下面截图的 🔍 同位置叠着（替身不被藏时略粗）。
+- 消息菜单：关闭推迟约 0.36 s 才真关，期间菜单窗口仍在（内容视图不接触摸）；点菜单项后微信的后续动作不受影响，但若微信关菜单后立刻复用内容视图（同步 updateWithData）会被「途中再开 = 先关完」接住。
+- 导航：模态判定依赖 transitionCoordinator 的 from/to；非动画弹出走 presentedViewController 兜底。
