@@ -1438,3 +1438,22 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 包装视图显出来后整块盖在聊天页上（接触摸）；关掉时随子控制器一起拿掉，看门狗 / 复位兜底。
 - 进后台会关掉开着的搜索（要求如此）。
 - 容器若不在包装视图里而是被别的东西藏 / 挡（dump 会写），会走看不见 → 旧流程。
+
+## 0.1-4n（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4m `cddb838`）
+依据：录屏 ScreenRecording 12-29 11:31（tag 88 系统菜单）：喜欢系统菜单从按钮长出、先糊后清的动画；但真 ⊕ 一直留在旁边还闪白色按下高光（看不出是 ⊕ 变成菜单），UIMenu 顺序反了（音乐在上、照片在下）。用户最终方案：88 开 = 仍用 UIMenu，但来源长得像 ⊕、真 ⊕ 藏、顺序固定；88 关（我们的面板，81）= 换成系统式开 / 关动画。没有新文件、新键、新 tag、新开关；设置文字 / 键不变。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 真 ⊕ 藏 / 换回（共用）：`WCGPMPlusHide(plus, owner, ttl)` 把微信 ⊕ 按钮 + 后面 9473 圆玻璃 alpha 0（记原值；同一个 ⊕ 重复藏不重记），`WCGPMPlusRestoreFor(owner, why)` 只有 owner 对得上才换回（快速再开时旧的收起完成不会把新菜单的 ⊕ 放出来），换回不带动画、玻璃 hidden 按 ⊕ 状态放开。看门狗 0.25 s：owner 没了 / 出窗口、⊕ 出窗口、过期（deadline）→ 换回；期间别人把 alpha 设回来 → 再藏。`WCGPMSourceGlassRect` 把我们藏着的玻璃当看得见 | src/PlusMenu.xm `gPMHid*`、`WCGPMPlusHide`、`WCGPMPlusRestore(For)`、`WCGPMHidWatchTick`、`WCGPMPlusHideExtend` | 高 |
+| 2 | 88 关（我们的面板）系统式动画：有 ⊕ 时不走融合（`realWhy=sysanim`），卡片路径：⊕ 图标快照（`WCGPMPlusSnap`，藏之前 renderInContext；还藏着就用上次的；拍不到 = SF plus.circle）→ 结束 ⊕ 按下（`WCGGlassMorphHold … sysanim`）→ 藏真 ⊕ → `WCGPMSysAnimOpen`：卡片 frame = ⊕ 圆玻璃那块、玻璃圆角 = 短边一半，⊕ 图标贴右下 0.14 s 淡掉缩 0.6；下一拍 UIViewPropertyAnimator 弹簧（阻尼 0.78 / 0.45 s，略过冲）长到菜单 frame / 24 圆角；内容 alpha 0 + 0.85 → 1，上面一层 UIVisualEffectView（SystemUltraThinMaterial → effect nil，公开 API）0.34 s 变清楚后拿掉。收起 `WCGPMSysAnimClose`：停开的动画（停在当前）、内容糊 + 淡 + 0.85、⊕ 图标 0.2 s 后淡回、弹簧（0.92 / 0.38 s）缩回 ⊕ 圆玻璃那块，完成同一拍换回真 ⊕ + 拿掉菜单层（不闪）。打开 / 收起抛异常 → 换回 ⊕、走旧的长出 / 缩回。⊕ 藏着时整屏层 ⊕ 那块自己接（吞掉 + 收起，`wcgSysAnim`）。菜单层任何方式拿掉（`WCGPMRealTeardown`）都换回。点项兜底截图等收起播完（`gPMCloseEndAt`，≥0.22 s）。项 / 顺序 / 隐藏 / 滚动 / 行 / 截图气泡不变 | src/PlusMenu.xm `WCGPMSysAnim`、`WCGPMSysAnimOpen/Close`、`WCGPMBlurOverlay`、`WCGPMPlusSymView`、`WCGPMShow`、`WCGPMAnimateOut`、`WCGPMPassView`、`WCGPMRunTitle` | 中高（嵌套模糊层在玻璃里的观感、卡片阴影要上机） |
+| 3 | 88 开（系统 UIMenu）：宿主 `WCGPMSysHost` 加 `wcgFace`（玻璃底 `WCGMakeGlassView` + ⊕ 图标快照，同 frame / 圆角，不接触摸），系统菜单从「⊕」长出来；弹前结束 ⊕ 按下、藏真 ⊕（owner = 宿主，1 s 内没 willDisplay 过期）；willDisplay → 延到 120 s；willEnd → 1.5 s，animator completion 里同一拍 face 藏 + 真 ⊕ 换回，再跑点的项；没弹出（0.35 s noshow）/ 异常也换回。`preferredMenuElementOrder = Fixed`（iOS 16+）：照片在上。快照拿不到 = face 不显示、⊕ 不藏（旧样子） | src/PlusMenu.xm `WCGPMSysHost`（`wcgFaceOff:`）、`WCGPMSysShow`、`WCGPMHandle` | 中（系统菜单弹出期间会不会自己藏来源按钮没证实：不藏的话 face 留在菜单旁边，要看录屏） |
+
+### 0.1-4n 诊断前缀
+- `sysmenu plus style=panel sysanim=0|1`（变了才记）、`sysmenu plus src=glass sym=snap|sf`（变了才记）
+- `plus sysanim open src= to=`、`plus sysanim close`（合计 ≤10）、`plus sysanim restore why=close|teardown|sysend|noshow|sys-exc|open-exc|close-exc|switch|safety-owner|safety-window|safety-timeout`（≤5）
+- `plus sysanim open exc` / `plus sysanim close exc`（一次）；`menu morph src=plus mode=sysanim|sysmenu`（Common，一次）
+
+### 0.1-4n 风险
+- 真 ⊕ 用 alpha 0 藏：微信 / 我们的布局若在菜单开着时设回，看门狗最多 0.25 s 后再藏（可能闪一下）。
+- 88 开：face 是独立玻璃，不在底栏 UIGlassContainerEffect 容器里，和真 ⊕ 玻璃材质可能略有差别；系统若在菜单期间不藏来源按钮，face 会留在菜单旁边。
+- 88 关：不再融合进底栏容器（有 ⊕ 时一律系统式）；融合代码只在没有 ⊕ / 系统式抛异常之外的路径上还能走到。
