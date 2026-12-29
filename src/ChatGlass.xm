@@ -1129,7 +1129,6 @@ static WCGCGOverlay *WCGCGOverlayOf(UIViewController *vc, BOOL create) {
     // 0.1-2c 第 6 项：按下缩放 + 提亮（🔍 / … 按哪个都是整个胶囊动）；0.1-4f：容器模式下玻璃跟着一起缩
     WCGPressAnimAttach(ov.back, ov.navCtr ? @[ov.back, bg] : @[ov.back]);
     WCGPressAnimAttach(pill, ov.navCtr ? @[pill, g] : @[pill]);
-    if (WCGMenuSpringEnabled()) { WCGPressAnimNoHighlightAll(pill); if (g) WCGPressAnimNoHighlightAll(g); }   // 0.1-4m-bounce：tag 84 开：标题胶囊按下只缩、不加白层
     WCGPressAnimAttach(ov.search, ov.navCtr ? @[cap, cg] : @[cap]);
     WCGPressAnimAttach(ov.more, ov.navCtr ? @[cap, cg] : @[cap]);
     [vc.view addSubview:ov];

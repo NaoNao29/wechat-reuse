@@ -706,16 +706,6 @@ static void WCGTMMorphRows(UIVisualEffectView *panel, CGFloat a) { for (UIView *
 //   收起缩回胶囊并入。菜单伸出导航浮层：WCGFusionOpen 解裁剪 / 扩容器 / 淡掉盖住的兄弟视图；触摸：菜单层（整屏）先把落在菜单玻璃里的点交给它。
 //   不行（没容器 / 有遮罩…）→ 记原因，退回 0.1-4d 长出 / 缩回。诊断（每种一次）：`menu morph real type=title container= clip_fixed= fallback=`。
 static char kWCGTMFusionKey, kWCGTMPanelKey, kWCGTMSrcGlassKey;
-static char kWCGTMPillKey;   // 0.1-4m-bounce：菜单层上记标题胶囊（弱），收起落回时胶囊弹一下
-static void WCGTMSourcePop(UIView *ov, UIView *glass) {
-    WCGWeakBox *pb = objc_getAssociatedObject(ov, &kWCGTMPillKey);
-    UIView *pill = pb.view;
-    UIView *g = glass ?: (pill ? WCGChatNavTitleGlass(pill) : nil);
-    NSMutableArray *vs = [NSMutableArray array];
-    if (pill) [vs addObject:pill];
-    if (g && g != pill) [vs addObject:g];
-    WCGBounceSourcePop(vs);
-}
 @interface WCGTMPassView : UIView
 @property (nonatomic, weak) UIView *wcgFwd;
 @end
@@ -763,13 +753,6 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
         CGRect to = mp.frame;
         if (sg && sg.superview == mp.superview) to = CGRectMake(sg.center.x - sg.bounds.size.width / 2.0, sg.center.y - sg.bounds.size.height / 2.0, sg.bounds.size.width, sg.bounds.size.height);
         else to = [ov convertRect:self.srcRect toView:mp.superview];
-        if (WCGMenuSpringEnabled()) {   // 0.1-4m-bounce：放大 1.03 → 缩回胶囊玻璃（bounce 0）→ 胶囊弹一下 → 玻璃化掉
-            WCGMorphBounceClose(@[mp], @[mp], to, to.size.height / 2.0, mp.contentView.subviews, nil, @"title", ^{
-                WCGTMSourcePop(ov, sg);
-                [UIView animateWithDuration:0.12 animations:^{ mp.effect = nil; } completion:^(__unused BOOL f2) { [ov removeFromSuperview]; }];
-            });
-            return;
-        }
         [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ WCGTMMorphRows(mp, 0); } completion:nil];
         [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
             mp.frame = to; mp.layer.cornerRadius = to.size.height / 2.0;
@@ -780,16 +763,6 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
     }
     UIView *panel = nil;
     for (UIView *x in ov.subviews) if ([x isKindOfClass:[UIVisualEffectView class]]) { panel = x; break; }
-    if (panel && WCGMenuSpringEnabled()) {   // 0.1-4m-bounce：frame 版收回胶囊 + 胶囊弹一下
-        ov.userInteractionEnabled = NO;
-        CGRect to = self.srcRect;
-        NSArray *cs = [panel isKindOfClass:[UIVisualEffectView class]] ? ((UIVisualEffectView *)panel).contentView.subviews : @[];
-        WCGMorphBounceClose(@[panel], @[panel], to, to.size.height / 2.0, cs, @[panel], @"title", ^{
-            WCGTMSourcePop(ov, nil);
-            [ov removeFromSuperview];
-        });
-        return;
-    }
     if (panel) { ov.userInteractionEnabled = NO; WCGGrowHide(panel, self.srcRect, ^{ [ov removeFromSuperview]; }); return; }   // 0.1-4d：缩回标题胶囊；0.1-4j 第 3 项：不管 tag 84 都缩回（开 = 从胶囊长出来）
     [UIView animateWithDuration:0.18 animations:^{ ov.alpha = 0; } completion:^(__unused BOOL f) { [ov removeFromSuperview]; }];
 }
@@ -884,7 +857,6 @@ static __weak UIView *gTMHoldGlass = nil;   // 0.1-4j 第 3 项：长按打开�
         }
         [root addSubview:ov];
         self.srcRect = pf;
-        { WCGWeakBox *pbx = [WCGWeakBox new]; pbx.view = pill; objc_setAssociatedObject(ov, &kWCGTMPillKey, pbx, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }   // 0.1-4m-bounce
         WCGFusion *fu = nil;
         if (srcGlass) { @try { fu = WCGFusionOpen(srcGlass.superview, root, mf, &realWhy); } @catch (NSException *e) { fu = nil; realWhy = [NSString stringWithFormat:@"exc:%@", e.reason]; } }
         if (fu) {
@@ -901,13 +873,12 @@ static __weak UIView *gTMHoldGlass = nil;   // 0.1-4j 第 3 项：长按打开�
             ov.wcgFwd = panel;
             gTMFusionOv = ov;
             self.wcgMorphPanel = panel;
-            WCGMorphBounceOpen(@[panel], @[panel], sf, -1, mfC, 20, panel.contentView.subviews, @"title", nil);   // 0.1-4m-bounce（融合只在 tag 84 开时）：从胶囊玻璃弹出来、过冲锚在胶囊那边
+            WCGMorphGrowOpen(panel, panel, sf, mfC, 20, panel.contentView.subviews, @"title", @"fusion");   // 0.1-4i 第 4 项
             WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=1 anchor=%@", NSStringFromCGRect(pf)]);
         } else {
             if (holdG) WCGGlassMorphHold(holdG, @"title", @"frame", 3.0);
             [ov addSubview:panel];
-            if (spring) WCGMorphBounceOpen(@[panel], @[panel], pf, -1, mf, 20, panel.contentView.subviews, @"title", nil);   // 0.1-4m-bounce
-            else WCGMorphGrowOpen(panel, panel, pf, mf, 20, panel.contentView.subviews, @"title", @"frame");   // 0.1-4i 第 4 项：不管 tag 84 都从标题胶囊那块长出来（收起照旧）
+            WCGMorphGrowOpen(panel, panel, pf, mf, 20, panel.contentView.subviews, @"title", @"frame");   // 0.1-4i 第 4 项：不管 tag 84 都从标题胶囊那块长出来（收起照旧）
             if (spring) WCGDiagOnChange(@"menu morph type=title", [NSString stringWithFormat:@"menu morph type=title container=0 anchor=%@", NSStringFromCGRect(pf)]);
         }
         if (spring) {
@@ -1048,15 +1019,6 @@ void WCGTitleMenuAttach(UIView *pill, UIViewController *vc) {
     if (!box) { box = [WCGWeakBox new]; objc_setAssociatedObject(pill, &kWCGTitleMenuVCKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     box.view = vc.view;
     WCGPressAnimSetScale(pill, 0.92);   // 0.1-4e 第 3 项：标题胶囊按下 0.92（按下动画是 ChatGlass 装的）
-    if (WCGMenuSpringEnabled()) {   // 0.1-4m-bounce：tag 84 开：胶囊按下 / 长按只缩 0.92，不出灰 / 白高亮
-        WCGPressAnimNoHighlightAll(pill);   // 胶囊玻璃那个目标在 ChatGlass 装按下动画时一起设（这时胶囊还没进浮层）
-        if ([pill isKindOfClass:[UIButton class]]) {
-            BOOL cfg = NO;
-            if (@available(iOS 15.0, *)) cfg = ((UIButton *)pill).configuration != nil;
-            if (!cfg) WCGButtonNoHighlight((UIButton *)pill);
-        }
-        WCGDiagOnChange(@"menu bounce press title", [NSString stringWithFormat:@"menu bounce press type=title cls=%@ btn=%d", NSStringFromClass([pill class]), [pill isKindOfClass:[UIButton class]]]);
-    }
     if (objc_getAssociatedObject(pill, &kWCGTitleMenuLPKey)) return;
     UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[WCGTitleMenuCtl shared] action:@selector(onLongPress:)];
     lp.minimumPressDuration = 0.45;

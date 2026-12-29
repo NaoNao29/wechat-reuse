@@ -760,13 +760,6 @@ void WCGGrowHide(UIView *v, CGRect src, void (^done)(void));
 void WCGMorphGrowOpen(UIView *v, UIView *cornerV, CGRect src, CGRect fin, CGFloat finR, NSArray<UIView *> *content, NSString *type, NSString *mode);   // 0.1-4i 第 4 项：从来源按钮那块（同圆角）长到最终位置，内容 40% 后淡入
 // 同上的 CA 版（只加动画、模型值不动：给微信的视图用）；src = v 自己 bounds 坐标
 void WCGGrowLayerShow(UIView *v, CGRect src);
-// 0.1-4m-bounce（Common.xm）：tag 84 开时三个菜单的弹簧 + 过冲。frameViews 一起动 frame（第一个为主），cornerViews 动圆角；srcR < 0 = 来源短边一半
-NSString *WCGBounceSpring(NSTimeInterval dur, CGFloat bounce, NSTimeInterval delay, UIViewAnimationOptions o, void (^anims)(void), void (^done)(BOOL));   // 返回 sys / damp
-void WCGBounceLog(NSString *type, NSString *phase, NSString *api);   // `menu bounce type= open|close api=`（每种 type+phase 一次）
-void WCGMorphBounceOpen(NSArray<UIView *> *frameViews, NSArray<UIView *> *cornerViews, CGRect src, CGFloat srcR, CGRect fin, CGFloat finR, NSArray<UIView *> *content, NSString *type, void (^done)(BOOL ok));
-void WCGMorphBounceClose(NSArray<UIView *> *frameViews, NSArray<UIView *> *cornerViews, CGRect to, CGFloat toR, NSArray<UIView *> *content, NSArray<UIView *> *fades, NSString *type, void (^landed)(void));
-void WCGGrowBounceHide(UIView *v, CGRect src, NSString *type, void (^done)(void));
-void WCGBounceSourcePop(NSArray<UIView *> *views);   // 来源按钮 0.94 → 1
 NSArray<NSString *> *WCGPlusMenuSavedOrder(void);   // src/PlusMenu.xm：设置子页用
 NSSet<NSString *> *WCGPlusMenuHiddenSet(void);
 void WCGPlusMenuSaveOrder(NSArray<NSString *> *order, NSSet<NSString *> *hidden);

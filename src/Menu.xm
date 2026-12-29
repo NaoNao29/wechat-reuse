@@ -652,14 +652,33 @@ static BOOL WCGMsgMenuMorphOpen(MMMenuContentView *cv) {
     UIView *tn = tint.superview == cv ? tint : nil;
     NSArray *cs = WCGMsgMenuMorphContent(cv, glass, tn);
     BOOL clip = cv.clipsToBounds;
-    WCGMsgMorphSetBusy(cv, 1.2);
-    cv.clipsToBounds = NO;
-    __weak MMMenuContentView *wc = cv;
-    // 0.1-4m-bounce：弹簧 + 过冲（锚在气泡那边，≈ 1.05 再回 1），内容 0.12 秒淡入（Common.xm WCGMorphBounceOpen）
-    WCGMorphBounceOpen(tn ? @[glass, tn] : @[glass], tn ? @[glass, tn] : @[glass], br, bR, fin, finR, cs, @"msg", ^(__unused BOOL ok) {
-        MMMenuContentView *c2 = wc;
-        if (!c2 || gWCGMsgCloseFinish) return;   // 已经在关（关的那段接管了）
-        WCGMsgMorphSetBusy(c2, 0); c2.clipsToBounds = clip; [c2 setNeedsLayout];
+    WCGMsgMorphSetBusy(cv, 0.8);
+    [UIView performWithoutAnimation:^{
+        [glass.layer removeAllAnimations]; [tn.layer removeAllAnimations];
+        cv.clipsToBounds = NO;
+        glass.frame = br; glass.layer.cornerRadius = bR;
+        tn.frame = br; tn.layer.cornerRadius = bR;
+        for (UIView *x in cs) x.alpha = 0;
+        [glass layoutIfNeeded];
+    }];
+    __weak MMMenuContentView *wc = cv; __weak UIView *wg = glass, *wt = tn;
+    dispatch_async(dispatch_get_main_queue(), ^{   // 起点那一帧先提交
+        MMMenuContentView *c = wc; UIView *g = wg, *t = wt;
+        if (!c.window || !g) {
+            [UIView performWithoutAnimation:^{ g.frame = fin; g.layer.cornerRadius = finR; t.frame = fin; t.layer.cornerRadius = finR; for (UIView *x in cs) x.alpha = 1; }];
+            WCGMsgMorphSetBusy(c, 0); c.clipsToBounds = clip;
+            return;
+        }
+        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            g.frame = fin; g.layer.cornerRadius = finR; t.frame = fin; t.layer.cornerRadius = finR; [g layoutIfNeeded];
+        } completion:^(__unused BOOL f) {
+            MMMenuContentView *c2 = wc;
+            if (!c2 || gWCGMsgCloseFinish) return;   // 已经在关（关的那段接管了）
+            WCGMsgMorphSetBusy(c2, 0); c2.clipsToBounds = clip; [c2 setNeedsLayout];
+        }];
+        [UIView animateWithDuration:0.22 delay:0.2 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+            for (UIView *x in cs) x.alpha = 1;
+        } completion:nil];
     });
     static BOOL logged = NO;
     if (!logged) { logged = YES; WCGDiagLog([NSString stringWithFormat:@"msg menu morph mode=grow r=%.1f src=%@ fin=%@", bR, NSStringFromCGRect(br), NSStringFromCGRect(fin)]); }
@@ -697,14 +716,16 @@ static BOOL WCGMsgMenuMorphClose(MMMenuContentView *cv, void (^finishOrig)(void)
         [c setNeedsLayout];
     };
     gWCGMsgCloseFinish = fin;
-    if (have) {   // 0.1-4m-bounce：先放大 1.03（0.08 秒）→ 弹簧 bounce 0、0.3 秒缩回气泡，最后 0.1 秒淡掉（消息本身不额外弹）
-        NSArray *vs = tn ? @[glass, tn] : @[glass];
-        WCGMorphBounceClose(vs, vs, br, bR, cs, vs, @"msg", ^{ fin(); });
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ for (UIView *x in cs) x.alpha = 0; } completion:nil];
+    if (have) {
+        [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            glass.frame = br; glass.layer.cornerRadius = bR; tn.frame = br; tn.layer.cornerRadius = bR; [glass layoutIfNeeded];
+        } completion:^(__unused BOOL f) { fin(); }];
+        [UIView animateWithDuration:0.12 delay:0.24 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ glass.alpha = 0; tn.alpha = 0; } completion:nil];
     } else {
-        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ for (UIView *x in cs) x.alpha = 0; } completion:nil];
         [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ glass.alpha = 0; tn.alpha = 0; } completion:^(__unused BOOL f) { fin(); }];
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ fin(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ fin(); });
     WCGDiagOnChange([NSString stringWithFormat:@"msg menu morph close to=%@", have ? @"bubble" : @"fade"], nil);
     return YES;
 }
@@ -719,7 +740,7 @@ static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
     CGRect src = WCGMsgMenuSourceEx(cv, &anchor);
     BOOL morph = NO;
     @try { morph = WCGMsgMenuMorphOpen(cv); } @catch (__unused NSException *e) { morph = NO; }   // 0.1-4k 第 3 项：玻璃从气泡长出来
-    if (!morph) { WCGGrowLayerShow(cv, src); WCGBounceLog(@"msg", @"open", @"ca"); }   // 从长按的消息朝菜单那条边长出来（0.1-4m-bounce：CA 弹簧 ≈ 5% 过冲）
+    if (!morph) WCGGrowLayerShow(cv, src);   // 从长按的消息朝菜单那条边长出来
     @try { WCGMsgMenuSrcProxy(cv); } @catch (__unused NSException *e) {}
     WCGDiagOnChange([NSString stringWithFormat:@"msg menu spring phase=%@", phase], nil);
     WCGDiagOnChange(@"menu morph type=msg", [NSString stringWithFormat:@"menu morph type=msg container=0 anchor=%@ src=%@ win=%@", anchor, NSStringFromCGRect(src), NSStringFromCGRect([cv convertRect:src toView:nil])]);
@@ -751,7 +772,7 @@ static void WCGMsgMenuGhostOut(MMMenuContentView *cv) {
     snap.tag = kWCGTagMenuGhost;
     snap.userInteractionEnabled = NO;
     [host addSubview:snap];
-    WCGGrowBounceHide(snap, src, @"msg", ^{ [snap removeFromSuperview]; });   // 0.1-4d：缩回那条消息；0.1-4m-bounce：先放大 1.03 再缩回（这里只在 tag 84 开时走）
+    WCGGrowHide(snap, src, ^{ [snap removeFromSuperview]; });   // 0.1-4d：缩回那条消息
 }
 static IMP gWCGMenuWillMoveOrig = NULL, gWCGMenuDidMoveOrig = NULL;
 static void WCGMenuWillMoveToWindow(UIView *self, SEL _cmd, UIWindow *w) {

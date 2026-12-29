@@ -48,7 +48,6 @@ static NSArray<NSString *> *gPMShown = nil;      // 0.1-4d：菜单上真正显�
 static NSString *gPMThenTitle = nil;             // 0.1-4d：点了菜单项、要先读面板 → 读完触发这一项
 static CFTimeInterval gPMThenT0 = 0;
 static char kPMSrcGlassHoldKey;                   // 0.1-4j 第 3 项：⊕ 后面我们的圆玻璃（弱），开 / 关 morph 前结束它的按下
-static char kPMPlusBoxKey;                       // 0.1-4m-bounce：菜单层上记 ⊕（弱），收起落回时 ⊕ 弹一下
 static char kPMSrcKey;                           // 0.1-4d：菜单层上记 ⊕ 在菜单层坐标里的矩形（缩回去用）
 static int gPMNativeMethod = -1;                 // 0.1-4b：打开 / 收起微信原生面板证实可用的方式（0 ctl / 1 gr / 2 sel），-1 = 还没证实
 static char kPMTapKey, kPMPlusMarkKey, kPMDisabledKey, kPMToolKey;
@@ -622,16 +621,6 @@ static void WCGPMRealTeardown(UIView *ov) {
     [m.menuGlass removeFromSuperview];
     WCGFusionClose(fu);
 }
-// 0.1-4m-bounce：菜单落回 ⊕：⊕ 和它后面的圆玻璃一起 0.94 → 1 弹一下
-static void WCGPMSourcePop(UIView *ov, UIView *srcGlass) {
-    WCGWeakBox *pb = objc_getAssociatedObject(ov, &kPMPlusBoxKey);
-    WCGWeakBox *hb = objc_getAssociatedObject(ov, &kPMSrcGlassHoldKey);
-    NSMutableArray *vs = [NSMutableArray array];
-    UIView *g = srcGlass ?: hb.view;
-    if (pb.view) [vs addObject:pb.view];
-    if (g && g != pb.view) [vs addObject:g];
-    WCGBounceSourcePop(vs);
-}
 // 0.1-4f：收起：内容先淡掉，菜单玻璃缩回 ⊕ 圆玻璃那块（同一个容器里并入），化掉后拿掉、全部换回
 static void WCGPMMorphHide(UIView *ov, WCGPMMorph *m) {
     UIVisualEffectView *g = m.menuGlass;
@@ -640,15 +629,6 @@ static void WCGPMMorphHide(UIView *ov, WCGPMMorph *m) {
     CGRect to = m.src;
     if (s && s.superview == g.superview) to = CGRectMake(s.center.x - s.bounds.size.width / 2.0, s.center.y - s.bounds.size.height / 2.0, s.bounds.size.width, s.bounds.size.height);
     CGFloat sr = MIN(to.size.width, to.size.height) / 2.0;
-    if (WCGMenuSpringEnabled()) {   // 0.1-4m-bounce：先放大 1.03 → 缩回圆玻璃（bounce 0）→ 落回 ⊕ 弹一下 → 玻璃化掉
-        for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) [UIView animateWithDuration:0.12 animations:^{ x.alpha = 0; }];
-        NSArray *cs = m.ind ? @[m.content ?: g.contentView, m.ind] : @[m.content ?: g.contentView];
-        WCGMorphBounceClose(@[g], @[g], to, sr, cs, nil, @"plus", ^{
-            WCGPMSourcePop(ov, s);
-            [UIView animateWithDuration:0.12 animations:^{ g.effect = nil; } completion:^(__unused BOOL f2) { [ov removeFromSuperview]; }];
-        });
-        return;
-    }
     [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         m.content.alpha = 0; m.ind.alpha = 0;
         for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) x.alpha = 0;
@@ -669,21 +649,6 @@ static void WCGPMAnimateOut(UIView *ov) {
     UIView *card = [ov viewWithTag:1];
     if (!card) { [ov removeFromSuperview]; return; }
     for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) [UIView animateWithDuration:0.12 animations:^{ x.alpha = 0; }];
-    if (WCGMenuSpringEnabled()) {   // 0.1-4m-bounce：frame 版：放大 1.03 → 缩回 ⊕ 圆玻璃那块 → ⊕ 弹一下
-        NSValue *sv = objc_getAssociatedObject(ov, &kPMSrcKey);
-        CGRect to = sv ? sv.CGRectValue : card.frame;
-        UIView *glass = nil;
-        for (UIView *x in card.subviews) if ([x isKindOfClass:[UIVisualEffectView class]]) { glass = x; break; }
-        WCGPMScrollView *psv = objc_getAssociatedObject(ov, &kPMSVKey);
-        NSMutableArray *cs = [NSMutableArray array];
-        if (psv) [cs addObject:psv];
-        if (psv.wcgInd) [cs addObject:psv.wcgInd];
-        WCGMorphBounceClose(@[card], glass ? @[glass] : @[], to, MIN(to.size.width, to.size.height) / 2.0, cs, @[card], @"plus", ^{
-            WCGPMSourcePop(ov, nil);
-            [ov removeFromSuperview];
-        });
-        return;
-    }
     {   // 0.1-4j 第 3 项：不管 tag 84 都缩回 ⊕ 圆玻璃那块（开 = 从那块长出来）
         NSValue *sv = objc_getAssociatedObject(ov, &kPMSrcKey);
         WCGGrowHide(card, sv ? sv.CGRectValue : card.frame, ^{ [ov removeFromSuperview]; });
@@ -1308,7 +1273,6 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         [card addSubview:glass];
         [ov addSubview:card];
     }
-    if (plus) { WCGWeakBox *pbx = [WCGWeakBox new]; pbx.view = plus; objc_setAssociatedObject(ov, &kPMPlusBoxKey, pbx, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }   // 0.1-4m-bounce
     objc_setAssociatedObject(ov, &kPMSrcKey, [NSValue valueWithCGRect:srcG], OBJC_ASSOCIATION_RETAIN_NONATOMIC);   // 0.1-4j：缩回圆玻璃那块（和打开同一个来源）
     objc_setAssociatedObject(ov, &kPMSVKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WCGWeakBox *cb = [WCGWeakBox new]; cb.view = root;
@@ -1323,11 +1287,10 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         WCGPMMorph *m = [WCGPMMorph new];
         m.menuGlass = glass; m.srcGlass = srcGlass; m.content = sv; m.ind = ind; m.src = sf; m.fin = cfC; m.fusion = fu;
         objc_setAssociatedObject(ov, &kPMMorphKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        WCGMorphBounceOpen(@[glass], @[glass], sf, -1, cfC, kPMRadius, @[sv], @"plus", nil);   // 0.1-4m-bounce（融合只在 tag 84 开时）：从 ⊕ 圆玻璃弹出来、过冲锚在 ⊕ 那边
+        WCGMorphGrowOpen(glass, glass, sf, cfC, kPMRadius, @[sv], @"plus", @"fusion");   // 0.1-4i 第 4 项
         morphLine = [NSString stringWithFormat:@"menu morph type=plus container=1 anchor=%@", NSStringFromCGRect(srcG)];
     } else {   // 0.1-4i 第 4 项：不管 tag 84 都从 ⊕ 圆玻璃那块长出来（frame + 圆角）；收起照旧（84 开 = 缩回 ⊕）
-        if (spring) WCGMorphBounceOpen(@[card], @[glass], srcG, -1, cf, kPMRadius, @[sv], @"plus", nil);   // 0.1-4m-bounce
-        else WCGMorphGrowOpen(card, glass, srcG, cf, kPMRadius, @[sv], @"plus", @"frame");
+        WCGMorphGrowOpen(card, glass, srcG, cf, kPMRadius, @[sv], @"plus", @"frame");
         if (spring) morphLine = [NSString stringWithFormat:@"menu morph type=plus container=0 anchor=%@", NSStringFromCGRect(srcG)];
     }
     if (spring) {
@@ -1780,17 +1743,6 @@ void WCGPlusMenuTapEnsure(UIView *tool, UIView *plus) {
     // 0.1-4e 第 3 项：⊕ 按下缩到 0.92、抬起弹簧回（聊天页玻璃已经装了按下动画就只改比例，目标仍是 ⊕ + 它后面的圆玻璃）
     if (!WCGPressAnimInstalled(plus)) WCGPressAnimAttach(plus, @[plus]);
     WCGPressAnimSetScale(plus, 0.92);
-    if (WCGMenuSpringEnabled()) {   // 0.1-4m-bounce：tag 84 开：⊕ 按下只缩 0.92，不出灰 / 白高亮（按钮高亮图 = 普通图、不压暗；我们的按下白层不加）
-        if ([plus isKindOfClass:[UIButton class]]) {
-            BOOL cfg = NO;
-            if (@available(iOS 15.0, *)) cfg = ((UIButton *)plus).configuration != nil;
-            if (!cfg) WCGButtonNoHighlight((UIButton *)plus);   // 有 configuration 的按钮不动（换图会改样子）
-        }
-        WCGPressAnimNoHighlightAll(plus);
-        UIView *pg = WCGInputGlassFor(plus);
-        if (pg) WCGPressAnimNoHighlightAll(pg);
-        WCGDiagOnChange(@"menu bounce press plus", [NSString stringWithFormat:@"menu bounce press type=plus cls=%@ btn=%d glass=%d", NSStringFromClass([plus class]), [plus isKindOfClass:[UIButton class]], pg != nil]);
-    }
     if (!gPMTouchedPlus) gPMTouchedPlus = [NSHashTable weakObjectsHashTable];
     [gPMTouchedPlus addObject:plus];
     if (!ours) {
