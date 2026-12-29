@@ -86,7 +86,8 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
     }
     // r14：从面板点进功能子页（推到群详情所在的导航里）：包进卡片页，不带动画推，交叉淡入
     if (sheetVC && sheetVC.view.window && vc && !gWCGSearchNavSub && WCGSearchPanelEnabled() && ![vc isKindOfClass:[WCGSearchCardHost class]] &&
-        ![self.view isDescendantOfView:sheetVC.view] && (sheetVC.presentingViewController == self.topViewController || sheetVC.presentingViewController == self || WCGSearchIsInfoPage(self.topViewController))) {
+        ![self.view isDescendantOfView:sheetVC.view] && (sheetVC.presentingViewController == self.topViewController || sheetVC.presentingViewController == self || WCGSearchIsInfoPage(self.topViewController) ||
+        (gWCGSearchEmbed && gWCGSearchChatVC && self == gWCGSearchChatVC.navigationController))) {   // 0.1-4l：方案 A 时子页推到聊天页的导航里
         @try {
             WCGSearchCardHost *host = [WCGSearchCardHost new];
             host.inner = vc;
@@ -221,6 +222,29 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
         gWCGSearchIntercept = NO;
         WCGDiagLog([NSString stringWithFormat:@"search present %@", NSStringFromClass([vc class])]);
         __weak UIViewController *wvc = vc;
+        // 0.1-4l 第 1 项（方案 A）：群详情页是聊天页的隐藏子控制器：照微信原样（style 不动）不带动画弹出，没有截图；聊天页在下面活着。
+        //   内容先透明（Restyle 的长出动画再淡入），弹完藏掉容器里微信自己的兄弟视图，面板从整块右胶囊长出来。不走 0.1-4j 系统 sheet。
+        if (gWCGSearchEmbed && !vc.isBeingPresented) {
+            gWCGSearchSheet = YES;
+            WCGSearchFocusHoldStart(vc);
+            WCGSearchEmbedPresenting(vc);
+            @try { [vc loadViewIfNeeded]; vc.view.alpha = 0; } @catch (__unused NSException *e) {}
+            %orig(vc, NO, ^{
+                if (completion) completion();
+                UIViewController *sv = wvc;
+                if (!sv) return;
+                UIView *under = nil;
+                @try { under = WCGSearchEmbedPresented(sv); } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"search embed ok=0 why=presented-exc %@", e.name]); }
+                WCGSearchSheetRestyle(sv, under, NO);
+                BOOL ok = gWCGSearchSheetVC == sv;
+                if (!ok) { sv.view.alpha = 1; gWCGSearchFocusHold = NO; }
+                WCGSearchEmbedOpenResult(ok, ok ? nil : @"restyle");
+                if (!gWCGSearchFocusHold) WCGSearchFixCursor(sv);
+            });
+            gWCGSearchShown = YES;
+            WCGSearchWatch(2000);
+            return;
+        }
         BOOL sheet = NO;
         if (WCGSearchPanelEnabled() && !vc.isBeingPresented) {
             if (@available(iOS 16.0, *)) sheet = YES;
@@ -310,7 +334,7 @@ CFTimeInterval gWCGSearchResultTapAt = 0;
     }
     UIViewController *info = gWCGSearchInfoVC;
     // r3：点「取消」关搜索页：不带动画关掉，同一刻直接回聊天页，不再露出过渡页
-    if (gWCGSearchShown && info && (self == info || self == info.navigationController || self == info.presentedViewController)) {
+    if (gWCGSearchShown && info && (self == info || self == info.navigationController || self == info.presentedViewController || WCGSearchEmbedOwnsDismiss(self))) {   // 0.1-4l：方案 A 时搜索页 / 它的 presenting 来关也算
         UIViewController *sv = gWCGSearchSheetVC;
         // 0.1-4j 第 1 项：系统 sheet：带动画关（系统缩回 🔍 替身），关完越过群详情回聊天页（聊天截图一直在 sheet 下面）
         if (gWCGSearchSheetZoom && sv && sv.view.window && !sv.isBeingDismissed) {

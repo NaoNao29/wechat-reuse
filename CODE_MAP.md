@@ -1398,3 +1398,23 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 搜索：转场第一帧改内容时微信搜索页可能还没进容器（拿不到 superview）→ 回落到弹完再做（= 0.1-4j）。替身里 🔍 和下面截图的 🔍 同位置叠着（替身不被藏时略粗）。
 - 消息菜单：关闭推迟约 0.36 s 才真关，期间菜单窗口仍在（内容视图不接触摸）；点菜单项后微信的后续动作不受影响，但若微信关菜单后立刻复用内容视图（同步 updateWithData）会被「途中再开 = 先关完」接住。
 - 导航：模态判定依赖 transitionCoordinator 的 from/to；非动画弹出走 presentedViewController 兜底。
+
+## 0.1-4l（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4k `e83ddfd`）
+依据：0.1-4k 诊断 b9f3b831874c（🔍 走的是 0.1-4i 自己的面板 `search sheet open anim=1 radius=40`，没出现 `search sheet native zoom`；关闭 `search close target=BaseMsgContentViewController popped=1 anim=morph` + 截图拿掉）和两段录屏（关闭时 🔍 上白方块、胶囊半空、整块胶囊缩小再弹开、返回 / 标题闪一下 = 截图换真页面；第一次开照片停在中间）。用户选**方案 A**。新文件 `src/SearchEmbed.xm`、`src/PhotoPicker.xm`；新键 `WCGlowSearchEmbedGuard`、`WCGlowPlusIndexNoReact`；没有新开关、新 tag。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 方案 A：搜索就在聊天页里开，不截图、聊天页在下面一直活着。拿 WCSearchController 的路不变（群详情 ChatRoomInfoViewController + 点「查找聊天内容」行），但群详情页**不推进导航栈**：`[chat addChildViewController:info]`，info.view 放进聊天页最上面一个 hidden 包装视图（在窗口里，微信从它 present 才不被 UIKit 拒；不画、不接触摸），加完把共用导航栏的 hidden / alpha 放回。present 钩子：`gWCGSearchEmbed` 时照微信原样（style 不改：r7 改 style 闪退、r8 换地方弹空面板）不带动画弹，内容先 alpha 0；弹完 `WCGSearchEmbedPresented` 把容器（UITransitionView）里微信自己的兄弟视图藏掉、容器底清掉，聊天页视图不在窗口了才用点 🔍 时画的静态图垫底（ok=0），再走原来的 `WCGSearchSheetRestyle`（面板圆角 40、自己的搜索框、玻璃 ✕、结果点了跳消息都不变）。面板玻璃从**整块右胶囊**长出来（`WCGSearchEmbedCapRectIn`：胶囊 bounds + center 换算，不算按下缩放；圆角 = 高 / 2；同一帧 `WCGSearchEmbedCapHide(YES)` 藏胶囊和它的玻璃，内容 0.2 s 后淡入 = 弹簧 0.5 s 的 40%）；✕ 关 = 内容先淡、玻璃按关那一刻的胶囊位置缩回胶囊形状，落定那一帧胶囊显回（transform 归零、alpha 1，不淡不缩放）、面板玻璃拿掉；下拉 / 右滑 / 浮现 / 弹簧关法在暗层下面先显回胶囊。关完 `WCGSearchCloseToChatNav` 里 `WCGSearchEmbedDetach` 拿掉子控制器（不 pop，popped=0）。卡片子页推到聊天页的导航里也照样进卡片；`WCGSearchWatch` 按搜索页还在不在判断。不走 0.1-4j 系统 sheet、不盖截图。1 秒内没弹出 / 异常 → 拿掉子控制器、走 0.1-4k 旧流程（`WCGSearchOpenViaInfoPush`）。试之前写 `WCGlowSearchEmbedGuard`，开好清掉；关的时候再写、拿掉子控制器后清掉；中途闪退过 = 以后直接旧流程（`search embed ok=0 why=prevcrash`） | src/SearchEmbed.xm（新）；src/MsgActions.xm `onChatSearchTap:`、`WCGSearchOpenViaInfoPush`；src/UIKitHooks.xm present / dismiss / push；src/SearchSheet.xm `WCGSearchMorphNoteSource`、`WCGSearchSheetRestyle`、`WCGSearchSheetSlideOut`、`WCGSearchCloseUnderlayBottom`、`WCGSearchCloseToChatNav`、`WCGSearchWatch`；src/ChatGlass.xm `WCGChatRightCapViews` | 中（微信的自定义弹出若把下面的页拿掉 → 垫静态图，聊天页不活；群详情页 viewWillAppear 若动别的共用状态要看上机） |
+| 2 | 照片选择第一次打开不在最新：`MMImagePickerController viewDidAppear:` 每进程第一次（顶层页没照片格子不算）：顶层页里最大的竖向 UICollectionView，layoutIfNeeded，不在最底就 `setContentOffset:animated:NO` 到最底；0 / 0.15 / 0.4 / 0.8 s 各看一次（照片异步加载内容变高），用户碰过或位置被挪过就停 | src/PhotoPicker.xm（新） | 中（按「最新在最下面」做；微信若在 viewDidAppear 后自己再滚，会被「位置被挪过」接住不打架） |
+| 3 | ⊕ 菜单「照片」不再先按序号调 `didSelectAttachmentAtIndex:`（已证实 react=0，白等 838 ms）：react=0 / 异常的标题存进 `WCGlowPlusIndexNoReact`（≤40，「照片」默认就在），以后的进程直接走兜底 | src/PlusMenu.xm `WCGPMIdxNoReactSet`、`WCGPMIdxNoReactAdd`、`WCGPMIndexTry` | 高 |
+
+### 0.1-4l 诊断前缀
+- `search embed host= presentStyle= ctx= sib= infoChild= ok=`（成功一次；失败每次，和下面合计 ≤5）、`search embed ok=0 why=nopresent called=|exc …|restyle|presented-exc …|prevcrash`
+- `search embed close ok= ms=`（成功一次；失败每次）、`search close target=… popped=0 anim=morph-cap`
+- `photo picker first offset from= to= max= n=[ stop]`（一次）
+- `plus index skip why=noreact-known title=`（每个标题一次）
+
+### 0.1-4l 风险
+- 搜索：面板玻璃仍在弹出容器里（聊天窗口上面），不在 9518 导航玻璃容器里——暗层 / 搜索页都在容器里，玻璃放进 9518 会被暗层压暗、并和 ‹ / 标题玻璃融成一块；所以「从胶囊长出来」是同形状同位置接力（胶囊玻璃同一帧藏 / 显），不是 UIGlassContainerEffect 融合，两种玻璃材质交接那一帧可能略有差别。
+- 群详情页做子控制器时会收到 viewWillAppear / viewDidAppear（和以前推进去一样）；它若改共用导航栏以外的东西（标签栏、手势）要看上机。
+- 弹出后聊天页若不在窗口（微信弹出拿掉下面的页）：ok=0，静态图垫底，和旧流程一样不活。

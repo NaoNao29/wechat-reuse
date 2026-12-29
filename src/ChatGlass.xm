@@ -618,6 +618,17 @@ static void WCGCGRightCapStatic(WCGCGOverlay *ov, UIVisualEffectView *gv) {
     }
     WCGDiagOnChange(@"rightcap glass mode", [NSString stringWithFormat:@"rightcap glass mode=static inter=%d adopted=%d", 0, cap.superview == gv.contentView]);
 }
+// 0.1-4l 第 1 项：🔍 所在右胶囊（ov.rightCap）和它的玻璃（ov.rightGlass）；搜索面板从整块胶囊长出 / 缩回时同步藏 / 显
+BOOL WCGChatRightCapViews(UIView *anyInCap, UIView **cap, UIView **glass) {
+    for (UIView *x = anyInCap; x; x = x.superview) if ([x isKindOfClass:[WCGCGOverlay class]]) {
+        WCGCGOverlay *ov = (WCGCGOverlay *)x;
+        if (!ov.rightCap || ![anyInCap isDescendantOfView:ov.rightCap]) return NO;
+        if (cap) *cap = ov.rightCap;
+        if (glass) *glass = ov.rightGlass;
+        return YES;
+    }
+    return NO;
+}
 UIView *WCGChatNavTitleGlass(UIView *pill) {
     for (UIView *x = pill.superview; x; x = x.superview) if ([x isKindOfClass:[WCGCGOverlay class]]) { WCGCGOverlay *ov = (WCGCGOverlay *)x; return ov.titlePill == pill ? ov.titleGlass : nil; }
     return nil;

@@ -1303,6 +1303,61 @@ static void WCGPerformSwipeAction(BOOL left, UIView *cellView) {
     }
     return YES;
 }
+// 0.1-4k 及以前的打开方式（0.1-4l 起是方案 A 的兜底）：聊天截图盖住窗口，群详情页推进导航栈，点「查找聊天内容」那行
+static void WCGSearchOpenViaInfoPush(UIViewController *vc, id contact, Class infoCls, UINavigationController *nav) {
+    UIViewController *info = [[infoCls alloc] init];
+    @try { [info setValue:contact forKey:@"m_chatRoomContact"]; } @catch (__unused NSException *e) { WCGDiagLog(@"search: set m_chatRoomContact failed"); }
+    SEL ims = NSSelectorFromString(@"initMsgSearchHelper:");
+    if ([info respondsToSelector:ims]) ((void (*)(id, SEL, int))objc_msgSend)(info, ims, 1);
+    gWCGSearchInfoVC = info;
+    gWCGSearchChatVC = vc;
+    gWCGSearchShown = NO;
+    gWCGSearchNavWasHidden = nav.navigationBarHidden;
+    gWCGSearchIntercept = YES;
+    // r6：先拿聊天页截图盖住整个窗口，群详情页在下面打开、点行，用户看不到这一页
+    WCGSearchCoverForget();
+    UIWindow *win = vc.view.window;
+    UIView *snap = win ? (WCGStaticSnapshot(win, nil) ?: [win snapshotViewAfterScreenUpdates:NO]) : nil;   // r9：静态图，垫在面板下面也不会变白
+    if (snap) { snap.frame = win.bounds; snap.userInteractionEnabled = YES; [win addSubview:snap]; gWCGSearchCover = snap; }
+    gWCGSearchCoverImg = [snap isKindOfClass:[UIImageView class]] ? ((UIImageView *)snap).image : nil;
+    if (snap && WCGSearchPanelEnabled()) WCGSearchCoverHoldStart();   // r18：一直盖在最上面，直到打开动画开始
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gWCGSearchCover.superview && !gWCGSearchShown) WCGSearchCoverForget();
+    });
+    [nav pushViewController:info animated:NO];
+    // 0.0-6 r3：群详情的 onSearchButton: 是「搜群成员」。改成在群详情列表里找到
+    // 文字为「查找聊天内容」的那一行，模拟点它（调列表 delegate 的 didSelectRow）。
+    // 0.0-7：不再固定等 0.25 秒；推入后下一帧就点，列表还没出来就每 0.05 秒再试（最多 20 次）
+    __block void (^tryTap)(int) = nil;
+    __block BOOL called = NO;
+    void (^tapOnce)(int) = ^(int n) {
+        if (!gWCGSearchIntercept) return;
+        [info.view layoutIfNeeded];
+        called = WCGTapInfoRowWithText(info, @[@"查找聊天内容", @"查找聊天记录", @"Search Chat History"]);
+        if (!called && n > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (tryTap) tryTap(n - 1); });
+        }
+    };
+    tryTap = tapOnce;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        tryTap(20);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            tryTap = nil;
+            if (!gWCGSearchIntercept) return;
+            gWCGSearchIntercept = NO;
+            WCGDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
+            UIViewController *inf = gWCGSearchInfoVC;
+            gWCGSearchInfoVC = nil;
+            WCGSearchCoverForget();
+            if (inf && inf.navigationController) {
+                UINavigationController *n2 = inf.navigationController;
+                [n2 popToViewController:vc animated:NO];
+                [n2 setNavigationBarHidden:gWCGSearchNavWasHidden animated:NO];
+            }
+            if ([vc respondsToSelector:@selector(onSearchButton:)]) [(BaseMsgContentViewController *)vc onSearchButton:nil];
+        });
+    });
+}
 - (void)onChatSearchTap:(UIBarButtonItem *)item {
     UIViewController *vc = gWCGSearchVC;
     if (!vc || ![vc isKindOfClass:[UIViewController class]] || !vc.view.window) {
@@ -1344,58 +1399,17 @@ static void WCGPerformSwipeAction(BOOL left, UIView *cellView) {
         }
         free(ms);
         WCGDiagLog([NSString stringWithFormat:@"search info methods=%@", [names componentsJoinedByString:@","]]);
-        UIViewController *info = [[infoCls alloc] init];
-        @try { [info setValue:contact forKey:@"m_chatRoomContact"]; } @catch (__unused NSException *e) { WCGDiagLog(@"search: set m_chatRoomContact failed"); }
-        SEL ims = NSSelectorFromString(@"initMsgSearchHelper:");
-        if ([info respondsToSelector:ims]) ((void (*)(id, SEL, int))objc_msgSend)(info, ims, 1);
-        gWCGSearchInfoVC = info;
-        gWCGSearchChatVC = vc;
-        gWCGSearchShown = NO;
-        gWCGSearchNavWasHidden = nav.navigationBarHidden;
-        gWCGSearchIntercept = YES;
-        // r6：先拿聊天页截图盖住整个窗口，群详情页在下面打开、点行，用户看不到这一页
-        WCGSearchCoverForget();
-        UIWindow *win = vc.view.window;
-        UIView *snap = win ? (WCGStaticSnapshot(win, nil) ?: [win snapshotViewAfterScreenUpdates:NO]) : nil;   // r9：静态图，垫在面板下面也不会变白
-        if (snap) { snap.frame = win.bounds; snap.userInteractionEnabled = YES; [win addSubview:snap]; gWCGSearchCover = snap; }
-        gWCGSearchCoverImg = [snap isKindOfClass:[UIImageView class]] ? ((UIImageView *)snap).image : nil;
-        if (snap && WCGSearchPanelEnabled()) WCGSearchCoverHoldStart();   // r18：一直盖在最上面，直到打开动画开始
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (gWCGSearchCover.superview && !gWCGSearchShown) WCGSearchCoverForget();
-        });
-        [nav pushViewController:info animated:NO];
-        // 0.0-6 r3：群详情的 onSearchButton: 是「搜群成员」。改成在群详情列表里找到
-        // 文字为「查找聊天内容」的那一行，模拟点它（调列表 delegate 的 didSelectRow）。
-        // 0.0-7：不再固定等 0.25 秒；推入后下一帧就点，列表还没出来就每 0.05 秒再试（最多 20 次）
-        __block void (^tryTap)(int) = nil;
-        __block BOOL called = NO;
-        void (^tapOnce)(int) = ^(int n) {
-            if (!gWCGSearchIntercept) return;
-            [info.view layoutIfNeeded];
-            called = WCGTapInfoRowWithText(info, @[@"查找聊天内容", @"查找聊天记录", @"Search Chat History"]);
-            if (!called && n > 0) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (tryTap) tryTap(n - 1); });
-            }
-        };
-        tryTap = tapOnce;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            tryTap(20);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                tryTap = nil;
-                if (!gWCGSearchIntercept) return;
-                gWCGSearchIntercept = NO;
-                WCGDiagLog([NSString stringWithFormat:@"search: no page from info (called=%d), fallback", called]);
-                UIViewController *inf = gWCGSearchInfoVC;
-                gWCGSearchInfoVC = nil;
-                WCGSearchCoverForget();
-                if (inf && inf.navigationController) {
-                    UINavigationController *n2 = inf.navigationController;
-                    [n2 popToViewController:vc animated:NO];
-                    [n2 setNavigationBarHidden:gWCGSearchNavWasHidden animated:NO];
-                }
-                if ([vc respondsToSelector:@selector(onSearchButton:)]) [(BaseMsgContentViewController *)vc onSearchButton:nil];
-            });
-        });
+        // 0.1-4l 第 1 项（方案 A）：先试在聊天页里开（群详情页做隐藏子控制器、不截图）；不行 / 1 秒没弹出 → 下面 0.1-4k 旧流程
+        void (^legacy)(void) = ^{ if (vc.view.window && vc.navigationController == nav) WCGSearchOpenViaInfoPush(vc, contact, infoCls, nav); };
+        BOOL embedStarted = NO;
+        @try {
+            UIViewController *einfo = [[infoCls alloc] init];
+            @try { [einfo setValue:contact forKey:@"m_chatRoomContact"]; } @catch (__unused NSException *e) { einfo = nil; }
+            SEL eims = NSSelectorFromString(@"initMsgSearchHelper:");
+            if (einfo && [einfo respondsToSelector:eims]) ((void (*)(id, SEL, int))objc_msgSend)(einfo, eims, 1);
+            if (einfo) embedStarted = WCGSearchEmbedTry(vc, einfo, nav, ^(__unused NSString *why) { legacy(); });
+        } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"search embed ok=0 why=exc %@", e.name]); embedStarted = NO; }
+        if (!embedStarted) legacy();
         return;
     }
     if ([vc respondsToSelector:@selector(onSearchButton:)])

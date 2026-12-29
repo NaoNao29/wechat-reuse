@@ -798,7 +798,12 @@ void WCGSearchMorphNoteSource(UIView *b) {
     gWCGSMSrcWin = [b convertRect:b.bounds toView:nil];
     gWCGSMSrcAt = CACurrentMediaTime();
     UIView *cap = b.superview;
-    gWCGSMCapWin = (cap && cap.bounds.size.width >= b.bounds.size.width) ? [cap convertRect:cap.bounds toView:nil] : CGRectZero;
+    gWCGSMCapWin = CGRectZero;
+    if (cap && cap.superview && cap.bounds.size.width >= b.bounds.size.width) {   // 0.1-4l：不算按下缩放（bounds + center）
+        CGPoint cc = [cap.superview convertPoint:cap.center toView:nil];
+        gWCGSMCapWin = CGRectMake(cc.x - cap.bounds.size.width / 2.0, cc.y - cap.bounds.size.height / 2.0, cap.bounds.size.width, cap.bounds.size.height);
+    }
+    WCGSearchEmbedNoteSource(b);   // 0.1-4l 第 1 项：整块右胶囊 + 它的玻璃
     gWCGSMSrcGlyph = nil; gWCGSMSrcGlyphWin = CGRectZero; gWCGSMSrcGlyphTint = nil;
     if ([b isKindOfClass:[UIButton class]]) {
         UIButton *bt = (UIButton *)b;
@@ -817,7 +822,7 @@ static NSArray *WCGSearchSheetContentLayers(UIViewController *vc) {
     return a;
 }
 static void WCGSearchCloseUnderlayBottom(UIViewController *vc) {
-    if (gWCGSearchSheetNative || !gWCGSearchInfoVC) return;
+    if (gWCGSearchSheetNative || !gWCGSearchInfoVC || gWCGSearchEmbed) return;   // 0.1-4l：聊天页本身就在下面
     UIView *c = vc.view.superview;
     if (!c) return;
     gWCGSearchCoverHold = NO;
@@ -835,12 +840,14 @@ static void WCGSearchCloseUnderlayBottom(UIViewController *vc) {
 void WCGSearchSheetSlideOut(UIViewController *vc, void (^then)(void)) {
     UIView *v = vc.view;
     if (!v.superview) { if (then) then(); return; }
+    WCGSearchEmbedCloseBegin();   // 0.1-4l 第 1 项
     WCGSearchCloseKeyboard(vc);   // r18
     WCGSearchCloseUnderlayBottom(vc);   // r22：只保证最底下有聊天页（不再插到暗层正下面）
     [v endEditing:YES];
     WCGSearchPanelSettingsHide(NO);
     UIView *dim = gWCGSearchSheetDim;
     if (gWCGSearchDragClose) {
+        if (gWCGSearchEmbed) WCGSearchEmbedCapHide(NO);   // 0.1-4l：不缩回胶囊的关法，胶囊在暗层下面先显回
         // r22：下拉关闭也是打开的反过来：从手指松开的位置再往下 40、缩到 0.94、淡出，暗层一起淡出
         gWCGSearchDragClose = NO;
         CGFloat ty0 = v.transform.ty;
@@ -859,7 +866,12 @@ void WCGSearchSheetSlideOut(UIViewController *vc, void (^then)(void)) {
     if (!CGRectIsEmpty(gWCGSMSrcInC) && fabs(dx) < 1 && mbg.superview == v.superview && CGAffineTransformIsIdentity(mbg.transform)) {   // 0.1-4i 第 6 项：缩回 🔍
         CGRect to = gWCGSMSrcInC;
         gWCGSMSrcInC = CGRectZero;
-        gWCGSearchCloseAnim = @"morph";
+        BOOL capMorph = NO;
+        if (gWCGSearchEmbed) {   // 0.1-4l 第 1 项：按关那一刻的胶囊位置缩回整块胶囊形状
+            CGRect cr = WCGSearchEmbedCapRectIn(v.superview);
+            if (!CGRectIsEmpty(cr)) { to = cr; capMorph = YES; }
+        }
+        gWCGSearchCloseAnim = capMorph ? @"morph-cap" : @"morph";
         WCGDiagOnChange(@"search sheet morph close", [NSString stringWithFormat:@"search sheet morph close to=%@", NSStringFromCGRect(to)]);
         gWCGSearchSheetAnimating = YES;
         NSArray *content = WCGSearchSheetContentLayers(vc);
@@ -870,10 +882,17 @@ void WCGSearchSheetSlideOut(UIViewController *vc, void (^then)(void)) {
         [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:1.0 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
             mbg.frame = to; mbg.layer.cornerRadius = MIN(to.size.width, to.size.height) / 2.0;
         } completion:^(__unused BOOL f) {
+            if (capMorph) {   // 同一帧：胶囊显回、面板玻璃拿掉（不淡、不缩放）
+                [UIView performWithoutAnimation:^{ mbg.frame = to; mbg.layer.cornerRadius = MIN(to.size.width, to.size.height) / 2.0; WCGSearchEmbedCapHide(NO); mbg.alpha = 0; }];
+                gWCGSearchSheetAnimating = NO;
+                if (then) then();
+                return;
+            }
             [UIView animateWithDuration:0.1 animations:^{ mbg.alpha = 0; } completion:^(__unused BOOL f2) { gWCGSearchSheetAnimating = NO; if (then) then(); }];
         }];
         return;
     }
+    if (gWCGSearchEmbed) WCGSearchEmbedCapHide(NO);   // 0.1-4l：浮现 / 弹簧关法：胶囊在暗层下面先显回
     NSInteger style = WCGSearchPanelAnimStyle();
     gWCGSearchCloseAnim = style == 1 ? @"spring" : @"fade";
     WCGDiagLog([NSString stringWithFormat:@"search sheet close anim=%ld dx=%.0f", (long)style, dx]);
@@ -1211,6 +1230,11 @@ void WCGSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL native) {
         gWCGSMSrcInC = CGRectZero;
         if (gWCGSMSrcAt > 0 && CACurrentMediaTime() - gWCGSMSrcAt < 4.0 && c.window && gWCGSearchSheetBg.superview == c && !native) msrc = [c convertRect:gWCGSMSrcWin fromView:nil];
         gWCGSMSrcAt = 0;
+        BOOL capMorph = NO;
+        if (!CGRectIsEmpty(msrc) && gWCGSearchEmbed) {   // 0.1-4l 第 1 项：从整块右胶囊长出来（胶囊玻璃同一帧藏）
+            CGRect cr = WCGSearchEmbedCapRectIn(c);
+            if (!CGRectIsEmpty(cr)) { msrc = cr; capMorph = YES; }
+        }
         if (!CGRectIsEmpty(msrc)) {
             UIView *mbg = gWCGSearchSheetBg;
             CGRect P = mbg.frame;
@@ -1221,6 +1245,7 @@ void WCGSearchSheetRestyle(UIViewController *vc, UIView *under, BOOL native) {
             for (UIView *x in content) x.alpha = 0;
             mbg.alpha = 1;
             mbg.frame = msrc; mbg.layer.cornerRadius = MIN(msrc.size.width, msrc.size.height) / 2.0;
+            if (capMorph) WCGSearchEmbedCapHide(YES);
             [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{ dim.alpha = 1; } completion:nil];
             [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
                 mbg.frame = P; mbg.layer.cornerRadius = R;
@@ -1582,6 +1607,7 @@ void WCGSearchCloseToChatNav(UINavigationController *pn, NSString *why) {
     gWCGSearchSheet = NO;
     gWCGSearchPreClosed = NO;
     WCGSearchSheetForget();
+    if (gWCGSearchEmbed) WCGSearchEmbedDetach(why ?: @"close");   // 0.1-4l 第 1 项：拿掉隐藏的群详情子控制器（聊天页本来就在栈顶）
     if (!nav) { WCGSearchCoverForget(); return; }   // r18：截图不能留在窗口上
     WCGDiagLog(why);
     NSArray *vcs = nav.viewControllers;
@@ -1615,6 +1641,13 @@ void WCGSearchCloseToChat(NSString *why) { WCGSearchCloseToChatNav(nil, why); }
 void WCGSearchWatch(int left) {
     UIViewController *info = gWCGSearchInfoVC;
     UINavigationController *nav = info.navigationController;
+    if (gWCGSearchEmbed) {   // 0.1-4l 第 1 项：群详情页不在栈里，按搜索页还在不在判断
+        if (!info || !info.parentViewController) { gWCGSearchShown = NO; return; }
+        if (gWCGSearchShown && !WCGSearchEmbedCovered() && !nav.transitionCoordinator) { WCGSearchCloseToChat(@"search closed, back to chat"); return; }
+        if (left <= 0) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGSearchWatch(left - 1); });
+        return;
+    }
     if (!info || !nav || ![nav.viewControllers containsObject:info]) { gWCGSearchShown = NO; return; }
     BOOL covered = info.presentedViewController != nil || nav.presentedViewController != nil || nav.topViewController != info;
     if (gWCGSearchShown && !covered && !nav.transitionCoordinator) {

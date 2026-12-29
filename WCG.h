@@ -322,6 +322,20 @@ int WCGGlassReassertAll(UIWindow *w, NSString *who);            // 0.1-4h：窗�
 void WCGGlassResetSoon(NSString *who);                          // 0.1-4i：只重置 1 秒内刚按过的那块（下一拍 + 0.45 秒）；0.1-4j：右胶囊静态玻璃不重置
 void WCGGlassNoteTap(UIVisualEffectView *g);                    // 0.1-4i 第 8 项：探针记最后按下的玻璃
 void WCGSearchMorphNoteSource(UIView *b);   // 0.1-4i 第 6 项（SearchSheet.xm）：点 🔍 时记它在窗口里的位置（搜索面板从这里长出来）
+BOOL WCGChatRightCapViews(UIView *anyInCap, UIView **cap, UIView **glass);   // 0.1-4l 第 1 项（ChatGlass.xm）：🔍 所在右胶囊和它的玻璃
+// 0.1-4l 第 1 项（SearchEmbed.xm）：搜索在聊天页里开：群详情页做聊天页的隐藏子控制器（不推、不截图盖），搜索页照原样弹出，聊天页在下面一直活着
+extern BOOL gWCGSearchEmbed;
+void WCGSearchEmbedNoteSource(UIView *b);
+BOOL WCGSearchEmbedTry(UIViewController *chat, UIViewController *info, UINavigationController *nav, void (^fallback)(NSString *why));
+void WCGSearchEmbedPresenting(UIViewController *sv);
+UIView *WCGSearchEmbedPresented(UIViewController *sv);
+void WCGSearchEmbedOpenResult(BOOL ok, NSString *why);
+void WCGSearchEmbedCapHide(BOOL hide);
+CGRect WCGSearchEmbedCapRectIn(UIView *c);
+void WCGSearchEmbedCloseBegin(void);
+void WCGSearchEmbedDetach(NSString *why);
+BOOL WCGSearchEmbedOwnsDismiss(UIViewController *vc);
+BOOL WCGSearchEmbedCovered(void);
 void WCGGlassSetName(UIView *g, NSString *name);
 NSString *WCGGlassName(UIView *g);
 void WCGGlassBtnRegister(UIVisualEffectView *g, UIView *ctl, NSString *name);   // 0.1-4h 第 1 项：名字 + 一次性按下命中探针

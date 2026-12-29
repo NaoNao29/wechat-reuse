@@ -911,6 +911,24 @@ static void WCGPMDirect(UIView *tool, NSString *title, NSString *sel, CFTimeInte
 //   0.8 秒看有没有反应（同直接调）；没反应 / 抛异常 → 这次进程这个标题不再按序号调，走原来的截图兜底。
 //   `plus index map kind= n= changed= enc(n/t)=`（变了才记）、`plus index title= idx= enc= react=`（每个标题第一次 + 每次没反应）、`plus index skip why=`（每种一次）
 static NSMutableSet *gPMIdxNoReact = nil;
+// 0.1-4l 第 3 项：react=0 的标题存下来（WCGlowPlusIndexNoReact），以后的进程也直接走兜底（省掉 0.8 秒空等）；照片已证实 react=0，默认就在里面
+static NSMutableSet *WCGPMIdxNoReactSet(void) {
+    if (!gPMIdxNoReact) {
+        gPMIdxNoReact = [NSMutableSet setWithObject:@"照片"];
+        NSArray *a = [[NSUserDefaults standardUserDefaults] arrayForKey:kWCGKeyPlusIndexNoReact];
+        for (id t in a) if ([t isKindOfClass:[NSString class]] && [(NSString *)t length]) [gPMIdxNoReact addObject:t];
+    }
+    return gPMIdxNoReact;
+}
+static void WCGPMIdxNoReactAdd(NSString *title) {
+    NSString *t = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!t.length) return;
+    NSMutableSet *set = WCGPMIdxNoReactSet();
+    if ([set containsObject:t] && [set containsObject:title]) return;
+    [set addObject:t]; [set addObject:title];
+    NSMutableArray *a = [[[NSUserDefaults standardUserDefaults] arrayForKey:kWCGKeyPlusIndexNoReact] mutableCopy] ?: [NSMutableArray array];
+    if (![a containsObject:t] && a.count < 40) { [a addObject:t]; [[NSUserDefaults standardUserDefaults] setObject:a forKey:kWCGKeyPlusIndexNoReact]; }
+}
 static NSMutableSet *gPMIdxLogged = nil;
 static NSString *WCGPMChatKind(UIView *tool) {
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
@@ -984,12 +1002,16 @@ static void WCGPMIndexWatch(__weak UIView *wtool, NSString *title, long long idx
         WCGDiagLog([NSString stringWithFormat:@"plus index title=%@ idx=%lld enc=%@ react=%d ms=%.0f", title, idx, enc, react, (CACurrentMediaTime() - t0) * 1000]);
     }
     if (react || !tool.window) return;
-    if (!gPMIdxNoReact) gPMIdxNoReact = [NSMutableSet set];
-    [gPMIdxNoReact addObject:title];
+    WCGPMIdxNoReactAdd(title);
     WCGPMFallback(tool, title, t0, @"index-noreact");
 }
 static BOOL WCGPMIndexTry(UIView *tool, NSString *title, CFTimeInterval t0) {
-    if (!title.length || [gPMIdxNoReact containsObject:title]) return NO;
+    if (!title.length) return NO;
+    {
+        NSString *tt0 = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSMutableSet *nr = WCGPMIdxNoReactSet();
+        if ([nr containsObject:title] || [nr containsObject:tt0]) { WCGDiagOnChange([NSString stringWithFormat:@"plus index skip why=noreact-known title=%@", tt0], nil); return NO; }
+    }
     NSDictionary *km = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:kWCGKeyPlusIndexMap] objectForKey:WCGPMChatKind(tool)];
     NSString *tt = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSNumber *ix = [km isKindOfClass:[NSDictionary class]] ? km[tt] : nil;
@@ -1009,8 +1031,7 @@ static BOOL WCGPMIndexTry(UIView *tool, NSString *title, CFTimeInterval t0) {
         else ((void (*)(id, SEL, long long))objc_msgSend)(tool, s, idx);
     } @catch (NSException *e) {
         WCGDiagLog([NSString stringWithFormat:@"plus index title=%@ idx=%lld enc=%@ exc=%@", title, idx, enc, e.reason]);
-        if (!gPMIdxNoReact) gPMIdxNoReact = [NSMutableSet set];
-        [gPMIdxNoReact addObject:title];
+        WCGPMIdxNoReactAdd(title);
         return NO;
     }
     __weak UIView *wt = tool;

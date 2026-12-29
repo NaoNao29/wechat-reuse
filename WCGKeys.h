@@ -53,6 +53,7 @@
 #define kWCGKeySearchPanelAnim              @"WCGlowSearchPanelAnim"
 #define kWCGKeySearchPanelRadius            @"WCGlowSearchPanelRadius"
 #define kWCGKeySearchZoomGuard              @"WCGlowSearchZoomGuard"     // 0.1-4j 第 1 项：原生缩放面板试过但没走完（上次进程中途退出）= 以后不再试
+#define kWCGKeySearchEmbedGuard             @"WCGlowSearchEmbedGuard"    // 0.1-4l 第 1 项：搜索在聊天页里开（不推群详情、不截图）试过但没走完（上次中途退出）= 以后走 0.1-4k 旧流程
 #define kWCGKeySearchPanelSwipeBack         @"WCGlowSearchPanelSwipeBack"
 #define kWCGKeySmoothCursorEnabled          @"WCGlowSmoothCursorEnabled"
 #define kWCGKeySortDiag                     @"WCGlowSortDiag"   // 0.1-2n：不再写；%ctor 清掉存过的值
@@ -124,5 +125,6 @@
 #define kWCGKeyPlusMenuHidden               @"WCGlowPlusMenuHidden"         // 0.1-4b：加号菜单里隐藏的项（标题数组）
 #define kWCGKeyShotSend                     @"WCGlowShotSend"               // 0.1-4e：tag 86，长按截图发送（⊕ 菜单开着时把微信的最近截图建议挪到菜单左上方，长按发送 + 原图开关），默认关
 #define kWCGKeyPlusIndexMap                 @"WCGlowPlusIndexMap"           // 0.1-4i：⊕ 菜单 标题 → 微信面板序号（按聊天类型 s / g / openim 分开：{kind: {标题: 序号}}；读面板时用 SelectAttachmentViewController getTextAtIndex: 刷新）
+#define kWCGKeyPlusIndexNoReact             @"WCGlowPlusIndexNoReact"       // 0.1-4l 第 3 项：按序号调 didSelectAttachmentAtIndex: 没反应（react=0）过的标题（数组），以后直接走兜底
 #define kWCGKeyTitleSysMenu                 @"WCGlowTitleSysMenu"           // 0.1-4i：tag 87，标题系统菜单（长按标题胶囊用系统 UIMenu，依赖 79），默认关
 #define kWCGKeyPlusSysMenu                  @"WCGlowPlusSysMenu"            // 0.1-4i：tag 88，⊕系统菜单（点 ⊕ 弹系统 UIMenu，依赖 81），默认关
