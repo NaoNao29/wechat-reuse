@@ -906,15 +906,147 @@ static char kWCGTitleSysBtnKey;
 @interface WCGTitleSysButton : UIButton
 @property (nonatomic, copy) void (^wcgPending)(void);
 @property (nonatomic) BOOL wcgGlass;
+// 0.1-4o 第 3 项：face = 标题胶囊的样子（按钮本身不是玻璃时加玻璃底 + 胶囊里字 / 图标的快照，同 frame / 圆角，不接触摸），系统菜单从它（连字）长出 / 缩回
+@property (nonatomic, strong) UIView *wcgFace;
+@property (nonatomic, strong) NSMapTable *wcgHid;   // 我们藏掉的真标题玻璃 / 字 → 原 alpha
+@property (nonatomic) BOOL wcgShown;
+@property (nonatomic) NSInteger wcgSeq;
+@property (nonatomic) CFTimeInterval wcgDeadline;
 @end
 static int gTMSysActN = 0;
+static int gTMSysRestoreN = 0;
 @implementation WCGTitleSysButton
+- (UIView *)wcgPill { return self.superview; }
+// 胶囊里除了按钮自己以外看得见的视图（字 / 图标）按各自位置画进一张图（藏之前拍）
+- (UIImage *)wcgPillSnap {
+    UIView *pill = [self wcgPill];
+    CGSize z = pill.bounds.size;
+    if (z.width < 1 || z.height < 1) return nil;
+    NSMutableArray *subs = [NSMutableArray array];
+    for (UIView *x in pill.subviews) if (x != self && !x.hidden && x.alpha >= 0.01 && ![x isKindOfClass:[UIVisualEffectView class]]) [subs addObject:x];
+    if (!subs.count) return nil;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:z];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        for (UIView *x in subs) {
+            CGContextSaveGState(c.CGContext);
+            CGContextTranslateCTM(c.CGContext, x.center.x - x.bounds.size.width * x.layer.anchorPoint.x, x.center.y - x.bounds.size.height * x.layer.anchorPoint.y);
+            CGContextConcatCTM(c.CGContext, x.transform);
+            CGContextSetAlpha(c.CGContext, x.alpha);
+            [x.layer renderInContext:c.CGContext];
+            CGContextRestoreGState(c.CGContext);
+        }
+    }];
+}
+- (void)wcgHideTick:(NSInteger)seq {
+    if (seq != self.wcgSeq || !self.wcgHid) return;
+    NSString *why = nil;
+    if (!self.window || ![self wcgPill].window) why = @"safety-window";
+    else if (CACurrentMediaTime() > self.wcgDeadline) why = @"safety-timeout";
+    if (why) { [self wcgFaceOff:why]; return; }
+    [UIView performWithoutAnimation:^{ for (UIView *x in [[self.wcgHid keyEnumerator] allObjects]) if (x.alpha > 0.001) x.alpha = 0; }];   // 别人设回来了：再藏
+    __weak WCGTitleSysButton *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws wcgHideTick:seq]; });
+}
+- (void)wcgFaceOn {
+    UIView *pill = [self wcgPill];
+    if (!pill.window) return;
+    if (self.wcgHid) [self wcgFaceOff:@"again"];
+    UIImage *img = [self wcgPillSnap];
+    UIView *tg = WCGChatNavTitleGlass(pill);
+    BOOL tgVis = tg && tg.window && !tg.hidden && tg.alpha >= 0.01;
+    if (!img && !tgVis) return;
+    CGFloat rad = pill.bounds.size.height / 2.0;
+    if (!self.wcgFace) {
+        UIView *face = [[UIView alloc] initWithFrame:self.bounds];
+        face.userInteractionEnabled = NO;
+        face.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.wcgFace = face;
+    }
+    UIView *face = self.wcgFace;
+    for (UIView *x in [face.subviews copy]) [x removeFromSuperview];
+    [UIView performWithoutAnimation:^{
+        face.frame = self.bounds;
+        face.layer.cornerRadius = rad;
+        face.layer.cornerCurve = kCACornerCurveContinuous;
+        if (!self.wcgGlass) {   // 按钮不是系统玻璃：face 自己带玻璃底（同 frame / 圆角）
+            UIVisualEffectView *fg = WCGMakeGlassView(UIBlurEffectStyleSystemThinMaterial);
+            fg.userInteractionEnabled = NO; fg.clipsToBounds = YES;
+            fg.frame = face.bounds; fg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            fg.layer.cornerRadius = rad; fg.layer.cornerCurve = kCACornerCurveContinuous;
+            [face addSubview:fg];
+        }
+        if (img) {
+            UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+            iv.userInteractionEnabled = NO;
+            iv.frame = [pill convertRect:pill.bounds toView:face];
+            iv.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+            [face addSubview:iv];
+        }
+        if (face.superview != self) [self addSubview:face]; else [self bringSubviewToFront:face];
+        face.hidden = NO;
+        // 真标题玻璃 + 字藏起来（face 顶替；同一拍 = 不闪）
+        NSMapTable *hid = [NSMapTable weakToStrongObjectsMapTable];
+        if (tgVis) { [hid setObject:@(tg.alpha) forKey:tg]; tg.alpha = 0; }
+        for (UIView *x in pill.subviews) if (x != self && !x.hidden && x.alpha >= 0.01) { [hid setObject:@(x.alpha) forKey:x]; x.alpha = 0; }
+        self.wcgHid = hid;
+    }];
+    if (tgVis) WCGGlassMorphHold(tg, @"title", @"sysmenu", 0.8);   // 先结束标题玻璃按下
+    self.wcgShown = NO;
+    self.wcgSeq++;
+    self.wcgDeadline = CACurrentMediaTime() + 1.2;
+    NSInteger seq = self.wcgSeq;
+    __weak WCGTitleSysButton *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{   // 长按没弹出菜单（松手 / 取消）
+        WCGTitleSysButton *s = ws;
+        if (s && s.wcgSeq == seq && s.wcgHid && !s.wcgShown) [s wcgFaceOff:@"noshow"];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws wcgHideTick:seq]; });
+    WCGDiagOnChange([NSString stringWithFormat:@"sysmenu title src=face glass=%d snap=%d", !self.wcgGlass, img != nil], nil);
+}
+- (void)wcgFaceOff:(NSString *)why {
+    NSMapTable *hid = self.wcgHid;
+    self.wcgHid = nil;
+    self.wcgSeq++;
+    UIView *face = self.wcgFace;
+    if (!hid && (!face || face.hidden)) return;
+    [UIView performWithoutAnimation:^{
+        face.hidden = YES;
+        for (UIView *x in [[hid keyEnumerator] allObjects]) { NSNumber *a = [hid objectForKey:x]; x.alpha = a ? a.doubleValue : 1; }
+    }];
+    if (hid && gTMSysRestoreN++ < 5) WCGDiagLog([NSString stringWithFormat:@"sysmenu title restore why=%@", why ?: @"-"]);
+}
+- (void)willMoveToSuperview:(UIView *)ns {
+    if (!ns && self.wcgHid) { @try { [self wcgFaceOff:@"cleanup"]; } @catch (__unused NSException *e) {} }
+    [super willMoveToSuperview:ns];
+}
+- (void)willMoveToWindow:(UIWindow *)nw {
+    if (!nw && self.wcgHid) { @try { [self wcgFaceOff:@"cleanup"]; } @catch (__unused NSException *e) {} }
+    [super willMoveToWindow:nw];
+}
+- (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configurationForMenuAtLocation:(CGPoint)location {
+    UIContextMenuConfiguration *cfg = [super contextMenuInteraction:interaction configurationForMenuAtLocation:location];
+    if (cfg) {   // 系统要从按钮长出菜单：在它拍来源之前换上 face、藏真标题
+        @try { [self wcgFaceOn]; } @catch (NSException *e) { @try { [self wcgFaceOff:@"exc"]; } @catch (__unused NSException *e2) {} WCGDiagOnChange(@"sysmenu title face exc", [NSString stringWithFormat:@"sysmenu title face exc %@", e.reason]); }
+    }
+    return cfg;
+}
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willDisplayMenuForConfiguration:configuration animator:animator];
+    self.wcgShown = YES;
+    if (self.wcgHid) self.wcgDeadline = CACurrentMediaTime() + 120;
+}
 - (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
     [super contextMenuInteraction:interaction willEndForConfiguration:configuration animator:animator];
+    if (self.wcgHid) self.wcgDeadline = CACurrentMediaTime() + 1.5;
     void (^p)(void) = self.wcgPending;
-    if (!p) return;
     __weak WCGTitleSysButton *ws = self;
-    void (^run)(void) = ^{ WCGTitleSysButton *s = ws; if (!s || s.wcgPending != p) return; s.wcgPending = nil; p(); };
+    void (^run)(void) = ^{
+        WCGTitleSysButton *s = ws;
+        if (!s) return;
+        [s wcgFaceOff:@"sysend"];   // 菜单缩回 face 那一拍：真标题换回、face 藏（不闪）
+        if (!p || s.wcgPending != p) return;
+        s.wcgPending = nil; p();
+    };
     if (animator) [animator addCompletion:run]; else dispatch_async(dispatch_get_main_queue(), run);
 }
 - (void)wcgTap { UIControl *pill = [self.superview isKindOfClass:[UIControl class]] ? (UIControl *)self.superview : nil; [pill sendActionsForControlEvents:UIControlEventTouchUpInside]; }

@@ -1457,3 +1457,22 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 真 ⊕ 用 alpha 0 藏：微信 / 我们的布局若在菜单开着时设回，看门狗最多 0.25 s 后再藏（可能闪一下）。
 - 88 开：face 是独立玻璃，不在底栏 UIGlassContainerEffect 容器里，和真 ⊕ 玻璃材质可能略有差别；系统若在菜单期间不藏来源按钮，face 会留在菜单旁边。
 - 88 关：不再融合进底栏容器（有 ⊕ 时一律系统式）；融合代码只在没有 ⊕ / 系统式抛异常之外的路径上还能走到。
+
+## 0.1-4o（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4n `9db6534`）
+依据：用户反馈 0.1-4n ⊕ 面板动画仍不像系统菜单（面板在底栏玻璃容器外面做普通 frame 弹簧）；录屏 12-29 11:44:58（发送多行字后输入栏错位，帧 pre / send）；录屏 12-29 11:40:09（tag 87 标题系统菜单：菜单从胶囊长出，但标题字一直定在屏幕上、玻璃缩回到字下面）。没有新文件、新键、新 tag、新开关。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 88 关 ⊕ 面板系统式弹簧：有 ⊕、iOS 26 液态玻璃、⊕ 圆玻璃 9473 在底栏常驻容器 9478 里 → `WCGFusionOpen`（0.1-4f 融合路径）后面板玻璃插进同一个 UIGlassContainerEffect contentView（⊕ 圆玻璃上面），起点 = ⊕ 圆玻璃 frame / 圆角（重叠 = 一块），系统玻璃随 frame 动画自己分离 / 融合。弹簧 = UIKit `+animateWithSpringDuration:bounce:initialSpringVelocity:delay:options:animations:completion:`（iOS 17+，运行时 respondsToSelector + objc_msgSend；没有 = usingSpringWithDamping 1−bounce）。开 0.5 s / bounce 0.3：第一段只改 y / 高、第二段晚 0.04 s 改 x / 宽（UIKit 动画叠加，不用 BeginFromCurrentState → 两段弹簧相加 = 高先宽后的橡皮筋拉出，锚在 ⊕ 右下）；内容 alpha 0 + 0.85 + 模糊层 → 弹簧（0.45 / 0.2）变清楚。⊕：只把微信 ⊕ 图标 0.12 s 淡掉（`WCGPMPlusHideEx(…, glassToo=NO, fade)`），⊕ 圆玻璃留着参与融合。关 0.38 s / bounce 0.15：宽先收、高晚 0.03 s，回到 ⊕ 圆玻璃 frame / 圆角，完成后 effect 0.1 s 化掉、拿掉菜单层（容器 / 裁剪换回）；⊕ 图标 0.2 s 后淡回（`WCGPMPlusRestoreFade`）。开抛异常 → 拆融合、换回 ⊕、走 0.1-4n sysanim 卡片；没容器 / 没液态玻璃 / 圆玻璃看不见 → 直接 0.1-4n（日志 ctr=0 why=）。关抛异常 → 旧融合收起。项 / 顺序 / 滚动 / 行 / 截图气泡不变 | src/PlusMenu.xm `WCGPMSpring`、`WCGPMSpringOpen/Close`、`WCGPMMorph.sysSpring`、`WCGPMPlusHideEx`、`WCGPMPlusRestoreFade`、`WCGPMShow`（`springOK`）、`WCGPMMorphHide` | 中（两段叠加弹簧和 cornerRadius 在 UIGlassEffect 上的观感、融合距离 14 下分离时机要上机看） |
+| 2 | 发送多行字后底栏错位：MMGrowTextView `layoutSubviews` 记自己的高，变了（发送缩回一行 / 粘贴 / 删字）→ `WCGInputBarGrowHeightChanged` 在同一个调用里重排整个底栏玻璃（微信在动画块里改高时我们的改动在同一个块里一起动）；UITextView `setText:`（发送清空没有打字通知）→ `WCGInputBarTextSet` 同步排 + 下一拍再排。另：发送后微信把输入框设回自己的宽（伸到表情底下）→ 按位置认不出表情 → 整个退出「信息」排法、☺ 长出自己的圆玻璃盖住输入框尾巴 / 麦克风、⊕ 玻璃变小。现在上次认到的表情（`kWCGInEmojiRefKey`）还是 + 左边那颗就照样认，输入框重新钉窄 | src/InputBar.xm MMGrowTextView / UITextView 钩子（`kWCGGrowLastHKey`）；src/SearchChatEmbed.xm `WCGInputBarGrowHeightChanged`、`WCGInputBarTextSet`、`WCGInRelayFrames`、表情认法；WCG.h 声明 | 中高（看 `inputbar relayout dump` 和 `inputbar emoji keep`） |
+| 3 | 87 标题系统菜单宿主 face：`WCGTitleSysButton` 在 `contextMenuInteraction:configurationForMenuAtLocation:`（系统拿来源之前，长按菜单没有 performPrimaryAction）里加 `wcgFace`（按钮不是系统玻璃时带 `WCGMakeGlassView` 玻璃底；胶囊里字 / 图标按各自位置 renderInContext 的快照；同 frame / 圆角；不接触摸），结束标题玻璃按下（`WCGGlassMorphHold … sysmenu`），真标题玻璃 + 胶囊里其它子视图 alpha 0（记原值）。willDisplay → 延到 120 s；willEnd → 1.5 s，animator completion 同一拍 face 藏 + 真标题换回，再跑点的项。保险：1.2 s 没 willDisplay（松手 / 取消）、看门狗 0.25 s（出窗口 / 过期；别人设回 alpha 再藏）、按钮拿掉 / 出窗口、异常 | src/TitleMenu.xm `WCGTitleSysButton`（`wcgFaceOn`、`wcgFaceOff:`、`wcgPillSnap`、`wcgHideTick:`） | 中（系统 morph 会不会带上按钮里的子视图没证实） |
+
+### 0.1-4o 诊断前缀
+- `plus spring open src= to= ctr=1`（融合）/ `plus spring open src= to= ctr=0 why=`（退回 0.1-4n）、`plus spring close`（合计 ≤10）；`plus spring open exc` / `plus spring close exc`（一次）；`menu morph type=plus container=1 spring=sys anchor=`；`plus sysanim restore why=spring-close|spring-exc`
+- `inputbar relayout dump before: grow= field= emoji= eg= plus= pg= mic= | after: …`（一次，窗口坐标，(h) = 看不见）、`inputbar relayout h=old->new anim=`（≤20）、`inputbar emoji keep via=last (grow wide)`（一次）
+- `sysmenu title src=face glass= snap=`（变了才记）、`sysmenu title restore why=sysend|noshow|again|cleanup|exc|safety-window|safety-timeout`（≤5）
+
+### 0.1-4o 风险
+- ⊕：融合需要 ⊕ 圆玻璃看得见且在 9478 容器里；容器在开着时扩大（`WCGFusionOpen`）——和 0.1-4f 一样会淡掉盖在菜单上的兄弟视图。叠加弹簧若在某些系统上不叠加（BeginFromCurrentState 语义），会退化成第二段一下到位（仍从 ⊕ 长出）。
+- 输入栏：MMGrowTextView 高度每次变都会多排一次（我们自己长高也会触发一次，幂等）；UITextView `setText:` 是全局钩子，开关关着 / 不在输入栏里直接返回。
+- 标题：face 在按钮里（按钮在字下面），菜单期间真字 alpha 0；系统若只 morph 按钮的玻璃不带子视图，字会在菜单出现时消失、收起时再出现（仍不会再“定在屏幕上”）。

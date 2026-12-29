@@ -554,6 +554,8 @@ static NSString *WCGPMNativeToggle(UIView *tool, UIView *plus, id sender) {
 @property (nonatomic, weak) UIView *srcGlass, *content, *ind;
 @property (nonatomic, strong) WCGFusion *fusion;
 @property (nonatomic) CGRect src, fin;
+@property (nonatomic) BOOL sysSpring;          // 0.1-4o 第 1 项：系统式弹簧（容器里融合 / 分离）
+@property (nonatomic, weak) UIView *plus;
 @end
 @implementation WCGPMMorph
 @end
@@ -596,16 +598,36 @@ static void WCGPMHidWatchTick(void) {
     [UIView performWithoutAnimation:^{ if (p.alpha > 0.001) p.alpha = 0; UIView *g = gPMHidGlass; if (g.alpha > 0.001) g.alpha = 0; }];   // 别人设回来了：再藏
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMHidWatchTick(); });
 }
-static void WCGPMPlusHide(UIView *plus, UIView *owner, CFTimeInterval ttl) {
+static void WCGPMPlusHideEx(UIView *plus, UIView *owner, CFTimeInterval ttl, BOOL glassToo, CFTimeInterval fade);
+static void WCGPMPlusHide(UIView *plus, UIView *owner, CFTimeInterval ttl) { WCGPMPlusHideEx(plus, owner, ttl, YES, 0); }
+// 0.1-4o 第 1 项：glassToo = NO → 只藏 ⊕ 图标（圆玻璃留着、和菜单玻璃在容器里融合）；fade > 0 = 图标淡掉
+static void WCGPMPlusHideEx(UIView *plus, UIView *owner, CFTimeInterval ttl, BOOL glassToo, CFTimeInterval fade) {
     if (!plus || !owner) return;
-    UIView *g = WCGInputGlassFor(plus);
+    UIView *g = glassToo ? WCGInputGlassFor(plus) : nil;
     if (g && g.tag != kWCGTagInputBtnGlass) g = nil;
     if (gPMHidPlus && gPMHidPlus != plus) WCGPMPlusRestore(@"switch");
     if (gPMHidPlus != plus) { gPMHidPlusA = plus.alpha >= 0.01 ? plus.alpha : 1; gPMHidGlassA = (g && g.alpha >= 0.01) ? g.alpha : 1; }
     gPMHidPlus = plus; gPMHidGlass = g; gPMHidOwner = owner;
     gPMHidDeadline = CACurrentMediaTime() + ttl;
-    [UIView performWithoutAnimation:^{ plus.alpha = 0; if (g) g.alpha = 0; }];
+    if (fade > 0) {
+        [UIView performWithoutAnimation:^{ if (g) g.alpha = 0; }];
+        [UIView animateWithDuration:fade delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{ plus.alpha = 0; } completion:nil];
+    } else [UIView performWithoutAnimation:^{ plus.alpha = 0; if (g) g.alpha = 0; }];
     if (!gPMHidWatch) { gPMHidWatch = YES; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMHidWatchTick(); }); }
+}
+// 0.1-4o 第 1 项：收起时 ⊕ 图标淡回来（delay 秒后、dur 秒）；状态马上清（看门狗不再藏）
+static void WCGPMPlusRestoreFade(UIView *owner, CFTimeInterval delay, CFTimeInterval dur, NSString *why) {
+    UIView *o = gPMHidOwner;
+    if (!gPMHidPlus && !gPMHidGlass) return;
+    if (o && owner && o != owner) return;
+    UIView *p = gPMHidPlus, *g = gPMHidGlass;
+    CGFloat pa = gPMHidPlusA, ga = gPMHidGlassA;
+    gPMHidPlus = nil; gPMHidGlass = nil; gPMHidOwner = nil; gPMHidDeadline = 0;
+    [UIView animateWithDuration:dur delay:delay options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+        if (p) p.alpha = pa;
+        if (g) g.alpha = ga;
+    } completion:nil];
+    if (gPMRestoreLogN++ < 5) WCGDiagLog([NSString stringWithFormat:@"plus sysanim restore why=%@", why ?: @"-"]);
 }
 static void WCGPMPlusHideExtend(UIView *owner, CFTimeInterval ttl) { if (gPMHidOwner && gPMHidOwner == owner) gPMHidDeadline = CACurrentMediaTime() + ttl; }
 // ⊕ 图标快照（藏之前拍；按钮自己的 transform / alpha 不算）；拍不到 = SF Symbol
@@ -805,11 +827,100 @@ static void WCGPMRealTeardown(UIView *ov) {
     [m.menuGlass removeFromSuperview];
     WCGFusionClose(fu);
 }
+// ================= 0.1-4o 第 1 项：⊕ 面板系统式弹簧（tag 88 关）=================
+// 面板玻璃（UIGlassEffect）放进 ⊕ 圆玻璃所在的同一个 UIGlassContainerEffect（底栏常驻容器 9478，0.1-4f WCGFusionOpen），
+//   起点 = ⊕ 圆玻璃的 frame / 圆角（两块重叠 = 一块），系统玻璃按 frame 动画自己融合 / 分离。弹簧用 UIKit 自己的
+//   +[UIView animateWithSpringDuration:bounce:initialSpringVelocity:delay:options:animations:completion:]（iOS 17+，运行时核对；没有 = 阻尼弹簧）。
+//   开：0.5 秒 bounce 0.3；高度先走（第一段只改 y / 高）、宽度晚 0.04 秒（第二段改 x / 宽）——UIKit 动画是叠加的，两段各自的弹簧相加 = 橡皮筋拉出来，锚在 ⊕（右下）。
+//   内容：模糊 + 0.85 + 透明 → 跟着弹簧变清楚。⊕ 图标淡掉，⊕ 圆玻璃留着（融合）。
+//   关：反过来（0.38 秒 bounce 0.15，宽先收、高晚 0.03 秒），并回 ⊕ 圆玻璃，⊕ 图标淡回来；化掉后拿掉、容器换回。
+//   任何一步抛异常 / 没容器 → 0.1-4n 的 sysanim（卡片在整屏层里）。`plus spring open src= to= ctr=1|0`、`plus spring close`（≤10）
+static int gPMSpringLogN = 0;
+static void WCGPMSpring(NSTimeInterval dur, CGFloat bounce, NSTimeInterval delay, void (^anims)(void), void (^done)(BOOL)) {
+    UIViewAnimationOptions o = UIViewAnimationOptionAllowUserInteraction;   // 不 BeginFromCurrentState：保持叠加（两段弹簧相加）
+    static int avail = -1;
+    SEL s = NSSelectorFromString(@"animateWithSpringDuration:bounce:initialSpringVelocity:delay:options:animations:completion:");
+    if (avail < 0) avail = [UIView respondsToSelector:s] ? 1 : 0;
+    if (avail == 1) {
+        @try {
+            ((void (*)(id, SEL, NSTimeInterval, CGFloat, CGFloat, NSTimeInterval, UIViewAnimationOptions, void (^)(void), void (^)(BOOL)))objc_msgSend)([UIView class], s, dur, bounce, 0.0, delay, o, anims, done);
+            return;
+        } @catch (__unused NSException *e) { avail = 0; }
+    }
+    [UIView animateWithDuration:dur delay:delay usingSpringWithDamping:MAX(0.3, 1.0 - bounce) initialSpringVelocity:0 options:o animations:anims completion:done];
+}
+static void WCGPMSpringOpen(UIView *ov, WCGPMMorph *m) {
+    UIVisualEffectView *g = m.menuGlass;
+    UIView *ct = m.content, *ind = m.ind;
+    if (!g.superview || !ov.superview) [NSException raise:@"WCGPMSpring" format:@"noglass"];
+    CGRect src = m.src, fin = m.fin;
+    if (CGRectIsEmpty(src) || CGRectIsEmpty(fin)) [NSException raise:@"WCGPMSpring" format:@"rect"];
+    UIVisualEffectView *blur = WCGPMBlurOverlay(g, YES);
+    [UIView performWithoutAnimation:^{
+        [g.layer removeAllAnimations];
+        g.transform = CGAffineTransformIdentity;
+        g.frame = src;
+        g.layer.cornerRadius = MIN(src.size.width, src.size.height) / 2.0;
+        g.alpha = 1;
+        ct.alpha = 0;
+        ct.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        ind.alpha = 0;
+        [g layoutIfNeeded];
+    }];
+    __weak UIVisualEffectView *wg = g, *wb = blur;
+    __weak UIView *wct = ct, *wov = ov;
+    dispatch_async(dispatch_get_main_queue(), ^{   // 起点那一帧先提交（和 ⊕ 圆玻璃重叠 = 一块）
+        UIVisualEffectView *g2 = wg, *b2 = wb; UIView *c2 = wct;
+        if (!g2.superview || !wov.superview) { [b2 removeFromSuperview]; return; }
+        CGRect mid = CGRectMake(src.origin.x, fin.origin.y, src.size.width, fin.size.height);   // 第一段：只长高（y / 高）
+        CGFloat midR = MIN(kPMRadius, src.size.width / 2.0);
+        WCGPMSpring(0.5, 0.3, 0, ^{ g2.frame = mid; g2.layer.cornerRadius = midR; [g2 layoutIfNeeded]; }, nil);
+        WCGPMSpring(0.5, 0.3, 0.04, ^{ g2.frame = fin; g2.layer.cornerRadius = kPMRadius; [g2 layoutIfNeeded]; }, nil);   // 第二段：宽（x / 宽），稍晚
+        WCGPMSpring(0.45, 0.2, 0.05, ^{ c2.alpha = 1; c2.transform = CGAffineTransformIdentity; }, nil);
+        [UIView animateWithDuration:0.36 delay:0.04 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{ b2.effect = nil; } completion:^(__unused BOOL f) { [b2 removeFromSuperview]; }];
+    });
+    if (gPMSpringLogN++ < 10) WCGDiagLog([NSString stringWithFormat:@"plus spring open src=%@ to=%@ ctr=1", NSStringFromCGRect(src), NSStringFromCGRect(fin)]);
+}
+static void WCGPMSpringClose(UIView *ov, WCGPMMorph *m) {
+    UIVisualEffectView *g = m.menuGlass;
+    UIView *s = m.srcGlass, *ct = m.content, *ind = m.ind;
+    if (!g.superview) [NSException raise:@"WCGPMSpring" format:@"noglass"];
+    CGRect to = m.src;
+    if (s && s.superview == g.superview) to = CGRectMake(s.center.x - s.bounds.size.width / 2.0, s.center.y - s.bounds.size.height / 2.0, s.bounds.size.width, s.bounds.size.height);
+    for (UIView *x in [g.contentView.subviews copy]) if (x != ct && x != ind && [x isKindOfClass:[UIVisualEffectView class]]) [x removeFromSuperview];   // 开的模糊层还在
+    UIVisualEffectView *blur = WCGPMBlurOverlay(g, NO);
+    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{
+        ct.alpha = 0; ct.transform = CGAffineTransformMakeScale(0.85, 0.85); ind.alpha = 0;
+        blur.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+        for (UIView *x in ov.subviews) if (x.tag == kWCGTagShotBubble || x.tag == kWCGTagShotOrig) x.alpha = 0;
+    } completion:nil];
+    CGRect cur = g.frame;   // 模型值（开的弹簧还在跑也 = 终点；新动画叠加在上面）
+    CGRect mid = CGRectMake(to.origin.x, cur.origin.y, to.size.width, cur.size.height);   // 第一段：宽先收
+    CGFloat toR = MIN(to.size.width, to.size.height) / 2.0;
+    WCGPMSpring(0.38, 0.15, 0, ^{ g.frame = mid; g.layer.cornerRadius = MIN(kPMRadius, to.size.width / 2.0); [g layoutIfNeeded]; }, nil);
+    __weak UIView *wov = ov;
+    __weak UIVisualEffectView *wg = g;
+    WCGPMSpring(0.38, 0.15, 0.03, ^{ g.frame = to; g.layer.cornerRadius = toR; [g layoutIfNeeded]; }, ^(__unused BOOL f) {
+        UIVisualEffectView *g2 = wg;
+        [UIView animateWithDuration:0.1 animations:^{ g2.effect = nil; } completion:^(__unused BOOL f2) { UIView *o = wov; [UIView performWithoutAnimation:^{ [o removeFromSuperview]; }]; }];
+    });
+    WCGPMPlusRestoreFade(ov, 0.2, 0.16, @"spring-close");   // ⊕ 图标在并回去的后半段淡回来
+    gPMCloseEndAt = CACurrentMediaTime() + 0.52;
+    if (gPMSpringLogN++ < 10) WCGDiagLog(@"plus spring close");
+}
 // 0.1-4f：收起：内容先淡掉，菜单玻璃缩回 ⊕ 圆玻璃那块（同一个容器里并入），化掉后拿掉、全部换回
 static void WCGPMMorphHide(UIView *ov, WCGPMMorph *m) {
     UIVisualEffectView *g = m.menuGlass;
     UIView *s = m.srcGlass;
     if (!g.superview) { [ov removeFromSuperview]; return; }
+    if (m.sysSpring) {   // 0.1-4o 第 1 项
+        @try { WCGPMSpringClose(ov, m); return; }
+        @catch (NSException *e) {
+            m.sysSpring = NO;
+            WCGPMPlusRestoreFor(ov, @"close-exc");
+            WCGDiagOnChange(@"plus spring close exc", [NSString stringWithFormat:@"plus spring close exc %@", e.reason]);
+        }
+    }
     CGRect to = m.src;
     if (s && s.superview == g.superview) to = CGRectMake(s.center.x - s.bounds.size.width / 2.0, s.center.y - s.bounds.size.height / 2.0, s.bounds.size.width, s.bounds.size.height);
     CGFloat sr = MIN(to.size.width, to.size.height) / 2.0;
@@ -1395,10 +1506,9 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     UIView *holdG = plus.window ? WCGInputGlassFor(plus) : nil;   // 0.1-4j 第 3 项：⊕ 圆玻璃（可能正被按着）
     BOOL sysAnim = plus.window != nil;   // 0.1-4n：系统式开 / 关（不融合：真 ⊕ 藏起来，卡片从 ⊕ 那块长出来）
     UIImage *symImg = sysAnim ? WCGPMPlusSnap(plus, NULL) : nil;   // 藏之前拍 ⊕ 图标
-    if (spring) {
+    if (spring || sysAnim) {   // 0.1-4o 第 1 项：系统式（sysAnim）也先试融合容器
         UIView *sg = holdG;
-        if (sysAnim) realWhy = @"sysanim";
-        else if (!WCGLiquidGlassEffect()) realWhy = @"noglass";
+        if (!WCGLiquidGlassEffect()) realWhy = @"noglass";
         else if (!sg || !sg.window || sg.hidden || sg.alpha < 0.01) realWhy = @"nosrc";
         else if (sg.superview.superview.tag != kWCGTagBottomGlassCtr) realWhy = @"noctr";
         else srcGlass = sg;
@@ -1452,6 +1562,7 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         @try { fu = WCGFusionOpen(srcGlass.superview, root, cf, &realWhy); } @catch (NSException *e) { fu = nil; realWhy = [NSString stringWithFormat:@"exc:%@", e.reason]; }
     }
     if (holdG) { WCGWeakBox *hb = [WCGWeakBox new]; hb.view = holdG; objc_setAssociatedObject(ov, &kPMSrcGlassHoldKey, hb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGGlassMorphHold(holdG, @"plus", fu ? @"fusion" : (sysAnim ? @"sysanim" : @"frame"), 0.6); }   // 0.1-4j 第 3 项：先结束按下再长
+    BOOL springOK = NO;
     if (fu) {   // 菜单玻璃进 ⊕ 圆玻璃的容器；0.1-4j：插在它上面（从它那块长出来，不再从下面钻出来）
         UIView *content = srcGlass.superview;
         glass.tag = 1;
@@ -1459,7 +1570,32 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
         card = glass;
         ov.wcgFwd = glass;
         gPMFusionOv = ov;
-    } else {
+        if (sysAnim) {   // 0.1-4o 第 1 项：系统式弹簧在同一个容器里（抛异常 = 拆掉融合、走下面 0.1-4n）
+            @try {
+                CGRect sf = CGRectMake(srcGlass.center.x - srcGlass.bounds.size.width / 2.0, srcGlass.center.y - srcGlass.bounds.size.height / 2.0, srcGlass.bounds.size.width, srcGlass.bounds.size.height);
+                WCGPMMorph *m = [WCGPMMorph new];
+                m.menuGlass = glass; m.srcGlass = srcGlass; m.content = sv; m.ind = ind; m.src = sf; m.fin = [root convertRect:cf toView:content]; m.fusion = fu;
+                m.sysSpring = YES; m.plus = plus;
+                objc_setAssociatedObject(ov, &kPMMorphKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                ov.wcgSysAnim = YES;
+                WCGPMPlusHideEx(plus, ov, 600, NO, 0.12);   // 只淡掉 ⊕ 图标；圆玻璃留着融合
+                WCGPMSpringOpen(ov, m);
+                springOK = YES;
+            } @catch (NSException *e) {
+                objc_setAssociatedObject(ov, &kPMMorphKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                ov.wcgSysAnim = NO; ov.wcgFwd = nil;
+                if (gPMFusionOv == ov) gPMFusionOv = nil;
+                WCGPMPlusRestoreFor(ov, @"spring-exc");
+                [glass removeFromSuperview];
+                glass.tag = 0;
+                @try { WCGFusionClose(fu); } @catch (__unused NSException *e2) {}
+                fu = nil; card = nil;
+                realWhy = [NSString stringWithFormat:@"spring-exc:%@", e.reason];
+                WCGDiagOnChange(@"plus spring open exc", [NSString stringWithFormat:@"plus spring open exc %@", e.reason]);
+            }
+        }
+    }
+    if (!fu) {
         card = [[UIView alloc] initWithFrame:cf];
         card.tag = 1;
         card.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -1478,7 +1614,9 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     WCGHapticTick();
     if (!sysAnim && plus.window && !WCGPressAnimInstalled(plus)) WCGPressPulse(plus, 0.92);   // 0.1-4e 第 3 项：没有按下动画的 ⊕ 补按一下（有的话按下 0.92 / 抬起弹簧已经做了）
     NSString *morphLine = nil;
-    if (fu) {
+    if (springOK) {
+        morphLine = [NSString stringWithFormat:@"menu morph type=plus container=1 spring=sys anchor=%@", NSStringFromCGRect(srcG)];
+    } else if (fu) {
         UIView *content = srcGlass.superview;
         CGRect sf = CGRectMake(srcGlass.center.x - srcGlass.bounds.size.width / 2.0, srcGlass.center.y - srcGlass.bounds.size.height / 2.0, srcGlass.bounds.size.width, srcGlass.bounds.size.height);
         CGRect cfC = [root convertRect:cf toView:content];
@@ -1498,6 +1636,7 @@ static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
                 WCGPMPlusHide(plus, ov, 600);
                 WCGPMSysAnimOpen(ov, sa);
                 sysOK = YES;
+                if (gPMSpringLogN++ < 10) WCGDiagLog([NSString stringWithFormat:@"plus spring open src=%@ to=%@ ctr=0 why=%@", NSStringFromCGRect(srcG), NSStringFromCGRect(cf), realWhy ?: @"-"]);
             } @catch (NSException *e) {
                 objc_setAssociatedObject(ov, &kPMSysAnimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 ov.wcgSysAnim = NO;

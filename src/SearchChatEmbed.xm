@@ -910,6 +910,7 @@ void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate) {
     @try { UIView *ctr = objc_getAssociatedObject(tool, &kWCGInCtrKey); if (ctr.superview) WCGGlassCtrTuneSpacing(ctr, @"bottom"); } @catch (__unused NSException *e) {}   // 0.1-4j 第 4 项
     gWCGInApplyDepth--;
 }
+static char kWCGInEmojiRefKey;   // 0.1-4o 第 2 项：输入栏上：上次认到的表情按钮（WCGWeakBox）
 static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     if (!tool) return;
     NSString *gate = nil;
@@ -975,7 +976,14 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
     if (pi != NSNotFound && pi > 0) {
         UIView *e2 = row[pi - 1];
         if (e2 != voice && [e2.superview convertPoint:e2.center toView:tool].x > growMaxX - 4) emoji = e2;
+        // 0.1-4o 第 2 项：发完多行字后微信把输入框设回自己的宽（伸到表情底下）→ 按位置认不出表情 → 整个退出「信息」排法、表情长出自己的圆玻璃、
+        //   盖住输入框尾巴和麦克风。上次认到的表情还在、还是 + 左边那颗 → 照样认它（下面再按胶囊把输入框钉回窄的）
+        if (!emoji) {
+            WCGWeakBox *eb = objc_getAssociatedObject(tool, &kWCGInEmojiRefKey);
+            if (eb.view && eb.view == e2 && e2 != voice) { emoji = e2; WCGDiagOnChange(@"inputbar emoji keep", @"inputbar emoji keep via=last (grow wide)"); }
+        }
     }
+    if (emoji) { WCGWeakBox *eb = objc_getAssociatedObject(tool, &kWCGInEmojiRefKey); if (eb.view != emoji) { eb = [WCGWeakBox new]; eb.view = emoji; objc_setAssociatedObject(tool, &kWCGInEmojiRefKey, eb, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } }
     NSMutableArray *glassBtns = [NSMutableArray array];
     if (voice) [glassBtns addObject:voice];
     if (emoji) [glassBtns addObject:emoji];
@@ -1153,6 +1161,58 @@ static void WCGChatInputGlassApplyEx0(UIView *tool, NSString *forcedGate) {
             (unsigned long)cands.count, grow ? NSStringFromClass([grow class]) : @"none", grow.bounds.size.height]);
     }
     lastKey = key;
+}
+// ================= 0.1-4o 第 2 项：输入框高度变了就重排底栏玻璃 =================
+// 录屏 11-44-58：多行（字段胶囊窄、☺ 在胶囊尾、⊕ 单独一圈、麦克风在输入框里）→ 发送后文字视图缩回一行，我们的玻璃没重排（只在输入栏 layoutSubviews /
+//   打字通知 / 键盘面板高度时排；程序清空文字没有打字通知，微信缩高也不一定再排输入栏）→ ☺ 玻璃盖住输入框尾巴和麦克风、⊕ 位置不对。
+// 现在：MMGrowTextView layoutSubviews 看到自己高度变了（InputBar.xm）/ 输入框文字视图 setText:（发送清空、粘贴、程序改字）→ 整个底栏玻璃同步重排一次
+//   （在当前调用里做 = 微信在动画块里改高时我们的改动在同一个动画块里一起动；setText: 再在下一拍补一次，等微信改完高）。
+// `inputbar relayout dump`（一次：第一次变高前后 field / ☺ / ⊕ / mic 的窗口 frame）、`inputbar relayout h=old->new`（≤20）
+static UIView *WCGInToolOf(UIView *v) {
+    Class tc = NSClassFromString(@"MMInputToolView");
+    if (!tc) return nil;
+    int n = 0;
+    for (UIView *x = v.superview; x && n < 10; x = x.superview, n++) if ([x isKindOfClass:tc]) return x;
+    return nil;
+}
+static NSString *WCGInWinRect(UIView *v) {
+    if (!v || !v.window || !v.superview) return @"-";
+    CGRect r = [v.superview convertRect:v.frame toView:nil];
+    return [NSString stringWithFormat:@"%.0f,%.0f,%.0f,%.0f%@", r.origin.x, r.origin.y, r.size.width, r.size.height, (v.hidden || v.alpha < 0.01) ? @"(h)" : @""];
+}
+static NSString *WCGInRelayFrames(UIView *tool, UIView *grow) {
+    UIView *fg = grow ? objc_getAssociatedObject(grow, &kWCGInGlassKey) : nil;
+    WCGWeakBox *eb = objc_getAssociatedObject(tool, &kWCGInEmojiRefKey);
+    UIView *emoji = eb.view;
+    UIView *eg = emoji ? objc_getAssociatedObject(emoji, &kWCGInGlassKey) : nil;
+    UIView *plus = WCGPlusFind(tool, NULL);
+    UIView *pg = plus ? WCGInputGlassFor(plus) : nil;
+    UIView *mic = nil;
+    @try { id d = [grow valueForKey:@"_dictationIcon"]; if ([d isKindOfClass:[UIView class]]) mic = d; } @catch (__unused NSException *e) { mic = nil; }
+    return [NSString stringWithFormat:@"grow=%@ field=%@ emoji=%@ eg=%@ plus=%@ pg=%@ mic=%@", WCGInWinRect(grow), WCGInWinRect(fg), WCGInWinRect(emoji), WCGInWinRect(eg), WCGInWinRect(plus), WCGInWinRect(pg), WCGInWinRect(mic)];
+}
+static int gWCGInRelayN = 0;
+static BOOL gWCGInRelayDumped = NO;
+static BOOL WCGInRelayWanted(UIView *tool) { return tool && tool.window && (WCGChatInputGlassIsOn(tool) || WCGChatGlassEnabled()); }
+void WCGInputBarGrowHeightChanged(UIView *grow, CGFloat oldH, CGFloat newH) {
+    if (!grow.window || gWCGInApplyDepth > 0) return;
+    UIView *tool = WCGInToolOf(grow);
+    if (!WCGInRelayWanted(tool) || WCGInputGrowView(tool) != grow) return;
+    BOOL dump = !gWCGInRelayDumped;
+    NSString *before = dump ? WCGInRelayFrames(tool, grow) : nil;
+    @try { WCGChatInputGlassApplyEx(tool, nil); } @catch (__unused NSException *e) {}
+    if (gWCGInRelayN < 20) { gWCGInRelayN++; WCGDiagLog([NSString stringWithFormat:@"inputbar relayout h=%.0f->%.0f anim=%.2f", oldH, newH, [UIView inheritedAnimationDuration]]); }
+    if (dump) { gWCGInRelayDumped = YES; WCGDiagLog([NSString stringWithFormat:@"inputbar relayout dump before: %@ | after: %@", before, WCGInRelayFrames(tool, grow)]); }
+}
+void WCGInputBarTextSet(UIView *tv) {
+    if (!tv.window || gWCGInApplyDepth > 0) return;
+    UIView *tool = WCGInToolOf(tv);
+    if (!WCGInRelayWanted(tool)) return;
+    UIView *grow = WCGInputGrowView(tool);
+    if (!grow || ![tv isDescendantOfView:grow]) return;
+    @try { WCGChatInputGlassApplyEx(tool, nil); } @catch (__unused NSException *e) {}
+    __weak UIView *wt = tool;
+    dispatch_async(dispatch_get_main_queue(), ^{ UIView *t = wt; if (WCGInRelayWanted(t)) { @try { WCGChatInputGlassApplyEx(t, nil); } @catch (__unused NSException *e) {} } });
 }
 void WCGChatInputGlassHook(UIView *tool) {
     if (!gWCGSearchNavSub && !WCGChatInputGlassIsOn(tool) && !WCGChatGlassEnabled()) return;   // 面板没开过：正常聊天页什么都不做（r27：装过的照样换回；0.1-0：聊天页液态玻璃开着时照做）
