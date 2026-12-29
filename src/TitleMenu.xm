@@ -747,6 +747,7 @@ static char kWCGTitleMenuVCKey;   // 胶囊上：WCGWeakBox（view = 聊天页�
     UIVisualEffectView *mp = self.wcgMorphPanel;
     if (mp && mp.superview && objc_getAssociatedObject(ov, &kWCGTMFusionKey)) {   // 0.1-4f：缩回标题胶囊玻璃那块并入
         ov.userInteractionEnabled = NO;
+        mp.userInteractionEnabled = NO;   // 0.1-4m-d 第 2 项：融合的菜单玻璃在标题胶囊的容器里（不在菜单层下面），缩回途中盖在胶囊上：不接触摸
         WCGWeakBox *sb = objc_getAssociatedObject(ov, &kWCGTMSrcGlassKey);
         UIView *sg = sb.view;
         if (sg) WCGGlassMorphHold(sg, @"title", @"fusion-close", 0.6);   // 0.1-4j 第 3 项

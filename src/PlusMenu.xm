@@ -655,14 +655,27 @@ static void WCGPMAnimateOut(UIView *ov) {
     }
 }
 static __weak UIView *gPMClosingOv = nil;   // 0.1-4m-c 第 3 项：正在播收起动画的菜单层
+static CFTimeInterval gPMClosingAt = 0;
+// 0.1-4m-d 第 2 项：收起一开始菜单层和（融合时）缩回 ⊕ 的菜单玻璃就不接触摸（融合的菜单玻璃在 ⊕ 圆玻璃的容器里、不在菜单层下面，
+//   缩回途中正盖在 ⊕ 上）；收起途中又要开 = 马上拿掉还在收的那层再开。`plus menu reopen while closing ms=`（≤10）
+static void WCGPMKillClosing(void) {
+    UIView *cl = gPMClosingOv;
+    gPMClosingOv = nil;
+    if (!cl.superview) return;
+    static int n = 0;
+    if (n < 10) { n++; WCGDiagLog([NSString stringWithFormat:@"plus menu reopen while closing ms=%.0f", (CACurrentMediaTime() - gPMClosingAt) * 1000]); }
+    [cl removeFromSuperview];
+}
 static void WCGPMDismiss(BOOL animated) {
     UIView *ov = gPMOverlay;
     gPMOverlay = nil;
     if (!ov) return;
+    ov.userInteractionEnabled = NO;
+    { WCGPMMorph *m = objc_getAssociatedObject(ov, &kPMMorphKey); m.menuGlass.userInteractionEnabled = NO; }
     @try { WCGPMSaveOffset(ov); } @catch (__unused NSException *e) {}
     @try { WCGShotMenuHiding(); } @catch (__unused NSException *e) {}
     if (!animated) { [ov removeFromSuperview]; return; }
-    gPMClosingOv = ov;
+    gPMClosingOv = ov; gPMClosingAt = CACurrentMediaTime();
     WCGPMAnimateOut(ov);
 }
 void WCGPlusMenuCloseAnimated(void) { WCGPMDismiss(YES); }
@@ -1288,6 +1301,7 @@ static CGRect WCGPMSourceGlassRect(UIView *plus, UIView *root, CGRect pr) {
 static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
     WCGPMKbObserve();   // 0.1-4m-b 第 2 项：菜单弹出时就开始记键盘状态
     WCGPMDismiss(NO);
+    WCGPMKillClosing();   // 0.1-4m-d 第 2 项
     if (gPMFusionOv) [gPMFusionOv removeFromSuperview];   // 0.1-4f：上一个还在收起动画里：马上拿掉（换回裁剪 / 容器），这次才能再融合
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
     if (![chat isKindOfClass:[UIViewController class]] || !chat.view.window) return;
@@ -1786,7 +1800,8 @@ static BOOL WCGPMHandle(UIView *tool, UIView *plus, id sender) {
     }
     if (gPMOverlay) { WCGPMDismiss(YES); return YES; }   // 0.1-4e：菜单开着时再点 ⊕ 一定收（预读在跑也收）
     if (gPMBusy) return YES;   // 正在读面板：吞掉
-    if (gPMTool == tool && WCGPMPanelShown(gPMPanel)) return NO;   // 微信面板正开着（兜底打开的）：照旧让 ⊕ 收它
+    if (gPMTool == tool && WCGPMPanelShown(gPMPanel)) return NO;
+    WCGPMKillClosing();   // 0.1-4m-d 第 2 项：系统菜单那条路也先拿掉还在收的那层   // 微信面板正开着（兜底打开的）：照旧让 ⊕ 收它
     // 0.1-4d：马上弹（保存的标题 / 默认表），不再先开收微信面板；读面板挪到点菜单项时
     if (WCGPlusSysMenuEnabled()) {   // 0.1-4i 第 2 项：系统菜单（不行 = 下面我们的菜单）
         BOOL ok = NO;

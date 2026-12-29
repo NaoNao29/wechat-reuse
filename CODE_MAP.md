@@ -1507,3 +1507,24 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 双指长按在主窗口以外（菜单窗口 / 其它浮窗）上不再触发。
 - 底栏：只在我们上移过之后回到一行时按记下的正常 y 归位；若微信一行时本来就不在 y=0 且从没记到过正常 y，负 y 会被当成 0。
 - ⊕：截图兜底那条路不再看到我们菜单的收起动画（直接拿掉）；键盘若不吃 performWithoutAnimation，键盘照常滑下（不再等它）。
+
+## 0.1-4m-d（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4m-c `ef82047`）
+依据：设备诊断 `WCGlow-0.1-4-diag-268ce040d260`（0.1-4m-c）：每个聊天页第一次 `msg menu show via=morph ms=32` → `msg menu morph close to=bubble`，之后每次 `msg menu show via=none ms≈670 win=MMMenuWindow(h)`（菜单窗口藏着）；从来没有 `msg menu anim visible=1`。只改两项，没有新文件、新键、新 tag、新开关、新钩子。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 消息菜单关：原方法 `setMenuVisible:NO animated:NO` **立刻**调（不再拖 0.36–0.7 s、不再按 gen 跳过、不再「正在缩回就 return」），缩回动画放到主窗口替身上：同样效果的新玻璃（`glass.effect copy`）+ 着色层跟着 0.36 s 缩到气泡那块 + 圆角、0.24 s 起淡掉，菜单快照（菜单项）0.12 s 淡掉；没玻璃 / 没气泡 = 快照缩回来源边（0.1-4d）。删掉 `WCGMsgMenuMorphClose`、`gWCGMsgCloseFinish`、`gWCGMsgCloseCancel`（只有 Menu.xm 用）。新一次打开（setTargetRect / 进窗口 / visible）第一句拿掉残留替身（`gWCGMsgGhost`）。看门狗（0.15 s 起每 0.1 s）第二次看起：刚长按（setTargetRect 1.5 s 内）、打开后没关过、内容视图在窗口里但窗口 hidden / 透明 → 控制器 `isMenuVisible=0` 先补 `setMenuVisible:YES animated:NO`，还藏着就 `hidden=NO, alpha=1` | src/Menu.xm `WCGMsgMenuGhostOut` / `WCGMsgMenuGhostKill` / `WCGMsgMenuWinUnhide` / `WCGMsgMenuWatchdog` / `WCGMsgMenuNewOpen` / `setMenuVisible:animated:` | 中高（拖着关和微信状态不同步对得上；窗口为何一直藏着没有直接日志，看门狗兜底） |
+| 2 | ⊕ 菜单收起：一开始菜单层 + 融合时缩回 ⊕ 的菜单玻璃（在 ⊕ 圆玻璃的容器里、不在菜单层下面，缩回途中正盖在 ⊕ 上；菜单层本来在 `WCGPMAnimateOut` 就不接触摸了）`userInteractionEnabled=NO`；收起途中又开（`WCGPMShow`、`WCGPMHandle` 含系统菜单那条路）= 先拿掉还在收的那层。标题菜单融合收起同理把缩回的菜单玻璃设不接触摸（新一次长按本来就拿掉 `gTMFusionOv`） | src/PlusMenu.xm `WCGPMDismiss` / `WCGPMKillClosing` / `gPMClosingAt`；src/TitleMenu.xm `-dismiss` | 中（菜单层本身早就不接触摸；真正盖住 ⊕ 的多半是融合的菜单玻璃，设备上没日志确认） |
+
+另：`WCGHideMenu`（Common.xm，菜单项「复用 / 小丑」等点完调）除了 setMenuVisible:NO 还直接 `MMMenuWindow.hidden=YES`；现在原方法立刻关，状态一致，没改，窗口藏着由看门狗兜底。
+
+### 0.1-4m-d 诊断前缀
+- `msg menu close via=ghost orig=now mode=bubble|bubble-snap|grow`（一次）、`msg menu close via=ghost orig=now fail why=`（≤10）
+- `msg menu win unhide vis=-1|0|1 sync=0|1|2 ok=0|1`（≤10）
+- `plus menu reopen while closing ms=`（≤10）
+- 不再有 `msg menu morph close to=` / `msg menu close stale skip`
+
+### 0.1-4m-d 风险
+- 看门狗会把刚长按后藏着的菜单窗口直接显示；若微信某次长按调了 setTargetRect 但故意不出菜单（vis=0），会被补成显示。
+- 替身用新的玻璃视图，和原菜单玻璃的边缘 / 着色可能略有差别（只在 0.36 s 缩回里）；替身在主窗口（普通层级）上，盖在键盘之下。
+- 关菜单后 MMMenuWindow 立刻藏，菜单里我们的玻璃不再参与缩回。
