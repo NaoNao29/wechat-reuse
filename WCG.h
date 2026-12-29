@@ -535,6 +535,8 @@ BOOL WCGChatInputGlassIsOn(UIView *tool);
 BOOL WCGChatInputLiveEmbed(UIView *tool);
 void WCGChatInputGlassStripIfStale(UIView *tool);
 void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate);
+void WCGInputBarGrowHeightChanged(UIView *grow, CGFloat oldH, CGFloat newH);   // 0.1-4o 第 2 项（SearchChatEmbed.xm）：输入框高度变了 → 底栏玻璃重排
+void WCGInputBarTextSet(UIView *tv);                                            // 0.1-4o 第 2 项：输入框文字被程序改（发送清空 / 粘贴）→ 重排
 void WCGChatInputGlassHook(UIView *tool);
 BOOL WCGSearchLocateEmbed(void);
 BOOL WCGSearchIsMediaViewer(UIViewController *vc);

@@ -1456,3 +1456,29 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 返回途中目标页若也是聊天页（聊天→聊天），两边 alongside 动画争共用栏 alpha（旧问题）。
 - 从下一页返回聊天页（WillAppear 栏淡出）时聊天页 item 淡入的反向重影没改。
 - 照片：WeChat 若把相册列表做成大竖向 collection view，推进相册列表时也会滚到底。
+
+## 0.1-4m-b（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4m-a `4275b1a`）
+依据：设备截图 IMG_3181（发完多行字后输入框胶囊伸到 ☺ 底下、☺ 压着胶囊尾巴靠近 ⊕）；设备诊断 `WCGlow-0.1-4-diag-a9b83847f28e`（iOS 27.0.1 / 微信 8.0.81 / 0.1-4m-a）：键盘开着点「照片」每次 `plus fallback harvest ok=0 mode=sync collapsed=0` → `cover off why=idle`，键盘收着 `ok=1` → `react=1`；`photo picker offset … why=nogrid` 两次；`pill stack w=133 textW=79` 屏幕上仍「1条新…」；顶部胶囊滚动时左 / 中间跳几帧、环里没有 `top pill fix via=`。没有新文件、新键、新 tag、新开关。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 移植 backup/0.1-4o `7880ef9` 输入栏部分：MMGrowTextView `layoutSubviews` 看到自己高度变了 → `WCGInputBarGrowHeightChanged` 同步重排整个底栏玻璃（同一个动画块）；输入框 `UITextView setText:`（发送清空 / 粘贴 / 程序改字）→ `WCGInputBarTextSet` 当拍重排 + 下一拍补一次；`WCGChatInputGlassApplyEx0` 里输入框被微信设回宽（伸到 ☺ 底下）按位置认不出表情时沿用上次认到的那颗（`kWCGInEmojiRefKey`，仍须是 ⊕ 左边那颗、不是语音）→ 不退出「信息」排法、胶囊照样钉回窄的。日志改成 `inputbar relayout h=old->new why=grow|settext|settext+1 anim=` | WCG.h；src/InputBar.xm（UITextView `setText:`、MMGrowTextView `kWCGGrowLastHKey`）；src/SearchChatEmbed.xm（emoji keep、`WCGInRelayLog`、`WCGInputBarGrowHeightChanged` / `WCGInputBarTextSet`） | 中高（0.1-4o 那份没上设备验证过） |
+| 2 | ⊕ 菜单点项：固定方法名直接调（文件 / 拍摄，诊断证实键盘开着也 react=1）不动；其余（序号 / 活项 / 截图兜底，以及直接调 / 序号没反应后进兜底 `WCGPMFallback`）点之前键盘看得见（输入框是第一响应者，且 `UIKeyboardWillShow` 记着开着或输入框离窗口底 > 150pt）→ 聊天页 `endEditing:` → 等 `UIKeyboardDidHideNotification`（≤0.5 s，每 20 ms 看一次）→ 下一拍走和键盘收着时完全一样的路（`WCGPMRunTitleRest` / `WCGPMFallback0`；等完不再判断，不会循环；正在等时再点吞掉）。读面板 `collapse failed`（ok=0 collapsed=0）且当时键盘开着 → 收好键盘再试一次（每次点一次）：读到的活项还在 = 直接触发（src=kbretry），否则重走兜底 | src/PlusMenu.xm `WCGPMKbObserve` / `WCGPMKbUp` / `WCGPMKbWaitThen` / `WCGPMRunTitleRest` / `WCGPMFallback0`、`WCGPMHarvestStep` collapse failed | 中高 |
+| 3 | 顶部「N条新消息」：抓着且看得见（模型 alpha 或呈现层 opacity）时 CADisplayLink（common modes）每帧：胶囊呈现层左右中线 vs 目标（聊天页呈现层转窗口）差 > 1.5pt → 删抓着的胶囊 / 容器上微信加的 position / bounds / transform 动画（key 不以 wcg 开头）、去 transform 平移、模型中心 / 尺寸不对重钉（`gEdgeOwnSet`）；都不是记 `layer`。容器钩子表加 `setTransform:`（第 6 个），UIButton 加 `setTransform:`（只认两颗抓着的胶囊指针）：去掉 tx / ty，缩放部分照给；alpha 不碰。顶部正在收（送右边外面）不管 | src/JumpLatest.xm `WCGEdgeGuard` / `WCGEdgeGuardSlot` / `WCGEdgeStripAnims` / `WCGContSetTransform` / `WCGEdgeBtnSetTransform` | 中（漂移来源没证实，靠每帧核对兜住 + 日志认原因） |
+| 4 | 底部「⌄ N条新消息」：诊断 `pill sub dump`：按钮里 `UIVisualEffectView{0,0,115,40}`、箭头 `UIImageView{12,10,20,20}`、`MMUILabel{34,0,65,40}`（胶囊宽了标签还是 65 → 截断）。现在 `WCGEdgeInner`：标签单行 / clipping / 不缩字，宽 ≥ 实测字宽（标签字体、缓存在胶囊上），和箭头一起在胶囊新宽里居中；左上 0、满高、比胶囊窄（≥60%）的背景子视图撑到胶囊宽；摆放时、UIButton `layoutSubviews` 之后（只认抓着的胶囊，按住微信的排法）、每帧都核一次。右边仍对 ⊕。收起：`WCGEdgeFilter` 底部不再送右边外面，x 钉住只让微信的 alpha 淡出（`gEdgeOwnSet` 时底部也照钉）；0.7 s 后容器 / 胶囊还看得见（微信只靠挪走藏）→ 按它最后要的中心直接放（原实现、不带动画）。同第 3 项每帧漂移守卫 | src/JumpLatest.xm `WCGEdgeInner` / `WCGEdgeBtnLayout` / `WCGEdgeHideNoFadeCheck`、`WCGJumpPillPlace` | 中高（标签）/ 中（收起） |
+| 5 | 照片选择找格子：选择器自己的 view（含子控制器）→ 它弹出的控制器 view → 窗口（跳过弹出它的聊天页那棵）依次找最大的竖向 UICollectionView / UITableView（看得见、窗口面积 ≥ 30%，不进格子里面；flow 横向 / 只横着能滚的不算）；找不到继续找满 3 秒；第一次找到起至少再跟 1.5 s（最多 5 s）；格子不在顶层页里也行 | src/PhotoPicker.xm `WCGPPScan` / `WCGPPGrid` / `WCGPPTreeDump` | 中高 |
+
+### 0.1-4m-b 诊断前缀
+- `inputbar relayout h=old->new why=grow|settext|settext+1 anim=`（≤20，同原因 0.3 s 内一条）、`inputbar relayout dump before: | after:`（一次）、`inputbar emoji keep via=last (grow wide)`（一次）
+- `plus menu kb wait ms= ok=0|1 why=tap|fallback-<why>|retry`（≤20）
+- `top pill drift via=center|frame|transform|anim|layer x= want=`、`bottom pill drift via=… x= want=`（每个原因一行，每颗 ≤10）
+- `bottom pill fit text= w= textW= lbl= lblSup=`（每个字一次）、`bottom pill fit text= w= lbl= was= via=layout|tick|place`（每个字第一次被按回宽时）、`bottom pill hide nofade req=`（≤3）、`edge pill btn hooks layout= tf=`（装不上时）
+- `photo picker offset … why= grid=<类>`；nogrid 时 `photo picker tree top= kids= pres= views=<cls:WxH，≤8>`（≤2）
+
+### 0.1-4m-b 风险
+- UITextView `setText:` 全局钩（只多一次开关判断 + 找输入栏）；每次程序改字重排两次底栏玻璃。
+- 键盘开着点 ⊕ 菜单项多 ~0.3 s（等键盘收好）；键盘没发 DidHide 时等满 0.5 s。
+- 每帧守卫：抓着的两颗胶囊上微信的位置 / 尺寸动画会被删掉（宽度变化的动画直接跳到终值）；守卫只看 x，竖直方向不管。父视图在动（`via=layer`）只记不修。
+- 底部收起改成原地淡出：若微信收起时不淡 alpha，会原地停 0.7 s 再瞬间挪走（`bottom pill hide nofade`）。
+- UIButton `layoutSubviews` / `setTransform:` 加了钩子（第一次抓胶囊时装，只多一次指针比较）。
+- 照片：窗口兜底层若找到不相干的大列表（跳过了弹出它的那棵），会把它滚到底。

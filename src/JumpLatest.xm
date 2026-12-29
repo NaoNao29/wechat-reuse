@@ -141,6 +141,8 @@ static BOOL gEdgeHiding[2] = {NO, NO};
 static BOOL gEdgeOwnSet = NO;
 static BOOL WCGEdgeHiding(int slot) { return slot >= 0 && slot < 2 && gEdgeHiding[slot]; }
 static void WCGEdgeReset(int slot) { if (slot < 0 || slot > 1) return; gEdgeReqFor[slot] = NULL; gEdgeReqValid[slot] = NO; gEdgeHiding[slot] = NO; }
+static void WCGEdgeGuardStart(void);   // 0.1-4m-b 第 3 / 4 项（下面）
+static BOOL WCGEdgeInner(UIView *p, int slot, NSString *why);
 static void *gWCGStackPillRaw = NULL;          // 只做指针比较（不解引用）
 static __weak UIView *gWCGStackPill = nil, *gWCGStackRoot = nil;
 static CGRect gWCGStackTarget;                 // vc.view 坐标
@@ -432,6 +434,16 @@ static CGRect WCGJumpPillPlace(UIViewController *vc, UIView *p, CGFloat right, C
     CGPoint c = p.center;
     if (fabs(c.x - wc.x) > 0.5 || fabs(c.y - wc.y) > 0.5) p.center = wc;
     WCGStackLog(ti, tw, fpt, hooked);
+    if (hooked) {   // 0.1-4m-b 第 4 项：里面的标签按新宽排好、每帧核对
+        @try {
+            WCGEdgeInner(p, 1, @"place");
+            UILabel *fl = WCGStackTextLabel(p);
+            NSString *ft = fl.text ?: @"-";
+            WCGDiagOnChange([NSString stringWithFormat:@"bottom pill fit %@", ft], [NSString stringWithFormat:@"bottom pill fit text=%@ w=%.0f textW=%.0f lbl=%@ lblSup=%@", ft, z.width, tw,
+                fl ? NSStringFromCGRect([fl.superview convertRect:fl.frame toView:p]) : @"-", fl.superview == p ? @"pill" : (fl ? NSStringFromClass(object_getClass(fl.superview)) : @"-")]);
+            WCGEdgeGuardStart();
+        } @catch (__unused NSException *e) {}
+    }
     static BOOL hitLogged = NO;   // 0.1-4：一次：放好后点胶囊中心会落到谁（不是胶囊 / 它里面 = 还被挡着）
     if (!hitLogged && hooked && iv.window) {
         hitLogged = YES;
@@ -773,7 +785,7 @@ static BOOL WCGTopHooksInstall(BOOL button) {
 // 0.1-4 第 5 项：改成通用的「抓着的容器」钩子：顶部（slot 0，gWCGTopCRaw）和底部「N条新消息」（slot 1，gWCGStackCRaw）共用。
 //   类表最多 3 个类（底部容器不是 MMEdgeTipsView 时再装它的类）；和已装的类有父子关系的不装（免得调原实现时绕回自己）；只装微信自己的类（类名不以 UI 开头）。
 //   调原实现：从 self 的真实类往上找第一个装过的类，加上去的方法 = 现查那个类父类的实现，钩上去的 = 记下的原实现。
-typedef struct { Class cls; IMP imp[5]; BOOL add[5]; } WCGContHookCls;   // 0 center 1 bounds 2 frame 3 pointInside 4 hitTest
+typedef struct { Class cls; IMP imp[6]; BOOL add[6]; } WCGContHookCls;   // 0 center 1 bounds 2 frame 3 pointInside 4 hitTest 5 setTransform（0.1-4m-b）
 static WCGContHookCls gWCGContCls[3];
 static int gWCGContClsN = 0;
 static IMP WCGContOrig(id self, int i, SEL s) {
@@ -810,11 +822,33 @@ static void WCGEdgeHideSeqLog(UIView *ct, int slot, CGPoint req) {
         });
     }
 }
+// 0.1-4m-b 第 4 项：底部收起不再送到右边外面（录屏：往左 / 往中间滑再消失）：位置钉住，等微信自己的 alpha 淡出；
+//   0.7 s 后容器 / 胶囊还看得见（微信只靠挪走来藏）→ 按它最后要的中心直接放（不带动画，走原实现）。`bottom pill hide nofade`（≤3）
+static CGPoint gEdgeLastReq1;
+static NSUInteger gEdgeNoFadeGen = 0;
+static void WCGEdgeHideNoFadeCheck(UIView *ct) {
+    static CFTimeInterval lastAt = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - lastAt < 0.2) return;   // 一段收起只排一次
+    lastAt = now;
+    NSUInteger g = ++gEdgeNoFadeGen;
+    __weak UIView *wc = ct;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *c = wc;
+        if (g != gEdgeNoFadeGen || !c || !c.window || !gEdgeHiding[1] || (__bridge void *)c != gWCGStackCRaw) return;
+        UIView *p = gWCGStackPill;
+        BOOL vis = !c.hidden && c.alpha >= 0.01 && (!p || (p.superview == c && !p.hidden && p.alpha >= 0.01));
+        if (!vis) return;
+        static int n = 0;
+        if (n++ < 3) WCGDiagLog([NSString stringWithFormat:@"bottom pill hide nofade req=%@", NSStringFromCGPoint(gEdgeLastReq1)]);
+        @try { ((void (*)(id, SEL, CGPoint))WCGContOrig(c, 0, @selector(setCenter:)))(c, @selector(setCenter:), gEdgeLastReq1); } @catch (__unused NSException *e) {}
+    });
+}
 // 0.1-4g 第 8 项：微信要把容器挪到 req（容器父视图坐标）：返回实际给的中心
 static CGPoint WCGEdgeFilter(int slot, UIView *self, CGPoint req, CGPoint want, CGSize z) {
     if (slot < 0 || slot > 1) return want;
     if (gEdgeReqFor[slot] != (__bridge void *)self) { gEdgeReqFor[slot] = (__bridge void *)self; gEdgeReqValid[slot] = NO; gEdgeHiding[slot] = NO; }
-    if (gEdgeOwnSet) return gEdgeHiding[slot] ? self.center : want;
+    if (gEdgeOwnSet) return (gEdgeHiding[slot] && slot == 0) ? self.center : want;   // 0.1-4m-b：底部收起时也照钉
     BOOL anim = [UIView inheritedAnimationDuration] > 0.01;
     BOOL off = WCGTopOffscreen(self, req, z);
     CGFloat prev = gEdgeReqX[slot];
@@ -831,6 +865,7 @@ static CGPoint WCGEdgeFilter(int slot, UIView *self, CGPoint req, CGPoint want, 
         WCGDiagOnChange([NSString stringWithFormat:@"edge tip hide start who=%d", slot], [NSString stringWithFormat:@"edge tip hide start who=%@ off=%d anim=%d dx=%.0f", slot == 0 ? @"top" : @"bottom", off, anim, hadPrev ? req.x - prev : 0]);
     }
     if (!gEdgeHiding[slot]) return want;
+    if (slot == 1) { gEdgeLastReq1 = req; WCGEdgeHideNoFadeCheck(self); return want; }   // 0.1-4m-b 第 4 项：底部收起时位置不动，只让微信的淡出走（没淡出 = 0.7 s 后按它要的挪走）
     UIWindow *w = self.window;
     CGFloat W = w ? w.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
     UIView *sup = self.superview;
@@ -863,6 +898,14 @@ static void WCGContSetFrame(UIView *self, SEL _cmd, CGRect f) {
         }
     } @catch (__unused NSException *e) {} }
     ((void (*)(id, SEL, CGRect))WCGContOrig(self, 2, _cmd))(self, _cmd, f); }
+// 0.1-4m-b 第 3 / 4 项：抓着的容器不让微信用 transform 平移（缩放 / 旋转部分照旧给它，我们只去掉 tx / ty）
+static void WCGEdgeDriftLog(int slot, NSString *via, CGFloat x, CGFloat want);
+static void WCGContSetTransform(UIView *self, SEL _cmd, CGAffineTransform t) {
+    int sl = WCGContSlot(self);
+    if (sl >= 0 && !gEdgeOwnSet && (fabs(t.tx) > 0.5 || fabs(t.ty) > 0.5)) { @try {
+        if (WCGContWant(sl, self, NULL, NULL)) { CGRect r = [self convertRect:self.bounds toView:nil]; WCGEdgeDriftLog(sl, @"transform", CGRectGetMinX(r) + t.tx, CGRectGetMinX(r)); t.tx = 0; t.ty = 0; }
+    } @catch (__unused NSException *e) {} }
+    ((void (*)(id, SEL, CGAffineTransform))WCGContOrig(self, 5, _cmd))(self, _cmd, t); }
 static UIView *WCGContHeldBtn(UIView *self, CGPoint pt) {   // 抓着的按钮，点在它框里（容器坐标）
     int sl = WCGContSlot(self);
     UIView *b = sl == 0 ? gWCGTopPill : sl == 1 ? gWCGStackPill : nil;
@@ -898,12 +941,12 @@ static BOOL WCGContHooksInstall(Class cls, NSString *who) {
     }
     WCGContHookCls *e = &gWCGContCls[gWCGContClsN];
     e->cls = cls;
-    SEL ss[5] = { @selector(setCenter:), @selector(setBounds:), @selector(setFrame:), @selector(pointInside:withEvent:), @selector(hitTest:withEvent:) };
-    IMP rr[5] = { (IMP)WCGContSetCenter, (IMP)WCGContSetBounds, (IMP)WCGContSetFrame, (IMP)WCGContPointInside, (IMP)WCGContHitTest };
+    SEL ss[6] = { @selector(setCenter:), @selector(setBounds:), @selector(setFrame:), @selector(pointInside:withEvent:), @selector(hitTest:withEvent:), @selector(setTransform:) };
+    IMP rr[6] = { (IMP)WCGContSetCenter, (IMP)WCGContSetBounds, (IMP)WCGContSetFrame, (IMP)WCGContPointInside, (IMP)WCGContHitTest, (IMP)WCGContSetTransform };
     NSMutableString *how = [NSMutableString string];
     BOOL ok = YES;
     gWCGContClsN++;   // 先占位：装的过程中这些方法就可能被调到
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         NSString *h = nil;
         e->imp[i] = WCGHookOwnOrAdd(cls, ss[i], rr[i], &h);
         e->add[i] = [h isEqualToString:@"add"];
@@ -1058,6 +1101,7 @@ static void WCGTopPillUpdate(UIViewController *vc, BOOL force) {
     if (fabs(b.size.width - z.width) > 0.5 || fabs(b.size.height - z.height) > 0.5) { b.size = z; p.bounds = b; }
     CGPoint c = p.center;
     if (fabs(c.x - wc.x) > 0.5 || fabs(c.y - wc.y) > 0.5) p.center = wc;
+    if (hooked) { @try { WCGEdgeGuardStart(); } @catch (__unused NSException *e) {} }   // 0.1-4m-b 第 3 项
     // 0.1-3d：位置日志限流（变了才记；最多 1 行/秒，拖滑杆时停 0.5 秒再补最后一行）
     static NSString *last = nil, *pend = nil;
     static CFTimeInterval lastAt = 0;
@@ -1106,6 +1150,210 @@ void WCGTopPillRefresh(void) {
             }
         } @catch (__unused NSException *e) {}
     });
+}
+
+// ================= 0.1-4m-b 第 3 / 4 项：右边两颗「N条新消息」胶囊每帧核对屏幕上的真实位置 =================
+// 设备诊断：顶部胶囊滚动时左 / 中间跳几帧再回右边，环里没有一条 `top pill fix via=`（不是走钩着的 setCenter / setFrame）；
+//   底部胶囊拿到了宽（pill stack w=133 textW=79）屏幕上仍是「1条新…」（微信自己的 MMUILabel 还是 65 宽）、点了 / 收起时往左滑到中间再消失。
+// 现在：抓着、看得见（模型 alpha 或呈现层 opacity）时一个 CADisplayLink（common modes，滚动中也跑）每帧：
+//   • 胶囊里面：显示字的标签宽 ≥ 字宽、和箭头一起在新宽里居中，铺满的背景子视图跟着宽（WCGEdgeInner；胶囊 layoutSubviews 之后也做一次 = 按住微信的排法）；
+//   • 位置：胶囊呈现层（presentationLayer，往上转到窗口）左右中线 vs 目标（聊天页呈现层转过去）差 > 1.5pt →
+//     删微信加在抓着的胶囊 / 容器上的 position / bounds 动画（anim）、去掉 transform 平移（transform）、模型中心 / 尺寸不对重钉（center / frame），都不是 = 父视图在动（layer，只记）。
+//   • 顶部正在收（送到右边外面）不管；底部收起时照样钉住 x（只让 alpha 淡出）。
+//   • 抓着的胶囊 setTransform:（UIButton 上加的钩子，只认这两个指针）去掉平移。
+//   日志：每个原因一行 `top|bottom pill drift via=center|frame|transform|anim|layer x= want=`（每颗 ≤10）、`bottom pill fit text= w= lbl=`（每个字一次）。
+static char kWCGEdgeTWKey;   // 胶囊上：@[字, 字宽]
+static int gEdgeDriftN[2] = {0, 0};
+static NSMutableSet *gEdgeDriftSeen = nil;
+static void WCGEdgeDriftLog(int slot, NSString *via, CGFloat x, CGFloat want) {
+    if (slot < 0 || slot > 1 || gEdgeDriftN[slot] >= 10) return;
+    if (!gEdgeDriftSeen) gEdgeDriftSeen = [NSMutableSet set];
+    NSString *k = [NSString stringWithFormat:@"%d|%@", slot, via];
+    if ([gEdgeDriftSeen containsObject:k]) return;
+    [gEdgeDriftSeen addObject:k];
+    gEdgeDriftN[slot]++;
+    WCGDiagLog([NSString stringWithFormat:@"%@ pill drift via=%@ x=%.0f want=%.0f", slot == 0 ? @"top" : @"bottom", via, x, want]);
+}
+static CGFloat WCGEdgeTextW(UIView *p, UILabel *l) {
+    NSString *t = l.attributedText.length ? l.attributedText.string : l.text;
+    if (!t.length || !l.font) return 0;
+    NSArray *c = objc_getAssociatedObject(p, &kWCGEdgeTWKey);
+    if ([c[0] isEqual:t] && fabs([c[2] doubleValue] - l.font.pointSize) < 0.01) return [c[1] doubleValue];
+    CGFloat tw = 0;
+    if (l.attributedText.length) {
+        NSMutableAttributedString *ma = [l.attributedText mutableCopy];
+        [ma addAttribute:NSFontAttributeName value:l.font range:NSMakeRange(0, ma.length)];
+        tw = ceil([ma boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, 200) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.width);
+    } else tw = ceil([t boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, 200) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName: l.font} context:nil].size.width);
+    objc_setAssociatedObject(p, &kWCGEdgeTWKey, @[t, @(tw), @(l.font.pointSize)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return tw;
+}
+static BOOL gEdgeInnerBusy = NO;
+// 胶囊里面按住：返回有没有改
+static BOOL WCGEdgeInner(UIView *p, int slot, NSString *why) {
+    if (!p || gEdgeInnerBusy) return NO;
+    UILabel *l = WCGStackTextLabel(p);
+    if (!l || ([p isKindOfClass:[UIButton class]] && l == ((UIButton *)p).titleLabel)) return NO;   // 按钮自己的标题：UIButton 自己排
+    CGFloat tw = WCGEdgeTextW(p, l);
+    if (tw <= 0) return NO;
+    BOOL ch = NO;
+    gEdgeInnerBusy = YES;
+    @try {
+        if (l.numberOfLines != 1) l.numberOfLines = 1;
+        if (l.lineBreakMode != NSLineBreakByClipping) l.lineBreakMode = NSLineBreakByClipping;
+        if (l.adjustsFontSizeToFitWidth) l.adjustsFontSizeToFitWidth = NO;
+        UIView *icon = WCGStackIconView(p, l);
+        CGFloat W = p.bounds.size.width, H = p.bounds.size.height;
+        CGFloat iw = icon ? icon.bounds.size.width : 0, gap = iw > 0 ? 6 : 0;
+        CGFloat x0 = round((W - (tw + iw + gap)) / 2.0);
+        CGRect lr = [l.superview convertRect:l.frame toView:p];
+        CGRect ir = icon ? [icon.superview convertRect:icon.frame toView:p] : CGRectZero;
+        BOOL iconLeft = icon && CGRectGetMidX(ir) < CGRectGetMidX(lr);
+        CGFloat lh = lr.size.height > 1 ? lr.size.height : H;
+        CGRect wl = CGRectMake(iconLeft ? x0 + iw + gap : x0, round((H - lh) / 2.0), MAX(tw, 1), lh);
+        BOOL narrow = lr.size.width < tw - 0.5;
+        if (narrow || fabs(lr.origin.x - wl.origin.x) > 0.5 || fabs(lr.size.width - wl.size.width) > 0.5) {
+            CGRect nf = [p convertRect:wl toView:l.superview];
+            nf.size = wl.size;
+            l.frame = nf; ch = YES;
+            if (narrow && slot == 1) {
+                NSString *k = [NSString stringWithFormat:@"bottom pill fit hold %@", l.text ?: @"-"];
+                WCGDiagOnChange(k, [NSString stringWithFormat:@"bottom pill fit text=%@ w=%.0f lbl=%@ was=%@ via=%@", l.text ?: @"-", W, NSStringFromCGRect(wl), NSStringFromCGRect(lr), why]);
+            }
+        }
+        if (icon) {
+            CGRect wi = CGRectMake(iconLeft ? x0 : x0 + tw + gap, round((H - ir.size.height) / 2.0), ir.size.width, ir.size.height);
+            if (fabs(ir.origin.x - wi.origin.x) > 0.5 || fabs(ir.origin.y - wi.origin.y) > 0.5) { CGRect nf = [p convertRect:wi toView:icon.superview]; nf.size = wi.size; icon.frame = nf; ch = YES; }
+        }
+        for (UIView *c in p.subviews) {   // 微信铺满的背景（UIVisualEffectView 等，左上 0、满高、比胶囊窄）跟着宽
+            if (c == l || c == icon || c.hidden || c.tag == kWCGTagPillGlass) continue;
+            CGRect f = c.frame;
+            if (fabs(f.origin.x) < 0.5 && fabs(f.origin.y) < 0.5 && fabs(f.size.height - H) < 0.5 && f.size.width < W - 0.5 && f.size.width >= W * 0.6) { f.size.width = W; c.frame = f; ch = YES; }
+        }
+    } @catch (__unused NSException *e) {}
+    gEdgeInnerBusy = NO;
+    return ch;
+}
+static IMP gEdgeBtnLayoutOrig = NULL, gEdgeBtnTfOrig = NULL;
+static int WCGEdgePillSlot(UIView *v) {
+    void *r = (__bridge void *)v;
+    if (r && r == gWCGTopRaw) return 0;
+    if (r && r == gWCGStackPillRaw) return 1;
+    return -1;
+}
+static void WCGEdgeBtnLayout(UIView *self, SEL _cmd) {
+    ((void (*)(id, SEL))gEdgeBtnLayoutOrig)(self, _cmd);
+    int sl = WCGEdgePillSlot(self);
+    if (sl >= 0) { @try { WCGEdgeInner(self, sl, @"layout"); } @catch (__unused NSException *e) {} }
+}
+static void WCGEdgeBtnSetTransform(UIView *self, SEL _cmd, CGAffineTransform t) {
+    int sl = WCGEdgePillSlot(self);
+    if (sl >= 0 && !gEdgeOwnSet && (fabs(t.tx) > 0.5 || fabs(t.ty) > 0.5)) { @try {
+        CGRect r = [self convertRect:self.bounds toView:nil];
+        WCGEdgeDriftLog(sl, @"transform", CGRectGetMinX(r) + t.tx, CGRectGetMinX(r));
+        t.tx = 0; t.ty = 0;
+    } @catch (__unused NSException *e) {} }
+    ((void (*)(id, SEL, CGAffineTransform))gEdgeBtnTfOrig)(self, _cmd, t);
+}
+static void WCGEdgeBtnHooksInstall(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    NSString *h1 = nil, *h2 = nil;
+    gEdgeBtnLayoutOrig = WCGHookOwnOrAdd([UIButton class], @selector(layoutSubviews), (IMP)WCGEdgeBtnLayout, &h1);
+    gEdgeBtnTfOrig = WCGHookOwnOrAdd([UIButton class], @selector(setTransform:), (IMP)WCGEdgeBtnSetTransform, &h2);
+    if (!gEdgeBtnLayoutOrig || !gEdgeBtnTfOrig) WCGDiagLog([NSString stringWithFormat:@"edge pill btn hooks layout=%@ tf=%@", h1 ?: @"-", h2 ?: @"-"]);
+}
+static BOOL WCGEdgeShown(UIView *x, UIView *root) {   // 模型 alpha 0 但呈现层还在淡出 = 仍算看得见
+    if (!x.window || !root.window) return NO;
+    for (UIView *y = x; y && y != root; y = y.superview) {
+        if (y.hidden) return NO;
+        if (y.alpha < 0.01) { CALayer *pl = y.layer.presentationLayer; if (!pl || pl.opacity < 0.01) return NO; }
+    }
+    return YES;
+}
+static CGRect WCGEdgePresRect(CALayer *l, CGRect r) {
+    CALayer *pl = l.presentationLayer ?: l;
+    @try { return [pl convertRect:r toLayer:nil]; } @catch (__unused NSException *e) { return CGRectNull; }
+}
+static NSString *WCGEdgeStripAnims(UIView *v, BOOL withTf) {
+    if (!v) return nil;
+    NSString *via = nil;
+    for (NSString *k in [v.layer.animationKeys copy]) {
+        CAAnimation *a = [v.layer animationForKey:k];
+        NSString *kp = [a isKindOfClass:[CAPropertyAnimation class]] ? ((CAPropertyAnimation *)a).keyPath : nil;
+        if (!kp || [k hasPrefix:@"wcg"]) continue;
+        BOOL pos = [kp hasPrefix:@"position"] || [kp hasPrefix:@"bounds"];
+        BOOL tf = withTf && [kp hasPrefix:@"transform"];
+        if (pos || tf) { [v.layer removeAnimationForKey:k]; via = @"anim"; }
+    }
+    return via;
+}
+static BOOL WCGEdgeGuardSlot(int slot) {
+    void *raw = slot == 0 ? gWCGTopRaw : gWCGStackPillRaw;
+    UIView *p = slot == 0 ? gWCGTopPill : gWCGStackPill, *root = slot == 0 ? gWCGTopRoot : gWCGStackRoot;
+    if (!raw || !p || (__bridge void *)p != raw || !root.window || !WCGEdgeShown(p, root)) return NO;
+    BOOL cmove = slot == 0 ? (gWCGTopCRaw && gWCGTopCMove) : (gWCGStackCRaw && gWCGStackCMove);
+    UIView *ct = cmove ? (slot == 0 ? gWCGTopCont : gWCGStackCont) : nil;
+    if (ct && p.superview != ct) ct = nil;
+    if (slot == 0 && WCGEdgeHiding(0)) return YES;   // 顶部收起：我们送它到右边外面，不管
+    if (slot == 1 && WCGEdgeHiding(1) && ct && WCGTopOffscreen(ct, ct.center, ct.bounds.size)) return YES;   // 底部没淡出、按微信的挪走了
+    WCGEdgeInner(p, slot, @"tick");
+    CGRect t = slot == 0 ? gWCGTopTarget : gWCGStackTarget;
+    CGRect pr = WCGEdgePresRect(p.layer, p.bounds), wr = WCGEdgePresRect(root.layer, t);
+    if (CGRectIsNull(pr) || CGRectIsNull(wr)) return YES;
+    CGFloat dx = CGRectGetMidX(pr) - CGRectGetMidX(wr);
+    if (fabs(dx) <= 1.5) return YES;
+    NSString *via = nil;
+    // ① 动画（position / bounds；transform 有平移时也删）
+    BOOL tfT = fabs(p.transform.tx) > 0.5 || (ct && fabs(ct.transform.tx) > 0.5);
+    NSString *a1 = WCGEdgeStripAnims(p, YES), *a2 = WCGEdgeStripAnims(ct, YES);
+    if (a1 || a2) via = @"anim";
+    // ② transform 平移
+    if (tfT) {
+        gEdgeOwnSet = YES;
+        CGAffineTransform x = p.transform; if (fabs(x.tx) > 0.5 || fabs(x.ty) > 0.5) { x.tx = 0; x.ty = 0; p.transform = x; }
+        if (ct) { CGAffineTransform y = ct.transform; if (fabs(y.tx) > 0.5 || fabs(y.ty) > 0.5) { y.tx = 0; y.ty = 0; ct.transform = y; } }
+        gEdgeOwnSet = NO;
+        if (!via) via = @"transform";
+    }
+    // ③ 模型中心 / 尺寸（容器先，胶囊后）
+    gEdgeOwnSet = YES;
+    @try {
+        CGPoint wc; CGSize wz;
+        if (ct && (slot == 0 ? WCGTopCWant(ct, &wc, &wz) : WCGStackCWant(ct, &wc, &wz))) {
+            CGRect cb = ct.bounds;
+            if (fabs(cb.size.width - wz.width) > 0.5 || fabs(cb.size.height - wz.height) > 0.5) { cb.size = wz; ct.bounds = cb; if (!via) via = @"frame"; }
+            if (fabs(ct.center.x - wc.x) > 0.5 || fabs(ct.center.y - wc.y) > 0.5) { ct.center = wc; if (!via) via = @"center"; }
+        }
+        if (slot == 0 ? WCGTopWant(p, &wc, &wz) : WCGStackWant(p, &wc, &wz)) {
+            CGRect pb = p.bounds;
+            if (fabs(pb.size.width - wz.width) > 0.5 || fabs(pb.size.height - wz.height) > 0.5) { pb.size = wz; p.bounds = pb; if (!via) via = @"frame"; }
+            if (fabs(p.center.x - wc.x) > 0.5 || fabs(p.center.y - wc.y) > 0.5) { p.center = wc; if (!via) via = @"center"; }
+        }
+    } @catch (__unused NSException *e) {}
+    gEdgeOwnSet = NO;
+    WCGEdgeDriftLog(slot, via ?: @"layer", CGRectGetMinX(pr), CGRectGetMinX(wr));
+    return YES;
+}
+@interface WCGEdgeGuard : NSObject
+@property (nonatomic, strong) CADisplayLink *dl;
+@end
+@implementation WCGEdgeGuard
+- (void)tick:(CADisplayLink *)l {
+    BOOL any = NO;
+    for (int s = 0; s < 2; s++) { @try { if (WCGEdgeGuardSlot(s)) any = YES; } @catch (__unused NSException *e) {} }
+    if (!any) { [l invalidate]; self.dl = nil; }
+}
+@end
+static WCGEdgeGuard *gEdgeGuard = nil;
+static void WCGEdgeGuardStart(void) {
+    WCGEdgeBtnHooksInstall();
+    if (!gEdgeGuard) gEdgeGuard = [WCGEdgeGuard new];
+    if (gEdgeGuard.dl) return;
+    CADisplayLink *dl = [CADisplayLink displayLinkWithTarget:gEdgeGuard selector:@selector(tick:)];
+    [dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    gEdgeGuard.dl = dl;
 }
 
 static UIViewController *WCGJumpVCOfMarked(UIView *v) {

@@ -862,7 +862,16 @@ static BOOL WCGPMCoverOn(UIWindow *w) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMCoverWatch(gen, 30); });   // ≤ 1.5 秒
     return YES;
 }
+static BOOL WCGPMKbWaitThen(UIView *tool, NSString *why, void (^then)(void));
+static void WCGPMFallback0(UIView *tool, NSString *title, CFTimeInterval t0, NSString *why);
 static void WCGPMFallback(UIView *tool, NSString *title, CFTimeInterval t0, NSString *why) {
+    if (!tool.window) return;
+    // 0.1-4m-b 第 2 项：所有兜底入口（直接调 / 序号没反应后也走这里）键盘开着 → 先收好（等完不再判断，不会循环）
+    __weak UIView *wt0 = tool;
+    if (WCGPMKbWaitThen(tool, [@"fallback-" stringByAppendingString:why ?: @"-"], ^{ UIView *t = wt0; if (t.window) WCGPMFallback0(t, title, t0, why); })) return;
+    WCGPMFallback0(tool, title, t0, why);
+}
+static void WCGPMFallback0(UIView *tool, NSString *title, CFTimeInterval t0, NSString *why) {
     if (!tool.window) return;
     WCGDiagOnChange([NSString stringWithFormat:@"plus fallback title=%@ why=%@", title, why], nil);
     if (WCGPMLiveItem(tool, title)) { WCGPMFireTitle(tool, title, t0, @"live"); return; }   // 读过的活项：不用开面板
@@ -1080,15 +1089,78 @@ static void WCGPMSavApiDump(void) {
     WCGPMRunTitle(tool, title, t0);
 }
 @end
+// ================= 0.1-4m-b 第 2 项：键盘开着点 ⊕ 菜单项 → 先收键盘、等收好再走原来那条路 =================
+// 设备诊断：键盘开着（tvInset bottom=414）每次点「照片」都是 `plus fallback harvest ok=0 mode=sync collapsed=0` → `cover off why=idle`，什么都不开
+//   （原生面板开 / 收在键盘开着时收不起来）；键盘收着同一条路 `harvest ok=1` → `react=1`。直接调的固定方法名（文件 / 拍摄）键盘开着也 react=1：不动。
+// 现在：兜底 / 序号 / 活项这几条路点之前键盘看得见（键盘通知记的状态，或输入框是第一响应者且输入栏离窗口底 > 120pt）→ 聊天页 endEditing:，
+//   等 UIKeyboardDidHideNotification（最多 0.5 s）→ 再走和键盘收着时完全一样的路。读面板仍 ok=0 collapsed=0 且当时键盘开着 → 收键盘后再试一次（每次点一次）。
+//   `plus menu kb wait ms= ok= why=`（≤20）
+static BOOL gPMKbShown = NO;
+static NSUInteger gPMKbHideSeq = 0;
+static BOOL gPMKbWaiting = NO;
+static NSUInteger gPMTapSeq = 0, gPMKbRetryTap = 0;
+static void WCGPMKbObserve(void) {
+    static dispatch_once_t o;
+    dispatch_once(&o, ^{
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { gPMKbShown = YES; }];
+        [nc addObserverForName:UIKeyboardDidHideNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { gPMKbShown = NO; gPMKbHideSeq++; }];
+    });
+}
+static BOOL WCGPMKbUp(UIView *tool) {
+    WCGPMKbObserve();
+    if (!tool.window) return NO;
+    UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
+    UITextView *input = [chat isKindOfClass:[UIViewController class]] ? WCGFindInputTextView(chat) : nil;
+    if (!input.isFirstResponder || !input.superview) return NO;   // 键盘通知的状态只在输入框是第一响应者时才算（防通知漏掉卡在 YES）
+    if (gPMKbShown) return YES;
+    CGRect tr = [input.superview convertRect:input.frame toView:nil];   // MMInputToolView 本身是整屏高：看输入框文字视图离窗口底多远
+    return CGRectGetMaxY(tr) < tool.window.bounds.size.height - 150;
+}
+static void WCGPMKbWaitPoll(__weak UIView *wtool, NSUInteger seq, CFTimeInterval t0, NSString *why, void (^then)(void)) {
+    UIView *tool = wtool;
+    BOOL ok = gPMKbHideSeq != seq;
+    double ms = (CACurrentMediaTime() - t0) * 1000;
+    if (!ok && ms < 500 && tool.window) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMKbWaitPoll(wtool, seq, t0, why, then); });
+        return;
+    }
+    gPMKbWaiting = NO;
+    static int n = 0;
+    if (n++ < 20) WCGDiagLog([NSString stringWithFormat:@"plus menu kb wait ms=%.0f ok=%d why=%@", ms, ok, why]);
+    if (!tool.window) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { then(); } @catch (NSException *e) { WCGPMFallbackLog([NSString stringWithFormat:@"kbwait EXC %@", e.reason]); } });   // 下一拍：微信收键盘的排版跑完
+}
+// 键盘看得见 → 收起并等收好再 then()，返回 YES；看不见 → 返回 NO（调用方照常走）
+static BOOL WCGPMKbWaitThen(UIView *tool, NSString *why, void (^then)(void)) {
+    if (!WCGPMKbUp(tool)) return NO;
+    if (gPMKbWaiting) return YES;   // 正在等：这一下吞掉
+    gPMKbWaiting = YES;
+    NSUInteger seq = gPMKbHideSeq;
+    UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
+    UIView *root = [chat isKindOfClass:[UIViewController class]] && chat.isViewLoaded ? chat.view : tool.window;
+    @try { [root endEditing:YES]; } @catch (__unused NSException *e) {}
+    CFTimeInterval t0 = CACurrentMediaTime();
+    __weak UIView *wt = tool;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGPMKbWaitPoll(wt, seq, t0, why, then); });
+    return YES;
+}
+static void WCGPMRunTitleRest(UIView *tool, NSString *title, CFTimeInterval t0, NSString *sel);
 // 0.1-4i：点菜单项后的那段单独拿出来（我们的菜单 / 系统菜单共用）
 static void WCGPMRunTitle(UIView *tool, NSString *title, CFTimeInterval t0) {
     if (!tool.window || !title.length) return;
+    gPMTapSeq++;
     // 0.1-4h 第 7 项：有固定方法名 = 直接调微信（没反应过的标题除外）；否则 / 没这个方法 = 兜底
     NSString *sel = WCGPMDirectSel(title);
     if (sel && ![gPMNoReact containsObject:title]) {
         if ([tool respondsToSelector:NSSelectorFromString(sel)]) { WCGPMDirect(tool, title, sel, t0); return; }
         WCGDiagOnChange([NSString stringWithFormat:@"plus direct title=%@ sel=%@ missing", title, sel], nil);
     }
+    __weak UIView *wt0 = tool;
+    if (WCGPMKbWaitThen(tool, @"tap", ^{ UIView *t = wt0; if (t.window) WCGPMRunTitleRest(t, title, t0, sel); })) return;   // 0.1-4m-b 第 2 项
+    WCGPMRunTitleRest(tool, title, t0, sel);
+}
+static void WCGPMRunTitleRest(UIView *tool, NSString *title, CFTimeInterval t0, NSString *sel) {
     if (WCGPMIndexTry(tool, title, t0)) return;   // 0.1-4i 第 7 项
     if (WCGPMLiveItem(tool, title)) { WCGPMFireTitle(tool, title, t0, @"live"); return; }
     // 等菜单收起动画播完再截图盖住（不然截图里菜单定格在半透明）
@@ -1156,6 +1228,7 @@ static CGRect WCGPMSourceGlassRect(UIView *plus, UIView *root, CGRect pr) {
     return CGRectMake(CGRectGetMidX(pr) - side / 2.0, CGRectGetMidY(pr) - side / 2.0, side, side);
 }
 static void WCGPMShow(UIView *tool, UIView *plus, CFTimeInterval t0) {
+    WCGPMKbObserve();   // 0.1-4m-b 第 2 项：菜单弹出时就开始记键盘状态
     WCGPMDismiss(NO);
     if (gPMFusionOv) [gPMFusionOv removeFromSuperview];   // 0.1-4f：上一个还在收起动画里：马上拿掉（换回裁剪 / 容器），这次才能再融合
     UIViewController *chat = [tool respondsToSelector:@selector(baseMsgContentViewController)] ? [(MMInputToolView *)tool baseMsgContentViewController] : nil;
@@ -1514,7 +1587,19 @@ static BOOL WCGPMHarvestStep(UIView *tool, id sender, UIView *plus, BOOL kbUp, N
         BOOL collapsed = !WCGPMPanelShown(wpan);
         WCGDiagOnChange([NSString stringWithFormat:@"plus menu harvest n=%lu pages=%ld kind=%@ panel=%@ collapsed=%d", (unsigned long)items.count, (long)pages, kind, pcls, collapsed], nil);
         WCGPMLockedLog(collapsed, [NSString stringWithFormat:@"mode=%@ n=%lu collapsed=%d", mode, (unsigned long)items.count, collapsed]);
-        if (!collapsed) { WCGPMFallbackLog(@"collapse failed"); gPMTable = nil; gPMSuppressScroll = NO; gPMLockTool = nil; gPMBusy = NO; gPMThenTitle = nil; WCGPMRestorePanels(); return; }   // 收不起来：面板就留着（= 微信原样）
+        if (!collapsed) {   // 收不起来：面板就留着（= 微信原样）
+            NSString *then = gPMThenTitle; CFTimeInterval tt0 = gPMThenT0;
+            WCGPMFallbackLog(@"collapse failed"); gPMTable = nil; gPMSuppressScroll = NO; gPMLockTool = nil; gPMBusy = NO; gPMThenTitle = nil; WCGPMRestorePanels();
+            // 0.1-4m-b 第 2 项：当时键盘开着 → 收好键盘后再试一次（每次点一次）：面板读到的活项还在就直接触发，否则重走兜底
+            UIView *t1 = wt;
+            if (then.length && t1.window && gPMKbRetryTap != gPMTapSeq && (kbUp || WCGPMKbUp(t1))) {
+                gPMKbRetryTap = gPMTapSeq;
+                __weak UIView *wt1 = t1;
+                void (^retry)(void) = ^{ UIView *t = wt1; if (!t.window) return; if (WCGPMLiveItem(t, then)) WCGPMFireTitle(t, then, tt0, @"kbretry"); else WCGPMFallback(t, then, tt0, @"kbretry"); };
+                if (!WCGPMKbWaitThen(t1, @"retry", retry)) retry();
+            }
+            return;
+        }
         WCGPMHarvestDone(gPMThenTitle, wt);
     });
     return YES;
