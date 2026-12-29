@@ -555,6 +555,8 @@ static CGRect WCGInMsgLayout(UIView *tool, UIView *voice, UIView *emoji, UIView 
 static char kWCGInG2OneKey;    // 输入栏上：@[一行时输入框高, 文字视图 y, 文字视图高]
 static char kWCGInG2StKey;     // 输入栏上：NSMutableDictionary {d, rSet, rBase, row(weak box), gH, tH}
 static char kWCGInG2ObsKey;    // 文字视图上：装过文字变化通知
+static char kWCGInG2RowYKey;   // 0.1-4m-c 第 2 项：输入栏上：一行、我们没加高时按钮行容器在父视图里的 y（正常底位）
+static int gWCGInShrinkLogN = 0;
 static CGFloat WCGInG2Num(UIView *v, NSString *sn) {
     SEL s = NSSelectorFromString(sn);
     Method m = v ? class_getInstanceMethod([v class], s) : NULL;
@@ -721,8 +723,15 @@ static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
     // 微信的底：现在的值是我们设的 → 用记着的底；不是 → 微信改过，以现在的为底
     CGRect curR = R.frame;
     WCGWeakBox *rb = st[@"row"];
-    BOOL rOurs = rb.view == R && st[@"rSet"] && CGRectEqualToRect(curR, [st[@"rSet"] CGRectValue]);
+    BOOL rSame = rb.view == R && st[@"rSet"] && st[@"rBase"];
+    CGRect rSetOld = rSame ? [st[@"rSet"] CGRectValue] : CGRectZero;
+    BOOL rOurs = rSame && CGRectEqualToRect(curR, rSetOld);
     CGRect rBase = rOurs ? [st[@"rBase"] CGRectValue] : curR;
+    // 0.1-4m-c 第 2 项：设备诊断 cc9cb6fe3f51 发完多行字 `chat input grow v3 bar={{0, -26}, …}` 一直 y=-26，`inputbar relayout h=179->118->98->77->57->40`：
+    //   微信改高时沿用了我们上移过的 y，我们又把它当成微信的底 → 上移量留在那里，缩回一行后整行高 26pt。
+    //   微信只改了尺寸、y 还是我们设的 → 底的 y 用我们记着的（去掉我们的上移）；下面再按一行时的正常 y 兜底。
+    NSString *yWhy = rOurs ? @"ours" : @"wechat";
+    if (!rOurs && rSame && fabs(curR.origin.y - rSetOld.origin.y) < 0.5) { rBase.origin.y = [st[@"rBase"] CGRectValue].origin.y; yWhy = @"undo"; }
     CGFloat gCur = grow.frame.size.height, tCur = tv.frame.size.height;
     BOOL gOurs = st[@"gH"] && fabs(gCur - [st[@"gH"] doubleValue]) < 0.5;
     CGFloat gBase = gOurs ? gCur - dOld : gCur;
@@ -744,6 +753,28 @@ static void WCGInGrowV2(UIView *tool, UIView *grow, UIView *emoji) {
     want = round(MAX(40, MIN(want, oneH + 4 * lineH)));
     CGFloat d = MAX(0, want - gBase);
     if (d <= 4.5) d = 0;   // 0.1-2i 第 5 项：微信自己长到位了（差 ≤ 4）就不再加
+    // 0.1-4m-c 第 2 项：回到一行（微信的输入框高 ≈ 一行高）= 上移 0、按钮行回正常底位（一行时记下的 y；没记过且是负的 = 0）
+    {
+        BOOL oneLine = lines <= 1 && fabs(gBase - oneH) <= 4;
+        NSNumber *oneY = objc_getAssociatedObject(tool, &kWCGInG2RowYKey);
+        if (oneLine && d < 0.5 && dOld < 0.5 && rBase.origin.y > -0.5 && (!oneY || fabs(oneY.doubleValue - rBase.origin.y) > 0.5)) {
+            oneY = @(rBase.origin.y);
+            objc_setAssociatedObject(tool, &kWCGInG2RowYKey, oneY, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        CGFloat normY = oneY ? oneY.doubleValue : 0;
+        if (d > 0.5 || dOld > 0.5) st[@"taint"] = @YES;   // 我们上移过：之后微信的 y 可能沿用了我们的上移（引用条等微信自己的负 y 没上移过就不碰）
+        if (oneLine && d < 0.5 && [st[@"taint"] boolValue]) {
+            if (fabs(rBase.origin.y - normY) > 0.5 && (oneY || rBase.origin.y < -0.5)) { rBase.origin.y = normY; yWhy = @"one"; }
+            [st removeObjectForKey:@"taint"];
+        }
+        CGFloat gLast = st[@"gLast"] ? [st[@"gLast"] doubleValue] : gCur;
+        BOOL shrink = gCur < gLast - 0.5;
+        st[@"gLast"] = @(gCur);
+        if ((shrink || [yWhy isEqualToString:@"one"]) && gWCGInShrinkLogN < 20) {
+            gWCGInShrinkLogN++;
+            WCGDiagLog([NSString stringWithFormat:@"inputbar shrink h=%.0f->%.0f bar=%.0f,%.0f->%.0f,%.0f d=%.0f why=%@", gLast, gCur, curR.origin.y, curR.size.height, rBase.origin.y - d, rBase.size.height + d, d, yWhy]);
+        }
+    }
     // 容器往上长 d（底边不动）
     CGRect wantR = CGRectMake(rBase.origin.x, rBase.origin.y - d, rBase.size.width, rBase.size.height + d);
     if (!CGRectEqualToRect(R.frame, wantR)) R.frame = wantR;

@@ -12,7 +12,11 @@ static __weak UIView *gWCGMenuTargetView = nil;   // 0.1-4e：长按的那条消
 static CGRect gWCGMenuTargetLocal = {{0, 0}, {0, 0}};
 static void WCGMsgMenuReanchor(UIView *cv);
 static char kWCGMsgMorphUntilKey;   // 0.1-4k 第 3 项
+static char kWCGMsgMorphFinKey;     // 0.1-4m-c 第 1a 项：长出来的终点（面板 frame）
+static char kWCGMsgMorphCsKey;      // 0.1-4m-c 第 1a 项：长出来前先藏起来、还没开始淡入的菜单项（开始动画时清掉）
+static NSUInteger gWCGMsgOpenGen = 0;   // 0.1-4m-c 第 1a 项：第几次打开（setTargetRect / didMoveToWindow / setMenuVisible:YES）
 static void (^gWCGMsgCloseFinish)(void) = nil;
+static void (^gWCGMsgCloseCancel)(void) = nil;   // 0.1-4m-c 第 1a 项：新一次打开 = 取消正在缩回的那段（只换回样子，不真关菜单）
 static BOOL WCGMsgMorphBusy(UIView *cv) { NSNumber *u = cv ? objc_getAssociatedObject(cv, &kWCGMsgMorphUntilKey) : nil; return u && CACurrentMediaTime() < u.doubleValue; }
 static void WCGMsgMorphSetBusy(UIView *cv, CFTimeInterval dur) { if (cv) objc_setAssociatedObject(cv, &kWCGMsgMorphUntilKey, dur > 0 ? @(CACurrentMediaTime() + dur) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
 static char kWCGMenuTintKey;
@@ -653,6 +657,7 @@ static BOOL WCGMsgMenuMorphOpen(MMMenuContentView *cv) {
     NSArray *cs = WCGMsgMenuMorphContent(cv, glass, tn);
     BOOL clip = cv.clipsToBounds;
     WCGMsgMorphSetBusy(cv, 0.8);
+    objc_setAssociatedObject(cv, &kWCGMsgMorphFinKey, [NSValue valueWithCGRect:fin], OBJC_ASSOCIATION_RETAIN_NONATOMIC);   // 0.1-4m-c：看门狗直接放到终点用
     [UIView performWithoutAnimation:^{
         [glass.layer removeAllAnimations]; [tn.layer removeAllAnimations];
         cv.clipsToBounds = NO;
@@ -661,9 +666,11 @@ static BOOL WCGMsgMenuMorphOpen(MMMenuContentView *cv) {
         for (UIView *x in cs) x.alpha = 0;
         [glass layoutIfNeeded];
     }];
+    objc_setAssociatedObject(cv, &kWCGMsgMorphCsKey, cs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak MMMenuContentView *wc = cv; __weak UIView *wg = glass, *wt = tn;
     dispatch_async(dispatch_get_main_queue(), ^{   // 起点那一帧先提交
         MMMenuContentView *c = wc; UIView *g = wg, *t = wt;
+        if (c) objc_setAssociatedObject(c, &kWCGMsgMorphCsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!c.window || !g) {
             [UIView performWithoutAnimation:^{ g.frame = fin; g.layer.cornerRadius = finR; t.frame = fin; t.layer.cornerRadius = finR; for (UIView *x in cs) x.alpha = 1; }];
             WCGMsgMorphSetBusy(c, 0); c.clipsToBounds = clip;
@@ -698,11 +705,9 @@ static BOOL WCGMsgMenuMorphClose(MMMenuContentView *cv, void (^finishOrig)(void)
     cv.userInteractionEnabled = NO;
     cv.clipsToBounds = NO;
     __block BOOL done = NO;
+    NSUInteger openGen = gWCGMsgOpenGen;   // 0.1-4m-c 第 1a 项：关的途中有新的打开（gen 变了）= 不再真关（不然把新菜单关掉）
     __weak MMMenuContentView *wc = cv; __weak UIView *wg = glass, *wt = tn;
-    void (^fin)(void) = ^{
-        if (done) return;
-        done = YES;
-        gWCGMsgCloseFinish = nil;
+    void (^restore)(void) = ^{
         MMMenuContentView *c = wc; UIView *g = wg, *t = wt;
         [UIView performWithoutAnimation:^{
             [g.layer removeAllAnimations]; [t.layer removeAllAnimations];
@@ -712,8 +717,23 @@ static BOOL WCGMsgMenuMorphClose(MMMenuContentView *cv, void (^finishOrig)(void)
         WCGMsgMorphSetBusy(c, 0);
         c.userInteractionEnabled = YES;
         c.clipsToBounds = clip;
-        finishOrig();
-        [c setNeedsLayout];
+    };
+    void (^fin)(void) = ^{
+        if (done) return;
+        done = YES;
+        gWCGMsgCloseFinish = nil; gWCGMsgCloseCancel = nil;
+        restore();
+        if (openGen == gWCGMsgOpenGen) finishOrig();
+        else WCGDiagOnChange(@"msg menu close stale skip", nil);
+        [wc setNeedsLayout];
+    };
+    gWCGMsgCloseCancel = ^{
+        if (done) return;
+        done = YES;
+        gWCGMsgCloseFinish = nil; gWCGMsgCloseCancel = nil;
+        restore();
+        MMMenuContentView *c = wc;
+        [c setNeedsLayout]; [c layoutIfNeeded];   // 玻璃回到面板位置（不再 busy），新一次长出来按这个当终点
     };
     gWCGMsgCloseFinish = fin;
     [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{ for (UIView *x in cs) x.alpha = 0; } completion:nil];
@@ -729,6 +749,85 @@ static BOOL WCGMsgMenuMorphClose(MMMenuContentView *cv, void (^finishOrig)(void)
     WCGDiagOnChange([NSString stringWithFormat:@"msg menu morph close to=%@", have ? @"bubble" : @"fade"], nil);
     return YES;
 }
+// ================= 0.1-4m-c 第 1a 项：消息菜单打开看门狗 + 每次打开复位 =================
+// 设备诊断 cc9cb6fe3f51（0.1-4m-b）：失败的那次 `msg menu glass items=5` 之后菜单一直看不见，只进了文字选择。环里 morph / spring 那几行是「每进程一次」，
+//   看不出那次有没有长出来；所有诊断里都没有 `msg menu anim visible=1`：微信打开菜单不走 setMenuVisible:YES animated:，我们原来「缩回途中又开 = 先关完」那段
+//   从来没机会跑 → 上一次缩回（0.36–0.7 s）还没完时又长按，缩回完成时调原方法 setMenuVisible:NO 把刚弹出的新菜单关掉（看得到的根因，代码里能对上）。
+// 现在：setTargetRect:inView:（每次长按都调）/ 菜单内容视图进窗口 / setMenuVisible:YES 都算「新一次打开」（1 秒内没关过的算同一次）：
+//   gen+1、正在缩回的那段只换回样子不真关（缩回完成时 gen 变了也不真关）、卡住的不接触摸复位；0.15 s 后看门狗：菜单看得见但还藏着
+//   （长出来前藏起来的菜单项没开始淡入 / 内容视图透明 / 有 transform / 玻璃透明 / 不接触摸）→ 不带动画直接放到终点。
+//   `msg menu show via=morph|spring|watchdog|plain|none ms= [fix=] [win=]`（≤20）
+static CFTimeInterval gWCGMsgOpenAt = 0, gWCGMsgClosedAt = 0;
+static int gWCGMsgShowLogN = 0;
+static NSUInteger gWCGMsgShowLoggedGen = 0;
+static void WCGMsgMenuShowLog(NSString *via, NSString *extra) {
+    if (gWCGMsgShowLogN >= 20 || gWCGMsgShowLoggedGen == gWCGMsgOpenGen) return;
+    gWCGMsgShowLoggedGen = gWCGMsgOpenGen;
+    gWCGMsgShowLogN++;
+    WCGDiagLog([NSString stringWithFormat:@"msg menu show via=%@ ms=%.0f%@", via, gWCGMsgOpenAt > 0 ? (CACurrentMediaTime() - gWCGMsgOpenAt) * 1000 : -1, extra ?: @""]);
+}
+static BOOL WCGMsgMenuCVShown(UIView *cv) {
+    UIWindow *w = cv.window;
+    return w && !w.hidden && w.alpha > 0.01 && !cv.hidden;
+}
+// 放到终点；返回改了什么（空 = 本来就好好的）
+static NSString *WCGMsgMenuForceShown(MMMenuContentView *cv) {
+    NSMutableArray *fix = [NSMutableArray array];
+    UIView *glass = objc_getAssociatedObject(cv, &kWCGMenuGlassKey), *tint = objc_getAssociatedObject(cv, &kWCGMenuTintKey);
+    NSArray *pend = objc_getAssociatedObject(cv, &kWCGMsgMorphCsKey);
+    NSValue *finV = objc_getAssociatedObject(cv, &kWCGMsgMorphFinKey);
+    [UIView performWithoutAnimation:^{
+        if (pend) {
+            objc_setAssociatedObject(cv, &kWCGMsgMorphCsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            for (UIView *x in pend) { [x.layer removeAllAnimations]; x.alpha = 1; }
+            if (finV && glass.superview == cv) {
+                CGRect fin = finV.CGRectValue;
+                [glass.layer removeAllAnimations]; glass.frame = fin;
+                if (tint.superview == cv) { [tint.layer removeAllAnimations]; tint.frame = fin; }
+            }
+            [fix addObject:@"items"];
+        }
+        if (cv.alpha < 0.99) { cv.alpha = 1; [fix addObject:@"alpha"]; }
+        if (!CGAffineTransformIsIdentity(cv.transform)) { cv.transform = CGAffineTransformIdentity; [fix addObject:@"tf"]; }
+        if ([cv.layer animationForKey:@"wcg.spring"] && fix.count) { [cv.layer removeAnimationForKey:@"wcg.spring"]; [cv.layer removeAnimationForKey:@"wcg.spring.op"]; }
+        if (glass.superview == cv && glass.alpha < 0.99) { [glass.layer removeAllAnimations]; glass.alpha = 1; [fix addObject:@"glass"]; }
+        if (!cv.userInteractionEnabled) { cv.userInteractionEnabled = YES; [fix addObject:@"ui"]; }
+    }];
+    if (fix.count) { WCGMsgMorphSetBusy(cv, 0); [cv setNeedsLayout]; }
+    return [fix componentsJoinedByString:@","];
+}
+static void WCGMsgMenuWatchdog(NSUInteger gen, int left) {
+    if (gen != gWCGMsgOpenGen || gWCGMsgCloseFinish || gWCGMsgClosedAt > gWCGMsgOpenAt) return;   // 已经在关 / 关过了：不管
+    MMMenuContentView *cv = gWCGMenuCV;
+    if (!cv || !WCGMsgMenuCVShown(cv)) {
+        if (left > 0) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ WCGMsgMenuWatchdog(gen, left - 1); }); return; }
+        WCGMsgMenuShowLog(@"none", [NSString stringWithFormat:@" win=%@%@", cv.window ? NSStringFromClass([cv.window class]) : @"-", cv.window.hidden ? @"(h)" : @""]);
+        return;
+    }
+    NSString *fix = nil;
+    @try { fix = WCGMsgMenuForceShown(cv); } @catch (__unused NSException *e) { fix = @"exc"; }
+    if (fix.length) { gWCGMsgShowLoggedGen = 0; WCGMsgMenuShowLog(@"watchdog", [NSString stringWithFormat:@" fix=%@", fix]); }
+    else WCGMsgMenuShowLog(@"plain", nil);
+}
+// 0.1-4m-c 第 1c 项（JumpLatest 每帧守卫读）：消息菜单看得见，或 0.8 s 内刚长按过（setTargetRect）
+BOOL WCGMsgMenuActive(void) {
+    if (gWCGMenuTargetAt > 0 && [NSDate timeIntervalSinceReferenceDate] - gWCGMenuTargetAt < 0.8) return YES;
+    MMMenuContentView *cv = gWCGMenuCV;
+    return cv && cv.alpha > 0.01 && WCGMsgMenuCVShown(cv);
+}
+static void WCGMsgMenuNewOpen(NSString *why) {
+    if (!WCGMenuSpringEnabled()) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (gWCGMsgOpenAt > 0 && now - gWCGMsgOpenAt < 1.0 && gWCGMsgClosedAt < gWCGMsgOpenAt) return;   // 同一次打开（长按 → 进窗口）
+    gWCGMsgOpenGen++;
+    gWCGMsgOpenAt = now;
+    if (gWCGMsgCloseCancel) { void (^c)(void) = gWCGMsgCloseCancel; @try { c(); } @catch (__unused NSException *e) {} }
+    gWCGMsgCloseCancel = nil; gWCGMsgCloseFinish = nil;
+    MMMenuContentView *cv = gWCGMenuCV;
+    if (cv && !cv.userInteractionEnabled && !WCGMsgMorphBusy(cv)) cv.userInteractionEnabled = YES;   // 卡住的复位
+    NSUInteger gen = gWCGMsgOpenGen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { WCGMsgMenuWatchdog(gen, 5); } @catch (__unused NSException *e) {} });
+}
 static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
     if (!cv || !cv.window || !WCGMenuSpringEnabled() || cv.bounds.size.width < 10) return;
     NSNumber *at = objc_getAssociatedObject(cv, &kWCGMenuSpringAtKey);
@@ -741,6 +840,7 @@ static void WCGMsgMenuSpringOnce(MMMenuContentView *cv, NSString *phase) {
     BOOL morph = NO;
     @try { morph = WCGMsgMenuMorphOpen(cv); } @catch (__unused NSException *e) { morph = NO; }   // 0.1-4k 第 3 项：玻璃从气泡长出来
     if (!morph) WCGGrowLayerShow(cv, src);   // 从长按的消息朝菜单那条边长出来
+    WCGMsgMenuShowLog(morph ? @"morph" : @"spring", nil);   // 0.1-4m-c 第 1a 项
     @try { WCGMsgMenuSrcProxy(cv); } @catch (__unused NSException *e) {}
     WCGDiagOnChange([NSString stringWithFormat:@"msg menu spring phase=%@", phase], nil);
     WCGDiagOnChange(@"menu morph type=msg", [NSString stringWithFormat:@"menu morph type=msg container=0 anchor=%@ src=%@ win=%@", anchor, NSStringFromCGRect(src), NSStringFromCGRect([cv convertRect:src toView:nil])]);
@@ -787,6 +887,8 @@ static void WCGMenuWillMoveToWindow(UIView *self, SEL _cmd, UIWindow *w) {
 static void WCGMenuDidMoveToWindow(UIView *self, SEL _cmd) {
     if (gWCGMenuDidMoveOrig) ((void (*)(id, SEL))gWCGMenuDidMoveOrig)(self, _cmd);
     if (!self.window || !WCGMenuSpringEnabled()) return;
+    gWCGMenuCV = (MMMenuContentView *)self;
+    @try { WCGMsgMenuNewOpen(@"didMove"); } @catch (__unused NSException *e) {}   // 0.1-4m-c 第 1a 项
     __weak MMMenuContentView *wv = (MMMenuContentView *)self;
     dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGMsgMenuSpringOnce(wv, @"didMove"); } @catch (__unused NSException *e) {} });
 }
@@ -1046,6 +1148,7 @@ static void WCGMenuWindowHooks(void) {
             gWCGMenuTargetAt = [NSDate timeIntervalSinceReferenceDate];
         }
         gWCGMenuShiftApplied = 0;
+        WCGMsgMenuNewOpen(@"target");   // 0.1-4m-c 第 1a 项：每次长按 = 新一次打开
     } @catch (__unused NSException *e) {}
     %orig;
 }
@@ -1056,18 +1159,21 @@ static void WCGMenuWindowHooks(void) {
     if (!spring) { %orig; return; }
     MMMenuContentView *cv = gWCGMenuCV;
     if (visible) {
-        if (gWCGMsgCloseFinish) { void (^f)(void) = gWCGMsgCloseFinish; gWCGMsgCloseFinish = nil; f(); }   // 0.1-4k 第 3 项：缩回途中又开 = 先关完
+        @try { WCGMsgMenuNewOpen(@"visible"); } @catch (__unused NSException *e) {}   // 0.1-4m-c：缩回途中又开 = 取消缩回（不真关）
         WCGMenuWindowHooks();
         %orig(visible, NO);
         if (cv.window && cv.bounds.size.width >= 10) { @try { WCGMsgMenuSpringOnce(cv, @"visible"); } @catch (__unused NSException *e) {} }
         else { __weak MMMenuContentView *wv = cv; dispatch_async(dispatch_get_main_queue(), ^{ @try { WCGMsgMenuSpringOnce(wv, @"visible+1"); } @catch (__unused NSException *e) {} }); }
         return;
     }
+    // 0.1-4m-c 第 1a 项：长按新消息时微信可能先关旧菜单（刚 setTargetRect 0.1 s 内）：这是打开的一部分，不做缩回动画（不然缩回完成时把新菜单关掉）
+    if (gWCGMsgOpenAt > 0 && CACurrentMediaTime() - gWCGMsgOpenAt < 0.1 && !gWCGMsgCloseFinish) { WCGDiagOnChange(@"msg menu hide in-open skip morph", nil); %orig(visible, NO); return; }
+    gWCGMsgClosedAt = CACurrentMediaTime();   // 0.1-4m-c
     if (gWCGMsgCloseFinish) return;   // 0.1-4k 第 3 项：正在缩回，完了会真关
     BOOL shown = cv.window && !cv.window.hidden && cv.alpha > 0.01;
     if (shown && animated) {
         BOOL took = NO;
-        @try { took = WCGMsgMenuMorphClose(cv, ^{ %orig(NO, NO); }); } @catch (__unused NSException *e) { took = NO; gWCGMsgCloseFinish = nil; }
+        @try { took = WCGMsgMenuMorphClose(cv, ^{ %orig(NO, NO); }); } @catch (__unused NSException *e) { took = NO; gWCGMsgCloseFinish = nil; gWCGMsgCloseCancel = nil; }
         if (took) return;
         @try { WCGMsgMenuGhostOut(cv); } @catch (__unused NSException *e) {}
     }

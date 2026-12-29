@@ -1341,12 +1341,22 @@ static BOOL WCGEdgeGuardSlot(int slot) {
 @end
 @implementation WCGEdgeGuard
 - (void)tick:(CADisplayLink *)l {
+    // 0.1-4m-c 第 1c 项：消息菜单开着 / 刚长按（长按手势进行中）时这一帧什么都不做（不删动画、不挪胶囊）
+    BOOL menu = NO;
+    @try { menu = WCGMsgMenuActive(); } @catch (__unused NSException *e) { menu = NO; }
+    if (menu) return;
     BOOL any = NO;
     for (int s = 0; s < 2; s++) { @try { if (WCGEdgeGuardSlot(s)) any = YES; } @catch (__unused NSException *e) {} }
     if (!any) { [l invalidate]; self.dl = nil; }
 }
 @end
 static WCGEdgeGuard *gEdgeGuard = nil;
+// 0.1-4m-c 第 1c 项：聊天页要离开（ChatGlass viewWillDisappear: 调）→ 每帧守卫停掉（回来时胶囊重摆会再开）
+void WCGEdgeGuardStop(void) {
+    if (!gEdgeGuard.dl) return;
+    [gEdgeGuard.dl invalidate];
+    gEdgeGuard.dl = nil;
+}
 static void WCGEdgeGuardStart(void) {
     WCGEdgeBtnHooksInstall();
     if (!gEdgeGuard) gEdgeGuard = [WCGEdgeGuard new];

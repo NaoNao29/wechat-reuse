@@ -537,6 +537,8 @@ void WCGChatInputGlassStripIfStale(UIView *tool);
 void WCGChatInputGlassApplyEx(UIView *tool, NSString *forcedGate);
 void WCGInputBarGrowHeightChanged(UIView *grow, CGFloat oldH, CGFloat newH);   // 0.1-4o 第 2 项（SearchChatEmbed.xm）：输入框高度变了 → 底栏玻璃重排
 void WCGInputBarTextSet(UIView *tv);                                            // 0.1-4o 第 2 项：输入框文字被程序改（发送清空 / 粘贴）→ 重排
+BOOL WCGMsgMenuActive(void);   // 0.1-4m-c 第 1c 项（Menu.xm）：消息菜单开着 / 刚长按
+void WCGEdgeGuardStop(void);   // 0.1-4m-c 第 1c 项（JumpLatest.xm）：聊天页离开 → 胶囊每帧守卫停
 void WCGChatInputGlassHook(UIView *tool);
 BOOL WCGSearchLocateEmbed(void);
 BOOL WCGSearchIsMediaViewer(UIViewController *vc);

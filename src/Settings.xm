@@ -2509,10 +2509,23 @@ static UIViewController *WCGTwoFingerTopVC(UIWindow *w) {
     @try { WCGPushSettingsPage(top); } @catch (NSException *e) { WCGDiagLog([NSString stringWithFormat:@"two finger panel EXC %@", e.reason]); }
 }
 @end
+// 0.1-4m-c 第 1b 项：只装在 app 的主窗口上（诊断：每次长按消息都装到新的 MMMenuWindow 上 ×3）。主窗口 = app 代理的 window；
+//   拿不到时 = 普通层级、有根控制器、类名不带 Menu / Keyboard / TextEffects、不是 _ 开头的那个。同一个窗口只装一次（关联对象）。
+static UIWindow *WCGTwoFingerMainWindow(void) {
+    UIWindow *w = nil;
+    @try {
+        id<UIApplicationDelegate> d = [UIApplication sharedApplication].delegate;
+        if ([d respondsToSelector:@selector(window)]) w = [d window];
+    } @catch (__unused NSException *e) { w = nil; }
+    return [w isKindOfClass:[UIWindow class]] ? w : nil;
+}
 static BOOL WCGTwoFingerWindowOK(UIWindow *w) {
     if (![w isKindOfClass:[UIWindow class]]) return NO;
+    UIWindow *main = WCGTwoFingerMainWindow();
+    if (main) return w == main;
     NSString *cn = NSStringFromClass([w class]);
-    return !([cn containsString:@"Keyboard"] || [cn containsString:@"TextEffects"] || [cn hasPrefix:@"_"]);
+    if ([cn containsString:@"Keyboard"] || [cn containsString:@"TextEffects"] || [cn containsString:@"Menu"] || [cn hasPrefix:@"_"]) return NO;
+    return w.windowLevel == UIWindowLevelNormal && w.rootViewController != nil;
 }
 static NSArray<UIWindow *> *WCGTwoFingerWindows(void) {
     NSMutableArray *ws = [NSMutableArray array];
@@ -2541,6 +2554,7 @@ void WCGTwoFingerRefresh(void) {
     int n = 0, rm = 0;
     for (UIWindow *w in WCGTwoFingerWindows()) {
         UIGestureRecognizer *g = objc_getAssociatedObject(w, &kWCGTwoFingerKey);
+        if (on && g && !WCGTwoFingerWindowOK(w)) { [w removeGestureRecognizer:g]; objc_setAssociatedObject(w, &kWCGTwoFingerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); rm++; continue; }   // 0.1-4m-c：不是主窗口的拿掉
         if (on) { if (WCGTwoFingerInstall(w)) n++; }
         else if (g) { [w removeGestureRecognizer:g]; objc_setAssociatedObject(w, &kWCGTwoFingerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); rm++; }
     }

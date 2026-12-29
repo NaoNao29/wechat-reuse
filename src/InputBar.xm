@@ -929,8 +929,13 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 // 同一个输入框反复进出窗口也不会重复装）。
 // 聊天输入框那条老路（MMInputToolView 的 didMoveToWindow）留着，
 // 两条路装的是同一个管理器，不会冲突。
+// 0.1-4m-c 第 1c 项：全局 UITextView setText: 钩子收窄：第一句只比指针（聊天输入框的文字视图，MMGrowTextView 排版时记下），不是它 = 只调原方法
+static void *gWCGChatInputTVRaw = NULL;
+static __weak UITextView *gWCGChatInputTV = nil;
+static void *gWCGChatInputGrowRaw = NULL;
 %hook UITextView
 - (void)setText:(NSString *)text {
+    if ((__bridge void *)self != gWCGChatInputTVRaw) { %orig; return; }
     %orig;
     if (WCGChatGlassEnabled()) { @try { WCGInputBarTextSet(self); } @catch (__unused NSException *e) {} }   // 0.1-4o 第 2 项：发送清空 / 程序改字没有打字通知
 }
@@ -1110,6 +1115,15 @@ static BOOL WCGIsInsideInputToolView(UIView *view) {
         UIView *dictationIcon = nil;
         @try { dictationIcon = [self valueForKey:@"_dictationIcon"]; } @catch (__unused NSException *e) {}
         WCGClearDictationIconBackground(dictationIcon);
+    } @catch (__unused NSException *e) {}
+    @try {   // 0.1-4m-c 第 1c 项：记下聊天输入框的文字视图（setText: 钩子只认它）
+        UITextView *ctv = gWCGChatInputTV;
+        if ((__bridge void *)self != gWCGChatInputGrowRaw || !ctv || ![ctv isDescendantOfView:self]) {
+            if (WCGIsInsideInputToolView(self)) {
+                UITextView *tv = WCGFindTextViewInView(self);
+                if (tv) { gWCGChatInputGrowRaw = (__bridge void *)self; gWCGChatInputTV = tv; gWCGChatInputTVRaw = (__bridge void *)tv; }
+            }
+        }
     } @catch (__unused NSException *e) {}
     @try {   // 0.1-4o 第 2 项：高度变了（发送后缩回一行、粘贴、删字）→ 底栏玻璃跟着重排（同一个调用 = 同一个动画块）
         CGFloat h = self.bounds.size.height;

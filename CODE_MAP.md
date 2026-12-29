@@ -1482,3 +1482,28 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 底部收起改成原地淡出：若微信收起时不淡 alpha，会原地停 0.7 s 再瞬间挪走（`bottom pill hide nofade`）。
 - UIButton `layoutSubviews` / `setTransform:` 加了钩子（第一次抓胶囊时装，只多一次指针比较）。
 - 照片：窗口兜底层若找到不相干的大列表（跳过了弹出它的那棵），会把它滚到底。
+
+## 0.1-4m-c（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4m-b `8b8d879`）
+依据：设备录屏（长按消息先卡、后来只进文字选择、不出菜单）；设备诊断 `WCGlow-0.1-4-diag-cc9cb6fe3f51`（0.1-4m-b）：失败那次 `msg menu glass items=5` 后没有 morph 行、`two finger panel install n=1 win=MMMenuWindow` ×3；所有诊断里都没有 `msg menu anim visible=1`（微信打开菜单不走 setMenuVisible:YES animated:）；发完多行字 `chat input grow v3 bar={{0, -26}, …}` 在 `inputbar relayout h=179->118->98->77->57->40` 期间一直 y=-26；⊕→照片能开但慢。没有新文件、新键、新 tag、新开关；收窄 0.1-4m-b 的全局钩子，不加新的全局钩子。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1a | 消息菜单：根因（代码里对得上）= 微信打开菜单不走 setMenuVisible:YES，原来「缩回途中又开 = 先关完」从来没跑 → 上一次缩回（0.36–0.7 s）没完时又长按，缩回完成时调原方法 setMenuVisible:NO 把新菜单关掉。现在 setTargetRect:inView: / 菜单内容视图进窗口 / setMenuVisible:YES 都算「新一次打开」（1 s 内没关过算同一次）→ gen+1、正在缩回的那段只换回样子不真关（缩回完成时 gen 变了也不真关）、卡住的不接触摸复位；刚 setTargetRect 0.1 s 内的 setMenuVisible:NO（打开的一部分）不做缩回动画；0.15 s 看门狗（菜单还没看得见每 0.1 s 再看，≤5 次）：看得见但还藏着（长出来前藏起来的菜单项没开始淡入 / 内容视图透明 / transform / 玻璃透明 / 不接触摸）→ 不带动画放到终点（玻璃到面板 frame） | src/Menu.xm `WCGMsgMenuNewOpen` / `WCGMsgMenuWatchdog` / `WCGMsgMenuForceShown` / `gWCGMsgCloseCancel` / `gWCGMsgOpenGen`、`WCGMsgMenuMorphClose`、`setMenuVisible:animated:`、`setTargetRect:inView:`、`WCGMenuDidMoveToWindow` | 中高（关掉新菜单那条对得上；items=5 本身没看到特殊路径） |
+| 1b | 双指长按面板（tag 67）只装在 app 主窗口（app 代理的 window；拿不到 = 普通层级、有根控制器、类名不带 Menu / Keyboard / TextEffects）；刷新时别的窗口上装过的拿掉；同一窗口只装一次 | src/Settings.xm `WCGTwoFingerMainWindow` / `WCGTwoFingerWindowOK` / `WCGTwoFingerRefresh` | 高 |
+| 1c | UITextView `setText:` 第一句比指针（聊天输入框文字视图，MMGrowTextView 排版时记下 `gWCGChatInputTVRaw`），不是 = 只调原方法；UIButton `layoutSubviews` / `setTransform:` 本来就先比两颗胶囊指针（没改）；胶囊每帧守卫：消息菜单看得见或 0.8 s 内刚长按（`WCGMsgMenuActive`）这一帧什么都不做，聊天页 viewWillDisappear 停掉（`WCGEdgeGuardStop`，胶囊重摆时再开），看不见胶囊照旧自己停 | src/InputBar.xm、src/JumpLatest.xm `WCGEdgeGuard tick` / `WCGEdgeGuardStop`、src/ChatGlass.xm `WCGCGHookWillDisappear`、src/Menu.xm `WCGMsgMenuActive` | 高 |
+| 2 | 底栏发完多行字整行高：根因 = 微信改按钮行高时沿用了我们上移过的 y，我们又把它当微信的底。现在：微信只改了尺寸、y 还是我们设的 → 底 y 用记着的（去掉上移，why=undo）；我们上移过之后回到一行（微信输入框高 ≈ 一行高、d=0）→ y = 一行时记下的正常 y（`kWCGInG2RowYKey`，没记过且是负的 = 0，why=one）；引用条等微信自己的负 y（我们没上移过）不碰。setText 重排走同一段，不会再套旧偏移 | src/SearchChatEmbed.xm `WCGInGrowV2` | 中高（中间几行的过渡仍可能沿用微信那次的 y；回到一行一定归位） |
+| 3 | ⊕→照片：键盘开着 = `[UIView performWithoutAnimation:]` 包住 endEditing:、下一拍就走（不等 DidHide）；等 DidHide（≤0.5 s）只留给读面板 ok=0（collapse failed）之后那次重试（`WCGPMKbWaitHideThen`，刚不带动画收过也算）；读过的活项换了输入栏实例时，控件还活着、在同一窗口、在这个聊天页里也直接触发；不再等 0.22 s：活项直接触发时我们菜单的收起动画同时播，要截图盖住时把还在收的菜单直接拿掉再截 | src/PlusMenu.xm `WCGPMKbWaitThen` / `WCGPMKbWaitHideThen` / `WCGPMLiveItem` / `WCGPMRunTitleRest` / `WCGPMCoverOn` / `gPMClosingOv` | 中高 |
+
+### 0.1-4m-c 诊断前缀
+- `msg menu show via=morph|spring|watchdog|plain|none ms= [fix=items,alpha,tf,glass,ui] [win=]`（≤20，每次打开一行）、`msg menu close stale skip`、`msg menu hide in-open skip morph`（各一次）
+- `inputbar shrink h=old->new bar=y,h->y,h d= why=ours|wechat|undo|one`（≤20）
+- `plus menu photo ms kb= read= fire= total=`（≤20）、`plus menu kb wait ms= ok=fast|0|1 why=`（≤20）
+- `two finger panel install n=1 win=` 现在只会是主窗口
+
+### 0.1-4m-c 风险
+- 1 秒内没关过的再次 setTargetRect / 进窗口算同一次打开；如果微信在菜单开着时也调 setTargetRect（滚动重定位），1 秒后会多一次看门狗（只记 plain，不改）。
+- 看门狗放到终点时会把内容视图 transform 归零（我们的「贴近消息」本来就用 frame 不用 transform）。
+- 刚长按 0.8 s 内和菜单开着时胶囊每帧守卫不修漂移。
+- 双指长按在主窗口以外（菜单窗口 / 其它浮窗）上不再触发。
+- 底栏：只在我们上移过之后回到一行时按记下的正常 y 归位；若微信一行时本来就不在 y=0 且从没记到过正常 y，负 y 会被当成 0。
+- ⊕：截图兜底那条路不再看到我们菜单的收起动画（直接拿掉）；键盘若不吃 performWithoutAnimation，键盘照常滑下（不再等它）。

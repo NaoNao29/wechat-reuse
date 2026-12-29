@@ -2280,6 +2280,7 @@ static void WCGCGHookWillDisappear(UIViewController *self, SEL _cmd, BOOL animat
     IMP o = WCGCGOrigFor(self, _cmd);
     if (o) ((void (*)(id, SEL, BOOL))o)(self, _cmd, animated);
     @try { WCGSearchEmbedChatWillDisappear(self); } @catch (__unused NSException *e) {}   // 0.1-4m 第 2 项
+    @try { WCGEdgeGuardStop(); } @catch (__unused NSException *e) {}   // 0.1-4m-c 第 1c 项
     // 0.1-1：导航栏是共用的：离开聊天页（返回 / 推下一页）时跟着转场把 alpha 换回去
     @try {
         NSMutableDictionary *sv = objc_getAssociatedObject(self, &kWCGCGVCSavedKey);
