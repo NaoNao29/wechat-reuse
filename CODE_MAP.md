@@ -1528,3 +1528,32 @@ Phase A（A1–A8）+ B2 B3 B4 B5 B7 B8 + 可选三项（设置搜索、导出 /
 - 看门狗会把刚长按后藏着的菜单窗口直接显示；若微信某次长按调了 setTargetRect 但故意不出菜单（vis=0），会被补成显示。
 - 替身用新的玻璃视图，和原菜单玻璃的边缘 / 着色可能略有差别（只在 0.36 s 缩回里）；替身在主窗口（普通层级）上，盖在键盘之下。
 - 关菜单后 MMMenuWindow 立刻藏，菜单里我们的玻璃不再参与缩回。
+
+## 0.1-4m-e（同一版本号：`kWCGPluginVersion` 仍 0.1-4，control 仍 0.14.0；基于 0.1-4m-d `b438db5`）
+依据：设备诊断 `WCGlow-0.1-4-diag-d5fc5a1ef168`（微信 8.0.81(8.0.81.35) 热更新后、iOS 27.0.1）：底栏我们所有的手势都没反应（⊕ 长按开面板、⊕ 左滑清空、⊕ 下滑换行、表情长按搜索、输入框左右滑）。每条 `input touch view=WCGPin_MMUIButton … plusMarked=0`（碰到的 ⊕ 上没有我们的记号）、`press anim down trigger=MMUIButton targets=` 空；没有任何 `plus find` / `plus lp install` / `input audit` / `input swipe gr touch` / `emoji lp` 行；按钮钉成 WCGPin_、挪进可交互玻璃（`glass btn name=plus inter=1 adopted=1 path=ctr`）。只改底栏手势，不动玻璃样子、⊕ 菜单行为、别的开关；没有新文件、新开关、新 tag。
+
+推断的可能原因（设备上没有直接证据，三条一起兜）：① 输入栏自己的 `layoutSubviews` / `didMoveToWindow` / 聊天页 `viewDidAppear` 钩子热更新后没被调到（诊断里底栏玻璃日志都来自聊天页运行时钩子，InputBar.xm 的日志一条都没有）；② ⊕ 挪进玻璃后在深度 7（输入栏 → 容器 → 按钮行 → 玻璃容器 → contentView → 圆玻璃 → contentView → 按钮），旧的 (b)(c)(d) 找法只找到深度 6，(a) 一旦不能用就认错按钮、并把 ⊕ 上的手势拿掉；③ 可交互玻璃 / 别的手势和我们的手势竞争（旧代理没有 shouldRecognizeSimultaneously）。另外旧日志有进程总上限 400 行 / 每进程 12 条 / 环形缓冲，装手势那几行很容易被挤掉。
+
+| # | 改了什么 | 在哪 | 把握 |
+|---|---|---|---|
+| 1 | 强制自愈 `WCGBottomHeal(tool, from)`（不节流）：⊕ 长按 + 左滑（WCGPlusEnsure）、输入框左右滑（WCGInstallInputSwipe）、表情长按（WCGEmojiSearchEnsure force）、⊕ 下滑换行（WCGPlusSwipeNLEnsure force）逐个核对**手势真的挂在现在这个视图上、开着、代理对**，不看旧记号（输入框滑动不再先看 `kWCGInputSwipeInstalledKey`）；缺了重装，换了按钮搬到新的上。调用点：聊天页 viewDidAppear 立刻 / +0.35 / +0.7 秒（WCGInputBarHeal → WCGBottomHeal）；输入栏每个实例**第一次触摸**（`MMInputToolView -hitTest:withEvent:` 新钩子、InputToolContainerView 运行时 hitTest 钩子 `WCGInContHitTest`、边缘返回 `shouldReceiveTouch:` 触摸开始）——hitTest 在手势收集之前，这次触摸就能用；之后碰到 ⊕ / 表情 / 输入框而我们的手势不在 → 再自愈（0.3 秒最多一次）；聊天页玻璃布局 `WCGCGBottomApply` 里 `WCGBottomHealTick`（1 秒最多一次，输入栏自己的钩子没被调到也能装上）。三个 Ensure 改成返回 BOOL（这次真的装了） | src/InputBar.xm `WCGBottomHeal` / `WCGBottomHealTick` / `WCGBottomTouchHeal` / `WCGInputBarHeal` / `MMInputToolView -hitTest:withEvent:` / viewDidAppear；src/SearchChatEmbed.xm `WCGInContHitTest`；src/EdgeBack.xm；src/ChatGlass.xm `WCGCGBottomApply`（只加一行调用）；src/EmojiSearch.xm | 中高（不管是哪条原因，手势缺了都会在第一次触摸前补上；hitTest 里装手势对这次触摸生效是 UIKit 的顺序，设备未验） |
+| 2 | 挪进玻璃的按钮：`WCGBottomInTool(v, tool)` = 是子孙，或原父视图（`WCGGlassAdoptedSup`）在输入栏里且同窗口；`WCGPlusUsable` / `WCGPlusCurOK` / 表情 / 下滑换行的「还在输入栏里」都改用它。`WCGBottomToolOf(v)` = 往上找 → 原父视图往上找 → 手势上记着的输入栏（⊕ 长按 / 左滑 / 下滑换行的处理用它，不再因为按钮不在输入栏下面而 no input bar） | src/InputBar.xm；src/EmojiSearch.xm | 高 |
+| 3 | 认 ⊕ 不靠 target-action：(a) attachmentButton 属性 / 实例变量照旧；(b)(c)(d) 一次遍历深度 6→10、最多 800 个，我们的视图（tag 9431–9480：玻璃容器 / 圆玻璃 / ⤢）不当候选但往里找。玻璃代码认的 ⊕（`WCGGlassBtnRegister` 名字 plus）和我们记的不是同一颗 → 记成提示（输入栏上弱引用），提示那颗在 (a) 右边 > 4pt 或 (a) 不能用就用它（via=g，和玻璃自己的「更靠右就用它」规则一致）；碰到的是玻璃 plus 也记提示。表情按位置找同样深度 10、穿过我们的玻璃，⊕ 的祖先不再整支跳过（只跳过 ⊕ 自己和它里面） | src/InputBar.xm `WCGPlusFind` / `WCGPlusHintGet` / `WCGBottomGlassNamed` / `WCGBottomPlusHintUpdate`；src/EmojiSearch.xm `WCGEmojiFind` | 中 |
+| 4 | 不被挡住：⊕ 长按 / 左滑（WCGPlusHandler）、表情长按（WCGEmojiSearchHandler）、⊕ 下滑换行（WCGEmojiSwipeNLHandler）的 `shouldRecognizeSimultaneouslyWith` = 对方不是 UITapGR 就 YES（点按照旧：长按开始 / 下滑认出时让点按失败，松手不再开面板 / 菜单）；输入框滑动本来全 YES。四个代理 `shouldRequireFailureOf` = NO、`shouldBeRequiredToFailBy` = NO（不让微信 / ⊕ 菜单的点按等我们，点按不变慢）。cancelsTouchesInView 照旧（输入框滑动 NO，⊕ 长按 / 左滑 / 下滑换行 YES）。核对过：WCGPin_ 子类只覆盖 class / setFrame: / setCenter: / setHidden: / setAlpha: / setBackgroundColor: / setBackgroundImage:forState:，不碰手势；挪进 / 放回玻璃是 addSubview，手势跟着视图走；`WCGPlusMenuTapEnsure` / `WCGPMWeChatTaps` 只停用 / 只认 UITapGR 且跳过 kPMTapKey / kWCGPlusR21MarkKey，我们的长按 / 左滑 / 下滑 / 表情长按都不是点按，不会被停用 | src/InputBar.xm；src/EmojiSearch.xm | 中（可交互玻璃自己的手势是否挡人没有设备证据，靠 `bottom gr dump` / `bottom gr lost` 看） |
+| 5 | 手势类：`WCGBottomLPGR`（UILongPressGR 子类）/ `WCGBottomSwipeGR`（UISwipeGR 子类），只多 `wcgKind`（plusLP / plusSW / plusNL / emojiLP / fieldL / fieldR）、按下时刻和触摸；`setState:` 看到开始后被取消、失败时这次触摸上有别的手势正在 Began/Changed/Ended（点按只在长按按了 ≥0.3 s 时算）、或长按按够时间却失败 → `bottom gr lost`。手势上记着输入栏（`WCGBottomGRSetTool`） | src/InputBar.xm；WCG.h | 中（系统内部让手势失败不一定走 setState:，那种情况记不到） |
+
+新的导出：`WCGBottomInTool` / `WCGBottomToolOf` / `WCGBottomGRSetTool` / `WCGBottomFirstLog` / `WCGBottomHeal` / `WCGBottomHealTick` / `WCGBottomTouchHeal`（InputBar.xm）、`WCGEmojiRefOf` / `WCGEmojiIsOurLP` / `WCGEmojiIsOurNL`（EmojiSearch.xm）、`WCGPlusMenuIsOurTap`（PlusMenu.xm，只读）。`WCGEmojiSearchEnsure` / `WCGPlusSwipeNLEnsure` 返回类型 void → BOOL。InputBar.xm 多 `#import <UIKit/UIGestureRecognizerSubclass.h>`。
+
+### 0.1-4m-e 诊断前缀
+- `bottom gr dump from= btn=voice|emoji|plus|field view=类(指针) via= win= vis= inTool= adopted= ours=<种类=类:en:状态:c(ancels):d(elaysBegan):代理,…> grs=<微信 / 玻璃 / 探针的手势，同格式> anc=<往上到 MMInputToolView 每个有手势的祖先{手势}> quiet=<没手势的祖先数> hit=<窗口在中心 hitTest 到的类(self|in|OTHER)> tool=`；⊕ 那行多 `find=<现在 WCGPlusFind 的结果>/via glassPlus=<玻璃叫 plus 的那颗> agree= hint=`。**每个聊天页一次**（聊天页出现 +0.7 秒或输入栏第一次触摸，谁先谁记；不走 WCGDiagChanged）
+- `bottom gr heal from=appear0|appear+0.35|appear+0.7|window|window+0.6|chatlayout|touch-<first|glassplus|plus|nl|emoji|field>:<toolhit|conthit|edge> fixed=plus,field,emoji,nl plus=类(指针) via= movedPlus= adopted= tool=`（真的重装了才记，每进程 ≤60）
+- `bottom gr lost who=<抢走的手势类|none|none(starved)> whoView= kind= st=<旧>-><新> held= view= touch= en=`（每进程 ≤30，连着一样的不记）
+- `bottom gr plus disagree glass=类(指针) ours=类(指针) via= touched= tool=`（每个输入栏一次）
+- 装手势每个输入栏实例第一次必记（不受 400 行总上限 / 每进程 12 条）：`plus lp install from= via= cls=类(指针) replaced= healed= adopted= tool=`、`emoji lp install via= cls=类(指针) frame= new= replaced= tool=`、`input swipe install grow=类(指针) healed= replaced= tool=`（新）、`plus nl install via= cls=类(指针) new= replaced= tool=`（新；旧的 `plus swipe nl install` 照旧）、`plus find via=…`、`plus find none from= tool=`（新）
+
+### 0.1-4m-e 风险
+- 我们的长按 / 下滑和非点按手势同时识别：⊕ 长按期间可交互玻璃的按压效果 / 微信别的长按可能同时触发（以前会被互斥掉）；⊕ 长按开始时同一视图上的点按仍被取消（沿用旧代码）。
+- 表情按位置找现在会进到 ⊕ 所在的那支和我们的玻璃里，属性找不到时可能认到和以前不同的按钮（限制条件不变：同一行、输入框右边、⊕ 左边、20–70pt）。
+- 玻璃认的 ⊕ 在 attachmentButton 右边时改用玻璃那颗（⊕ 菜单的点按也会装到那颗上）。
+- 触摸路径第一次自愈在 hitTest 里做（几次 ≤800 个视图的遍历，每个输入栏实例一次）；之后每次 hitTest 只做几次指针 / 手势数组比较。
+- `bottom gr lost` 记不到系统不走 setState: 的失败；「谁」只看这次触摸上正在识别的第一个手势。

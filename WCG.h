@@ -601,9 +601,27 @@ void WCGSepHooksInstall(void);
 
 // 0.0-9：长按表情按钮打开表情搜索（src/EmojiSearch.xm；开关 tag 58）
 BOOL WCGEmojiLongPressSearchEnabled(void);
-void WCGEmojiSearchEnsure(UIView *tool, BOOL force);
+BOOL WCGEmojiSearchEnsure(UIView *tool, BOOL force);   // 0.1-4m-e：返回 YES = 这次真的装了
 BOOL WCGEmojiSwipeNewlineEnabled(void);   // 0.1-2s：tag 73
-void WCGPlusSwipeNLEnsure(UIView *tool, BOOL force);   // 0.1-2s 表情按钮 → 0.1-2t 加号上的下滑换行手势（开关关着只拿掉）
+BOOL WCGPlusSwipeNLEnsure(UIView *tool, BOOL force);   // 0.1-2s 表情按钮 → 0.1-2t 加号上的下滑换行手势（开关关着只拿掉）；0.1-4m-e：返回 YES = 这次真的装了
+// 0.1-4m-e：底栏手势（src/InputBar.xm）：自愈 / 诊断 / 手势子类（识别不到 = 记 `bottom gr lost`）
+@interface WCGBottomLPGR : UILongPressGestureRecognizer
+@property (nonatomic, copy) NSString *wcgKind;
+@end
+@interface WCGBottomSwipeGR : UISwipeGestureRecognizer
+@property (nonatomic, copy) NSString *wcgKind;
+@end
+BOOL WCGBottomInTool(UIView *v, UIView *tool);          // 在输入栏里（挪进玻璃的按钮按原父视图算）
+UIView *WCGBottomToolOf(UIView *v);                     // 视图所在的输入栏（挪进玻璃的按钮按原父视图 / 手势记着的输入栏）
+void WCGBottomGRSetTool(UIGestureRecognizer *g, UIView *tool);
+BOOL WCGBottomFirstLog(UIView *tool, int bit);          // 每个输入栏实例每种第一次 = YES（装手势日志必记）
+void WCGBottomHeal(UIView *tool, NSString *from);       // 不节流：核对 / 重装底栏我们所有的手势
+void WCGBottomHealTick(UIView *tool, NSString *from);   // 同上，1 秒最多一次（聊天页玻璃布局时调）
+void WCGBottomTouchHeal(UIView *tool, UIView *hit, NSString *from);   // 输入栏触摸路径（hitTest / 边缘返回收到触摸）
+UIView *WCGEmojiRefOf(UIView *tool);                    // src/EmojiSearch.xm：记着的表情按钮
+BOOL WCGEmojiIsOurLP(UIGestureRecognizer *g);
+BOOL WCGEmojiIsOurNL(UIGestureRecognizer *g);
+BOOL WCGPlusMenuIsOurTap(UIGestureRecognizer *g);       // src/PlusMenu.xm：⊕ 菜单我们的点按（只读）
 
 // 0.0-9：图片视频圆角（src/MiscUI.xm；读取在 src/Prefs.xm）
 CGFloat WCGMediaCornerRadius(void);

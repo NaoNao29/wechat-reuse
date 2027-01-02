@@ -118,6 +118,7 @@ static UINavigationController *WCGNavOfView(UIView *v) {
     if (!tc) return YES;
     for (UIView *x = touch.view; x; x = x.superview) {
         if ([x isKindOfClass:tc]) {
+            if (touch.phase == UITouchPhaseBegan) { @try { WCGBottomTouchHeal(x, touch.view, @"edge"); } @catch (__unused NSException *e) {} }   // 0.1-4m-e：底栏手势（这次来不及就下一次）
             static int nSkip = 0;
             if (nSkip < 5) { nSkip++; WCGDiagLog(@"edge back skip: touch on input bar"); }
             // r27：输入栏里前 10 次触摸：实际命中的视图（看触摸是落在「+」/ 输入框上，还是被别的视图接走）

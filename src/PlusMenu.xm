@@ -1888,6 +1888,8 @@ static void WCGPMTapDump(UIView *tool, UIView *plus) {
     [m appendFormat:@" toolSel=%d", [tool respondsToSelector:@selector(onAttachmentModeChangeButtonClicked:)]];
     WCGDiagLog(m);
 }
+// 0.1-4m-e：只读，底栏手势诊断认「我们的 ⊕ 菜单点按」用
+BOOL WCGPlusMenuIsOurTap(UIGestureRecognizer *g) { return g && objc_getAssociatedObject(g, &kPMTapKey) != nil; }
 // InputBar 找到 / 核对加号时调（WCGPlusEnsure：didMoveToWindow、聊天页出现、layoutSubviews 1 秒一次）
 void WCGPlusMenuTapEnsure(UIView *tool, UIView *plus) {
     if (!plus || !tool) return;

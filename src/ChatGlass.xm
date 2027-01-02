@@ -2174,6 +2174,7 @@ static void WCGCGBottomApply(UIViewController *vc) {
     if (box.view != vc.view) { box = [WCGWeakBox new]; box.view = vc.view; objc_setAssociatedObject(tool, &kWCGCGToolChatKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     if (!WCGChatInputGlassIsOn(tool)) { @try { WCGChatInputGlassApplyEx(tool, nil); } @catch (__unused NSException *e) {} }
     @try { WCGChatGlassBarHook(tool); } @catch (__unused NSException *e) {}
+    @try { WCGBottomHealTick(tool, @"chatlayout"); } @catch (__unused NSException *e) {}   // 0.1-4m-e：只核对底栏手势（1 秒最多一次；输入栏自己的钩子没被调到也能装上），不碰玻璃
     NSMutableDictionary *sv = WCGCGVCSaved(vc, YES);
     BOOL on = WCGChatInputGlassIsOn(tool);
     if (![sv[@"glassLogged"] isEqual:@(on)]) {

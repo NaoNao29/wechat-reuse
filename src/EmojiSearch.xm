@@ -40,7 +40,7 @@ static UIView *WCGEmojiFind(UIView *tool, NSString **via) {
         if (!has) continue;
         id o = nil;
         @try { o = [tool valueForKey:k]; } @catch (__unused NSException *e) { o = nil; }
-        if ([o isKindOfClass:[UIView class]] && [(UIView *)o window] && !((UIView *)o).hidden && [(UIView *)o isDescendantOfView:tool]) { if (via) *via = k; return o; }
+        if ([o isKindOfClass:[UIView class]] && [(UIView *)o window] && !((UIView *)o).hidden && WCGBottomInTool((UIView *)o, tool)) { if (via) *via = k; return o; }   // 0.1-4m-e：挪进玻璃的按原父视图算
     }
     NSString *pv = nil;
     UIView *plus = WCGPlusFind(tool, &pv);
@@ -51,13 +51,15 @@ static UIView *WCGEmojiFind(UIView *tool, NSString **via) {
     UIView *best = nil; CGFloat bestX = -1;
     NSMutableArray *q = [NSMutableArray arrayWithObject:@[tool, @0]];
     NSUInteger i = 0;
-    while (i < q.count && i < 400) {
+    // 0.1-4m-e：我们的玻璃（tag 9431–9480：底栏容器 / 按钮圆玻璃）自己不当候选，但要往里找（挪进玻璃 contentView 的按钮在里面，深度到 7）；深度 6 → 10
+    while (i < q.count && i < 800) {
         NSArray *e = q[i++];
         UIView *x = e[0]; int d = [e[1] intValue];
         if (x != tool) {
-            if (x.hidden || x.alpha < 0.01 || (x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR26)) continue;
-            if (x == plus || [plus isDescendantOfView:x] || [x isDescendantOfView:plus]) continue;
-            if ([x isKindOfClass:[UIControl class]] && ![x isKindOfClass:[UITextField class]] && x.userInteractionEnabled) {
+            if (x.hidden || x.alpha < 0.01) continue;
+            BOOL oursTag = x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR26;
+            if (x == plus || [x isDescendantOfView:plus]) continue;
+            if (!oursTag && ![plus isDescendantOfView:x] && [x isKindOfClass:[UIControl class]] && ![x isKindOfClass:[UITextField class]] && x.userInteractionEnabled) {
                 CGSize z = x.bounds.size;
                 CGRect r = [x convertRect:x.bounds toView:tool];
                 BOOL sameRow = fabs(CGRectGetMidY(r) - CGRectGetMidY(pr)) < 12;
@@ -67,7 +69,7 @@ static UIView *WCGEmojiFind(UIView *tool, NSString **via) {
                 continue;
             }
         }
-        if (d < 6) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+        if (d < 10) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
     }
     if (best && via) *via = @"pos";
     return best;
@@ -84,36 +86,45 @@ static void WCGEmojiRemoveOurs(UIView *v) {
     for (UIGestureRecognizer *g in [v.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kWCGEmojiLPMarkKey)) [v removeGestureRecognizer:g];
 }
 // 输入栏 layoutSubviews（1 秒节流）/ 自愈时调：开关开着就保证表情按钮上挂着我们的长按；关着就拿掉
-void WCGEmojiSearchEnsure(UIView *tool, BOOL force) {
-    if (!tool || !tool.window) return;
+// 0.1-4m-e：返回 YES = 这次真的装了手势；核对按手势真的挂在现在这个视图上（不看记号），挪进玻璃的按钮按原父视图算在输入栏里；
+//   手势换成 WCGBottomLPGR（识别不到记 `bottom gr lost`）；每个输入栏实例第一次装必记 `emoji lp install`
+BOOL WCGEmojiSearchEnsure(UIView *tool, BOOL force) {
+    if (!tool || !tool.window) return NO;
     WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGEmojiRefKey);
     UIView *cur = box.view;
     if (!WCGEmojiLongPressSearchEnabled()) {
         if (cur) { WCGEmojiRemoveOurs(cur); objc_setAssociatedObject(tool, &kWCGEmojiRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        return;
+        return NO;
     }
     CFTimeInterval now = CACurrentMediaTime();
     NSNumber *last = objc_getAssociatedObject(tool, &kWCGEmojiTimeKey);
-    BOOL ok = cur && cur.window == tool.window && [cur isDescendantOfView:tool] && WCGEmojiHasOurs(cur);
-    if (!force && last && now - last.doubleValue < (ok ? 1.0 : 0.2)) return;
+    BOOL ok = cur && cur.window == tool.window && WCGBottomInTool(cur, tool) && WCGEmojiHasOurs(cur);
+    if (!force && last && now - last.doubleValue < (ok ? 1.0 : 0.2)) return NO;
     objc_setAssociatedObject(tool, &kWCGEmojiTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *via = nil;
     UIView *found = WCGEmojiFind(tool, &via);
-    if (!found) return;
-    if (found == cur && ok) return;
+    if (!found) return NO;
+    if (found == cur && ok) return NO;
     if (cur && cur != found) WCGEmojiRemoveOurs(cur);
+    BOOL inst = NO;
     if (!WCGEmojiHasOurs(found)) {
-        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[WCGEmojiSearchHandler shared] action:@selector(onLongPress:)];
+        WCGBottomLPGR *lp = [[WCGBottomLPGR alloc] initWithTarget:[WCGEmojiSearchHandler shared] action:@selector(onLongPress:)];
+        lp.wcgKind = @"emojiLP";
         lp.minimumPressDuration = 0.3;   // 0.1-1：0.45 → 0.3
         lp.delegate = [WCGEmojiSearchHandler shared];
         objc_setAssociatedObject(lp, &kWCGEmojiLPMarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGBottomGRSetTool(lp, tool);
         [found addGestureRecognizer:lp];
+        inst = YES;
     }
     WCGWeakBox *nb = [WCGWeakBox new];
     nb.view = found; nb.via = via;
     objc_setAssociatedObject(tool, &kWCGEmojiRefKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (gWCGEmojiLogN++ < 12) WCGDiagLog([NSString stringWithFormat:@"emoji lp install via=%@ cls=%@ frame=%@", via ?: @"?", NSStringFromClass([found class]), NSStringFromCGRect([found convertRect:found.bounds toView:tool])]);
+    if (WCGBottomFirstLog(tool, 2) || gWCGEmojiLogN++ < 12) WCGDiagLog([NSString stringWithFormat:@"emoji lp install via=%@ cls=%@(%p) frame=%@ new=%d replaced=%d tool=%p", via ?: @"?", NSStringFromClass([found class]), (__bridge void *)found, NSStringFromCGRect([found convertRect:found.bounds toView:tool]), inst, (cur && cur != found) ? 1 : 0, (__bridge void *)tool]);
+    return inst;
 }
+UIView *WCGEmojiRefOf(UIView *tool) { WCGWeakBox *b = tool ? objc_getAssociatedObject(tool, &kWCGEmojiRefKey) : nil; return b.view; }
+BOOL WCGEmojiIsOurLP(UIGestureRecognizer *g) { return g && objc_getAssociatedObject(g, &kWCGEmojiLPMarkKey) != nil; }
 
 static BOOL WCGEmojiClsMatch(UIView *v, NSArray<NSString *> *needles) {
     NSString *cn = NSStringFromClass([v class]);
@@ -1187,6 +1198,10 @@ static BOOL WCGEmojiDirectTry(UIView *btn) {
 @implementation WCGEmojiSearchHandler
 + (instancetype)shared { static WCGEmojiSearchHandler *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGEmojiSearchHandler new]; }); return s; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return WCGEmojiLongPressSearchEnabled(); }
+// 0.1-4m-e 第 2 项：不被别的手势（可交互玻璃 / 微信 / 按下动画）挡住：除了点按（长按开始时照常让点按失败）都同时识别；不等别人失败
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return ![o isKindOfClass:[UITapGestureRecognizer class]]; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
 - (void)onLongPress:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
     @try {
@@ -1400,46 +1415,57 @@ static BOOL WCGEmojiNLHasOurs(UIView *v) {
 static void WCGEmojiNLRemoveOurs(UIView *v) {
     for (UIGestureRecognizer *g in [v.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kWCGEmojiNLMarkKey)) [v removeGestureRecognizer:g];
 }
-void WCGPlusSwipeNLEnsure(UIView *tool, BOOL force) {
-    if (!tool || !tool.window) return;
+// 0.1-4m-e：返回 YES = 这次真的装了；挪进玻璃的按原父视图算；WCGBottomSwipeGR；每个输入栏实例第一次必记 `plus nl install`
+BOOL WCGPlusSwipeNLEnsure(UIView *tool, BOOL force) {
+    if (!tool || !tool.window) return NO;
     WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGEmojiNLRefKey);
     UIView *cur = box.view;
     if (!WCGEmojiSwipeNewlineEnabled()) {
         if (cur) { WCGEmojiNLRemoveOurs(cur); objc_setAssociatedObject(tool, &kWCGEmojiNLRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        return;
+        return NO;
     }
     CFTimeInterval now = CACurrentMediaTime();
     NSNumber *last = objc_getAssociatedObject(tool, &kWCGEmojiNLTimeKey);
-    BOOL ok = cur && cur.window == tool.window && [cur isDescendantOfView:tool] && WCGEmojiNLHasOurs(cur);
-    if (!force && last && now - last.doubleValue < (ok ? 1.0 : 0.2)) return;
+    BOOL ok = cur && cur.window == tool.window && WCGBottomInTool(cur, tool) && WCGEmojiNLHasOurs(cur);
+    if (!force && last && now - last.doubleValue < (ok ? 1.0 : 0.2)) return NO;
     objc_setAssociatedObject(tool, &kWCGEmojiNLTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *via = nil;
     UIView *emoji = WCGEmojiFind(tool, NULL);   // 0.1-2t：表情按钮上不再有下滑
     UIView *found = WCGPlusFind(tool, &via);
     if (emoji && emoji != found) WCGEmojiNLRemoveOurs(emoji);
-    if (!found) return;
-    if (found == cur && ok) return;
+    if (!found) return NO;
+    if (found == cur && ok) return NO;
     if (cur && cur != found) WCGEmojiNLRemoveOurs(cur);
+    BOOL inst = NO;
     if (!WCGEmojiNLHasOurs(found)) {
-        UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:[WCGEmojiSwipeNLHandler shared] action:@selector(onSwipe:)];
+        WCGBottomSwipeGR *sw = [[WCGBottomSwipeGR alloc] initWithTarget:[WCGEmojiSwipeNLHandler shared] action:@selector(onSwipe:)];
+        sw.wcgKind = @"plusNL";
         sw.direction = UISwipeGestureRecognizerDirectionDown;
         sw.cancelsTouchesInView = YES;
         sw.delegate = [WCGEmojiSwipeNLHandler shared];
         objc_setAssociatedObject(sw, &kWCGEmojiNLMarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGBottomGRSetTool(sw, tool);
         [found addGestureRecognizer:sw];
+        inst = YES;
     }
     WCGWeakBox *nb = [WCGWeakBox new];
     nb.view = found; nb.via = via;
     objc_setAssociatedObject(tool, &kWCGEmojiNLRefKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WCGDiagOnChange([NSString stringWithFormat:@"plus swipe nl install via=%@ cls=%@", via ?: @"?", NSStringFromClass([found class])], nil);
+    if (WCGBottomFirstLog(tool, 3)) WCGDiagLog([NSString stringWithFormat:@"plus nl install via=%@ cls=%@(%p) new=%d replaced=%d tool=%p", via ?: @"?", NSStringFromClass([found class]), (__bridge void *)found, inst, (cur && cur != found) ? 1 : 0, (__bridge void *)tool]);
+    return inst;
 }
+BOOL WCGEmojiIsOurNL(UIGestureRecognizer *g) { return g && objc_getAssociatedObject(g, &kWCGEmojiNLMarkKey) != nil; }
 @implementation WCGEmojiSwipeNLHandler
 + (instancetype)shared { static WCGEmojiSwipeNLHandler *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [WCGEmojiSwipeNLHandler new]; }); return s; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return WCGEmojiSwipeNewlineEnabled(); }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o {
-    // 0.1-2t：加号上只和我们自己的长按 / 左滑清空并存（微信的点按不并存：下滑认出来就取消这次点按）
-    return [o isKindOfClass:[UILongPressGestureRecognizer class]] || ([o isKindOfClass:[UISwipeGestureRecognizer class]] && ((UISwipeGestureRecognizer *)o).direction != UISwipeGestureRecognizerDirectionDown);
+    // 0.1-2t：微信的点按不并存：下滑认出来就取消这次点按。
+    // 0.1-4m-e 第 2 项：除了点按，别的（我们的长按 / 左滑、可交互玻璃、按下动画、微信别的手势）都同时识别，不被挡住
+    return ![o isKindOfClass:[UITapGestureRecognizer class]];
 }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
 - (void)onSwipe:(UISwipeGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateRecognized) return;
     @try {
@@ -1447,6 +1473,7 @@ void WCGPlusSwipeNLEnsure(UIView *tool, BOOL force) {
         Class tc = WCGClsInputTool();
         UIView *tool = nil;
         for (UIView *x = btn.superview; x; x = x.superview) if (tc && [x isKindOfClass:tc]) { tool = x; break; }
+        if (!tool) tool = WCGBottomToolOf(btn);   // 0.1-4m-e：挪进不在输入栏里的玻璃 / 手势记着的输入栏
         UITextView *tv = tool ? WCGFindTextViewInView(tool) : nil;
         if (!tv) { WCGEmojiNLLog(NO, @"nofield", 0, NSMakeRange(0, 0)); return; }
         NSUInteger len = tv.text.length;

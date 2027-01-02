@@ -3,6 +3,7 @@
 // 0.0-8 B1：从 Tweak.xm 原样搬出（代码、顺序不变）；跨文件用到的声明在 WCG.h。
 
 #import "WCG.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>   // 0.1-4m-e：WCGBottomLPGR / WCGBottomSwipeGR 看 setState:
 
 // 本文件内部的前置声明（原来在 Tweak.xm 开头）
 static void WCGSetupSmoothCursorFromToolView(id toolView);
@@ -288,6 +289,100 @@ NSString *WCGShortCls(id o) {
     n = [n stringByReplacingOccurrencesOfString:@"GestureRecognizer" withString:@"GR"];
     return n.length > 40 ? [n substringToIndex:40] : n;
 }
+// ================= 0.1-4m-e：底栏手势（⊕ 长按 / 左滑 / 下滑换行、表情长按、输入框左右滑）公共部分 =================
+// 设备诊断 d5fc5a1ef168（微信 8.0.81.35 热更新后、iOS 27.0.1）：碰到的 ⊕ 一直 `plusMarked=0`，没有任何 plus find / lp install / input audit / emoji lp 行。
+// ① 在输入栏里：挪进玻璃 contentView 的按钮按原父视图（WCGGlassAdoptedSup）算；
+// ② 视图所在的输入栏：往上找 → 原父视图往上找 → 手势上记着的输入栏；
+// ③ 我们的手势类：WCGBottomLPGR / WCGBottomSwipeGR（只多记「哪一种」和按下时刻；setState: 看到被取消 / 被别的手势抢掉失败就记 `bottom gr lost`）。
+static char kWCGBottomGRToolKey;   // 手势上：装它时的输入栏（弱引用盒子）
+static char kWCGBottomLogBitsKey;  // 输入栏上：已经记过第一次装的种类（位）
+BOOL WCGBottomInTool(UIView *v, UIView *tool) {
+    if (!v || !tool || v == tool) return NO;
+    if ([v isDescendantOfView:tool]) return YES;
+    UIView *sup = WCGGlassAdoptedSup(v);
+    return sup && (sup == tool || [sup isDescendantOfView:tool]) && v.window && v.window == tool.window;
+}
+void WCGBottomGRSetTool(UIGestureRecognizer *g, UIView *tool) {
+    if (!g) return;
+    WCGWeakBox *b = objc_getAssociatedObject(g, &kWCGBottomGRToolKey);
+    if (!b) { b = [WCGWeakBox new]; objc_setAssociatedObject(g, &kWCGBottomGRToolKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (b.view != tool) b.view = tool;
+}
+UIView *WCGBottomToolOf(UIView *v) {
+    if (!v) return nil;
+    UIView *t = WCGInputToolOfView(v);
+    if (!t) { UIView *sup = WCGGlassAdoptedSup(v); if (sup) t = WCGInputToolOfView(sup); }
+    if (!t) for (UIGestureRecognizer *g in v.gestureRecognizers) { WCGWeakBox *b = objc_getAssociatedObject(g, &kWCGBottomGRToolKey); if (b.view.window) { t = b.view; break; } }
+    return t;
+}
+BOOL WCGBottomFirstLog(UIView *tool, int bit) {
+    if (!tool) return NO;
+    NSUInteger bits = [objc_getAssociatedObject(tool, &kWCGBottomLogBitsKey) unsignedIntegerValue];
+    NSUInteger m = (NSUInteger)1 << bit;
+    if (bits & m) return NO;
+    objc_setAssociatedObject(tool, &kWCGBottomLogBitsKey, @(bits | m), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+static NSString *WCGGRStateName(UIGestureRecognizerState st);
+static BOOL WCGBottomIsOurGR(UIGestureRecognizer *g);
+// 我们的手势被取消（开始后）/ 失败时旁边有别的手势正在识别（或长按按够了时间却失败）：记是谁抢的（每个进程最多 30 行，连着一样的只记一次）
+static void WCGBottomGRStateNote(UIGestureRecognizer *g, UIGestureRecognizerState old, UIGestureRecognizerState st, UITouch *touch, CFTimeInterval t0, NSString *kind) {
+    if (st != UIGestureRecognizerStateCancelled && st != UIGestureRecognizerStateFailed) return;
+    if (old == st) return;
+    static int n = 0;
+    if (n >= 30) return;
+    BOOL lp = [g isKindOfClass:[UILongPressGestureRecognizer class]];
+    CFTimeInterval held = t0 > 0 ? CACurrentMediaTime() - t0 : 0;
+    UIGestureRecognizer *who = nil;
+    @try {
+        for (UIGestureRecognizer *o in touch.gestureRecognizers) {
+            if (o == g || WCGBottomIsOurGR(o) || [o isKindOfClass:NSClassFromString(@"WCGHitProbe")] || [NSStringFromClass(object_getClass(o.delegate)) isEqualToString:@"WCGPressAnim"]) continue;   // 探针 / 按下动画都不挡人
+            UIGestureRecognizerState os = o.state;
+            if (os == UIGestureRecognizerStateBegan || os == UIGestureRecognizerStateChanged || os == UIGestureRecognizerStateEnded) { who = o; break; }
+        }
+    } @catch (__unused NSException *e) { who = nil; }
+    BOOL cancelled = st == UIGestureRecognizerStateCancelled && (old == UIGestureRecognizerStateBegan || old == UIGestureRecognizerStateChanged);
+    BOOL stolen = st == UIGestureRecognizerStateFailed && who && (![who isKindOfClass:[UITapGestureRecognizer class]] || (lp && held >= 0.3));
+    BOOL starved = st == UIGestureRecognizerStateFailed && lp && !who && held >= ((UILongPressGestureRecognizer *)g).minimumPressDuration + 0.05;
+    if (!cancelled && !stolen && !starved) return;
+    NSString *line = [NSString stringWithFormat:@"bottom gr lost who=%@ whoView=%@ kind=%@ st=%@->%@ held=%.2f view=%@(%p) touch=%@ en=%d", who ? WCGShortCls(who) : (starved ? @"none(starved)" : @"none"),
+        who ? WCGShortCls(who.view) : @"-", kind ?: @"?", WCGGRStateName(old), WCGGRStateName(st), held, WCGShortCls(g.view), (__bridge void *)g.view, touch ? WCGShortCls(touch.view) : @"-", g.enabled ? 1 : 0];
+    if (!WCGDiagChanged(@"bottom.gr.lost", [NSString stringWithFormat:@"%@|%@|%@|%@", kind, who ? WCGShortCls(who) : @"-", WCGGRStateName(st), WCGShortCls(g.view)])) return;
+    n++;
+    WCGDiagLog(line);
+}
+@interface WCGBottomLPGR ()
+@property (nonatomic) CFTimeInterval wcgT0;
+@property (nonatomic, weak) UITouch *wcgTouch;
+@end
+@implementation WCGBottomLPGR
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.state == UIGestureRecognizerStatePossible) { self.wcgT0 = CACurrentMediaTime(); self.wcgTouch = touches.anyObject; }
+    [super touchesBegan:touches withEvent:event];
+}
+- (void)setState:(UIGestureRecognizerState)state {
+    UIGestureRecognizerState old = self.state;
+    [super setState:state];
+    @try { WCGBottomGRStateNote(self, old, state, self.wcgTouch, self.wcgT0, self.wcgKind); } @catch (__unused NSException *e) {}
+}
+- (void)reset { [super reset]; self.wcgT0 = 0; self.wcgTouch = nil; }
+@end
+@interface WCGBottomSwipeGR ()
+@property (nonatomic) CFTimeInterval wcgT0;
+@property (nonatomic, weak) UITouch *wcgTouch;
+@end
+@implementation WCGBottomSwipeGR
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.state == UIGestureRecognizerStatePossible) { self.wcgT0 = CACurrentMediaTime(); self.wcgTouch = touches.anyObject; }
+    [super touchesBegan:touches withEvent:event];
+}
+- (void)setState:(UIGestureRecognizerState)state {
+    UIGestureRecognizerState old = self.state;
+    [super setState:state];
+    @try { WCGBottomGRStateNote(self, old, state, self.wcgTouch, self.wcgT0, self.wcgKind); } @catch (__unused NSException *e) {}
+}
+- (void)reset { [super reset]; self.wcgT0 = 0; self.wcgTouch = nil; }
+@end
 // 0.0-6 r5：输入框左右滑。右滑＝粘贴剪贴板，左滑＝清空输入框文字。
 // 手势挂在输入框（MMGrowTextView）上，和输入框自带的滚动/选字手势同时识别，互不抢。
 static char kWCGInputSwipeToolKey;
@@ -304,6 +399,9 @@ static char kWCGInputSwipeInstalledKey;
     return h;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+// 0.1-4m-e 第 2 项：不等别人失败、也不让别人等我们
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
 // r27：诊断：我们的输入框滑动手势到底有没有收到触摸（每个进程前 10 次）
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     static int n = 0;
@@ -357,6 +455,7 @@ static BOOL WCGInputSwipeHealthy(UIView *gv, id toolView) {
         if (!objc_getAssociatedObject(g, &kWCGInputSwipeGRKey) || ![g isKindOfClass:[UISwipeGestureRecognizer class]]) continue;
         if (objc_getAssociatedObject(g, &kWCGInputSwipeToolKey) != toolView) return NO;
         if (!g.enabled) g.enabled = YES;
+        if (g.delegate != [WCGInputSwipeHandler shared]) g.delegate = [WCGInputSwipeHandler shared];   // 0.1-4m-e
         UISwipeGestureRecognizerDirection d = ((UISwipeGestureRecognizer *)g).direction;
         if (d == UISwipeGestureRecognizerDirectionLeft) l = YES;
         else if (d == UISwipeGestureRecognizerDirectionRight) r = YES;
@@ -368,14 +467,19 @@ static BOOL WCGInstallInputSwipe(id toolView) {
     id grow = WCGInputSwipeGrowOf(toolView);
     if (!grow) return NO;
     UIView *gv = (UIView *)grow;
-    if (objc_getAssociatedObject(gv, &kWCGInputSwipeInstalledKey) && WCGInputSwipeHealthy(gv, toolView)) {
+    // 0.1-4m-e：不看「装过」记号，只看手势真的挂着（记号还在但手势没了照样重装）
+    if (WCGInputSwipeHealthy(gv, toolView)) {
         WCGPlusRefSet(toolView, &kWCGInputSwipeGrowKey, gv);
         return NO;
     }
+    UIView *oldGrow = WCGPlusRefGet(toolView, &kWCGInputSwipeGrowKey);
+    BOOL had = objc_getAssociatedObject(gv, &kWCGInputSwipeInstalledKey) != nil;
     for (UIGestureRecognizer *g in [gv.gestureRecognizers copy]) if (objc_getAssociatedObject(g, &kWCGInputSwipeGRKey)) [gv removeGestureRecognizer:g];
     WCGInputSwipeHandler *h = [WCGInputSwipeHandler shared];
     for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionLeft), @(UISwipeGestureRecognizerDirectionRight)]) {
-        UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:h action:@selector(onSwipe:)];
+        WCGBottomSwipeGR *sw = [[WCGBottomSwipeGR alloc] initWithTarget:h action:@selector(onSwipe:)];
+        sw.wcgKind = dir.unsignedIntegerValue == UISwipeGestureRecognizerDirectionLeft ? @"fieldL" : @"fieldR";
+        WCGBottomGRSetTool(sw, toolView);
         sw.direction = (UISwipeGestureRecognizerDirection)dir.unsignedIntegerValue;
         sw.delegate = h;
         sw.cancelsTouchesInView = NO;
@@ -385,6 +489,11 @@ static BOOL WCGInstallInputSwipe(id toolView) {
     }
     objc_setAssociatedObject(gv, &kWCGInputSwipeInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     WCGPlusRefSet(toolView, &kWCGInputSwipeGrowKey, gv);
+    static int nInst = 0;
+    if (WCGBottomFirstLog(toolView, 1) || nInst < 12) {
+        nInst++;
+        WCGDiagLog([NSString stringWithFormat:@"input swipe install grow=%@(%p) healed=%d replaced=%d tool=%p", WCGShortCls(gv), (__bridge void *)gv, had ? 1 : 0, (oldGrow && oldGrow != gv) ? 1 : 0, (__bridge void *)toolView]);
+    }
     return YES;
 }
 // ---------- r21：「+」重新找（微信热更新后「+」可能换了类 / 换了实例 / 不是 UIButton） ----------
@@ -422,6 +531,11 @@ static char kWCGPlusLogFindKey, kWCGPlusLogInstKey, kWCGPlusTreeKey;
     }
     return YES;
 }
+// 0.1-4m-e 第 2 项：不被挡住：除了点按都同时识别（长按开始时点按照常失败 = 松手不再开面板 / 菜单；左滑认出来时点按本来就失败），
+//   不等别人失败、也不让别人（微信 / ⊕ 菜单的点按）等我们
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return ![o isKindOfClass:[UITapGestureRecognizer class]]; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if ([g isKindOfClass:[UILongPressGestureRecognizer class]]) {
         BOOL en = WCGPlusLongPressEnabled();
@@ -443,7 +557,7 @@ static char kWCGPlusLogFindKey, kWCGPlusLogInstKey, kWCGPlusTreeKey;
         }
         if ([pv isKindOfClass:[UIControl class]]) [(UIControl *)pv cancelTrackingWithEvent:nil];
         WCGHapticTick();
-        UIView *tool = WCGInputToolOfView(pv);
+        UIView *tool = WCGBottomToolOf(pv);   // 0.1-4m-e：挪进玻璃的按原父视图 / 手势记着的输入栏
         UIViewController *chatVC = nil;
         if (tool && [tool respondsToSelector:@selector(baseMsgContentViewController)]) {
             id vc = [(MMInputToolView *)tool baseMsgContentViewController];
@@ -469,7 +583,7 @@ static char kWCGPlusLogFindKey, kWCGPlusLogInstKey, kWCGPlusTreeKey;
     if (g.state != UIGestureRecognizerStateEnded) return;
     @try {
         if (!WCGPlusSwipeClearEnabled()) return;
-        UIView *tool = WCGInputToolOfView(g.view);
+        UIView *tool = WCGBottomToolOf(g.view);   // 0.1-4m-e
         if (!tool) { WCGDiagLog(@"plus swipe clear: no input bar"); return; }
         WCGHapticTick();
         WCGClearInputBoxFromToolView(tool);
@@ -481,7 +595,7 @@ static char kWCGPlusLogFindKey, kWCGPlusLogInstKey, kWCGPlusTreeKey;
 @end
 static BOOL WCGPlusUsable(UIView *v, UIView *tool) {
     if (!v || !tool || v == tool || ![v isKindOfClass:[UIView class]]) return NO;
-    if (![v isDescendantOfView:tool]) return NO;
+    if (!WCGBottomInTool(v, tool)) return NO;   // 0.1-4m-e：挪进玻璃的按原父视图算
     if (v.hidden || v.alpha < 0.01) return NO;
     return v.bounds.size.width >= 10 && v.bounds.size.height >= 10;
 }
@@ -521,6 +635,35 @@ static UIView *WCGPlusTouchHost(UIView *v, UIView *tool) {
     if (!x || x == tool || x.bounds.size.width > 90 || x.bounds.size.height > 90) return nil;
     return x;
 }
+// 0.1-4m-e：玻璃代码认的 ⊕（WCGGlassBtnRegister 名字 plus；它在 WCGPlusFind 的结果右边还有更靠右的就用那颗）和我们认的可能不是同一颗。
+//   触摸 / 自愈时看到「玻璃叫 plus 的那颗」不是我们记着的 ⊕ → 记成提示（输入栏上弱引用）；找 ⊕ 时提示还能用、在 (a) 右边（> 4pt）或 (a) 不能用 → 用它（via=g）。
+static char kWCGBottomPlusHintKey;
+static UIView *WCGBottomGlassNamed(UIView *tool, NSString *name) {
+    if (!tool || !name) return nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[tool, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 800) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != tool) {
+            if (x.hidden || x.alpha < 0.01) continue;
+            if (![x isKindOfClass:[UIVisualEffectView class]] && x.userInteractionEnabled && [WCGGlassName(x) isEqualToString:name] && x.window) return x;
+        }
+        if (d < 10) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+    }
+    return nil;
+}
+static BOOL WCGPlusUsable(UIView *v, UIView *tool);
+static UIView *WCGPlusHintGet(UIView *tool, UIView *a) {
+    UIView *hint = WCGPlusRefGet(tool, &kWCGBottomPlusHintKey);
+    if (!hint || hint == a || !hint.window || hint.window != tool.window || !hint.userInteractionEnabled || !WCGPlusUsable(hint, tool)) return nil;
+    if (![WCGGlassName(hint) isEqualToString:@"plus"]) return nil;
+    if (a && a.window) {
+        CGFloat hx = CGRectGetMidX([hint convertRect:hint.bounds toView:tool]), ax = CGRectGetMidX([a convertRect:a.bounds toView:tool]);
+        if (hx <= ax + 4) return nil;
+    }
+    return hint;
+}
 UIView *WCGPlusFind(UIView *tool, NSString **via) {
     if (!tool) return nil;
     UIView *v = nil;
@@ -549,18 +692,25 @@ UIView *WCGPlusFind(UIView *tool, NSString **via) {
     }
     if (WCGPlusUsable(v, tool)) {
         UIView *h = v.userInteractionEnabled ? v : WCGPlusTouchHost(v, tool);
-        if (h) { if (via) *via = @"a"; return h; }
+        if (h) {
+            UIView *hint = WCGPlusHintGet(tool, h);   // 0.1-4m-e
+            if (hint) { if (via) *via = @"g"; return hint; }
+            if (via) *via = @"a"; return h;
+        }
     }
+    { UIView *hint = WCGPlusHintGet(tool, nil); if (hint) { if (via) *via = @"g"; return hint; } }   // 0.1-4m-e：(a) 不能用
     // (b)(c)(d) 一次遍历
+    // 0.1-4m-e：深度 6 → 10、最多 800 个（挪进玻璃 contentView 的按钮在深度 7：输入栏 → 容器 → 按钮行 → 玻璃容器 → contentView → 圆玻璃 → contentView → 按钮）；
+    //   我们自己的视图（tag 9431–9480：玻璃 / ⤢）不当候选，但往里找
     UIView *byAction = nil, *byLabel = nil, *rightmost = nil;
     CGFloat bestX = -1;
     NSMutableArray *q = [NSMutableArray arrayWithObject:@[tool, @0]];
     NSUInteger i = 0;
-    while (i < q.count && i < 400) {
+    while (i < q.count && i < 800) {
         NSArray *e = q[i++];
         UIView *x = e[0];
         int d = [e[1] intValue];
-        if (x != tool) {
+        if (x != tool && !(x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR26)) {
             if (x.hidden || x.alpha < 0.01) continue;
             if (WCGPlusSkipSubtree(x)) continue;
             if (!byAction && [x isKindOfClass:[UIControl class]] && WCGPlusUsable(x, tool) && WCGPlusHasAttachAction((UIControl *)x)) byAction = x;
@@ -570,7 +720,8 @@ UIView *WCGPlusFind(UIView *tool, NSString **via) {
                 if (CGRectGetMaxX(r) > bestX + 0.5) { bestX = CGRectGetMaxX(r); rightmost = x; }
             }
         }
-        if (d < 6) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+        else if (x != tool && (x.hidden || x.alpha < 0.01)) continue;
+        if (d < 10) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
     }
     if (byAction) { if (via) *via = @"b"; return byAction; }
     if (byLabel) {
@@ -622,53 +773,62 @@ static void WCGPlusRemoveOurs(UIView *v) {
     objc_setAssociatedObject(v, &kWCGPlusR21MarkKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 // 返回 YES = 这次真的装了（没装过 / 缺了一个 / 记号在但手势没了）
-static BOOL WCGPlusInstallOn(UIView *v) {
-    if (!v || WCGPlusHealthy(v)) return NO;
+// 0.1-4m-e：手势类换成 WCGBottomLPGR / WCGBottomSwipeGR（记「哪一种」、识别不到记 `bottom gr lost`），手势上记着输入栏
+static BOOL WCGPlusInstallOn(UIView *v, UIView *tool) {
+    if (!v) return NO;
+    if (WCGPlusHealthy(v)) { for (UIGestureRecognizer *g in v.gestureRecognizers) if (objc_getAssociatedObject(g, &kWCGPlusR21MarkKey)) WCGBottomGRSetTool(g, tool); return NO; }
     WCGPlusRemoveOurs(v);   // 只剩半套的先拿掉，避免重复
     WCGPlusHandler *h = [WCGPlusHandler shared];
-    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:h action:@selector(onLongPress:)];
+    WCGBottomLPGR *lp = [[WCGBottomLPGR alloc] initWithTarget:h action:@selector(onLongPress:)];
+    lp.wcgKind = @"plusLP";
     lp.minimumPressDuration = 0.5;
     lp.delegate = h;
     objc_setAssociatedObject(lp, &kWCGPlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGBottomGRSetTool(lp, tool);
     [v addGestureRecognizer:lp];
-    UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:h action:@selector(onSwipe:)];
+    WCGBottomSwipeGR *sw = [[WCGBottomSwipeGR alloc] initWithTarget:h action:@selector(onSwipe:)];
+    sw.wcgKind = @"plusSW";
     sw.direction = UISwipeGestureRecognizerDirectionLeft;
     sw.delegate = h;
     objc_setAssociatedObject(sw, &kWCGPlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGBottomGRSetTool(sw, tool);
     [v addGestureRecognizer:sw];
     objc_setAssociatedObject(v, &kWCGPlusR21MarkKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return YES;
 }
 // 现在记着的「+」还能用吗：在这个输入栏里、在窗口里、看得见、整条往上都接触摸、手势都在
 static BOOL WCGPlusCurOK(UIView *tool, UIView *cur) {
-    if (!cur || !cur.window || cur.window != tool.window || ![cur isDescendantOfView:tool]) return NO;
+    if (!cur || !cur.window || cur.window != tool.window || !WCGBottomInTool(cur, tool)) return NO;   // 0.1-4m-e：挪进玻璃的按原父视图算
     for (UIView *x = cur; x && x != tool; x = x.superview) if (x.hidden || x.alpha < 0.01 || !x.userInteractionEnabled) return NO;
     return WCGPlusHealthy(cur);
 }
-static void WCGPlusEnsure(UIView *tool, NSString *from) {
-    if (!tool || !tool.window) return;
+// 0.1-4m-e：返回 YES = 这次真的装了（或换到了新的 ⊕ 上）；每个输入栏实例第一次找到 / 第一次装必记（不受 r27 的 400 行总上限）
+static BOOL WCGPlusEnsure(UIView *tool, NSString *from) {
+    if (!tool || !tool.window) return NO;
     UIView *cur = WCGPlusRefGet(tool, &kWCGPlusR21RefKey);
     NSString *via = nil;
     UIView *found = WCGPlusFind(tool, &via);
     if (!found) {
         if (!objc_getAssociatedObject(tool, &kWCGPlusTreeKey)) { objc_setAssociatedObject(tool, &kWCGPlusTreeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); WCGPlusLogTree(tool); }
-        return;
+        if (WCGBottomFirstLog(tool, 4)) WCGDiagLog([NSString stringWithFormat:@"plus find none from=%@ tool=%p", from ?: @"?", (__bridge void *)tool]);
+        return NO;
     }
     @try { WCGPlusMenuTapEnsure(tool, found); } @catch (__unused NSException *e) {}   // 0.1-4b：tag 81 认加号实例（我们的点按 / 停用微信的点按；关着 = 换回）
     BOOL marked = objc_getAssociatedObject(found, &kWCGPlusR21MarkKey) != nil;
     BOOL healthy = WCGPlusHealthy(found);
-    if (found == cur && healthy) return;
+    if (found == cur && healthy) return NO;
     if (cur && cur != found) WCGPlusRemoveOurs(cur);   // r27：换了视图：旧视图上的手势和记号拿掉（它可能被重用到别处）
-    if (found != cur && WCGBarLogTake(tool, &kWCGPlusLogFindKey, 12)) {
+    if (found != cur && (WCGBottomFirstLog(tool, 5) || WCGBarLogTake(tool, &kWCGPlusLogFindKey, 12))) {
         WCGDiagLog([NSString stringWithFormat:@"plus find via=%@ cls=%@ frame=%@ tool=%p", via ?: @"?", NSStringFromClass([found class]), NSStringFromCGRect([found convertRect:found.bounds toView:tool]), (__bridge void *)tool]);
     }
-    BOOL inst = WCGPlusInstallOn(found);
+    BOOL inst = WCGPlusInstallOn(found, tool);
     WCGPlusRefSet(tool, &kWCGPlusR21RefKey, found);
     WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGPlusR21RefKey);
     box.via = via;
-    if (inst && WCGBarLogTake(tool, &kWCGPlusLogInstKey, 12)) {
-        WCGDiagLog([NSString stringWithFormat:@"plus lp install from=%@ via=%@ cls=%@ replaced=%d healed=%d tool=%p", from ?: @"?", via ?: @"?", NSStringFromClass([found class]), (cur != nil && cur != found) ? 1 : 0, marked ? 1 : 0, (__bridge void *)tool]);
+    if (inst && (WCGBottomFirstLog(tool, 0) || WCGBarLogTake(tool, &kWCGPlusLogInstKey, 12))) {
+        WCGDiagLog([NSString stringWithFormat:@"plus lp install from=%@ via=%@ cls=%@(%p) replaced=%d healed=%d adopted=%d tool=%p", from ?: @"?", via ?: @"?", NSStringFromClass([found class]), (__bridge void *)found, (cur != nil && cur != found) ? 1 : 0, marked ? 1 : 0, WCGGlassAdoptedSup(found) ? 1 : 0, (__bridge void *)tool]);
     }
+    return inst || (cur && cur != found);
 }
 // layoutSubviews 里：「+」好好的 → 1 秒一次；不好（没记着 / 不可见 / 手势没了）→ 0.1 秒一次，节流不再挡住该装的
 static void WCGPlusEnsureThrottled(UIView *tool) {
@@ -683,14 +843,11 @@ static void WCGPlusEnsureThrottled(UIView *tool) {
 }
 
 // r27：自愈：「+」手势、输入框滑动手势都核对一遍（不节流）。didMoveToWindow、聊天页 viewDidAppear 调。
+// 0.1-4m-e：手势部分挪到 WCGBottomHeal（不节流、不看旧记号、每样都核对真的挂在现在这个视图上，修了记 `bottom gr heal`）
 static void WCGInputBarHeal(UIView *tool, NSString *from) {
     if (!tool || !tool.window) return;
     @try { WCGChatInputGlassStripIfStale(tool); } @catch (__unused NSException *e) {}
-    @try { WCGPlusEnsure(tool, from); } @catch (__unused NSException *e) {}
-    @try { WCGInstallInputSwipe(tool); } @catch (__unused NSException *e) {}
-    @try { WCGEmojiSearchEnsure(tool, YES); } @catch (__unused NSException *e) {}   // 0.0-9
-    @try { WCGPlusSwipeNLEnsure(tool, YES); } @catch (__unused NSException *e) {}   // 0.1-2t：加号下滑换行
-    objc_setAssociatedObject(tool, &kWCGPlusR21TimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WCGBottomHeal(tool, from);
 }
 // r27：聊天页里看得见的输入栏（先问聊天页自己，再按层找；要在窗口里）
 UIView *WCGChatToolOf(UIViewController *vc) {
@@ -779,11 +936,197 @@ static void WCGInputBarAudit(UIView *tool, NSString *from) {
         objc_getAssociatedObject(plus, &kWCGPlusR21MarkKey) ? 1 : 0, grs.length ? grs : @"-", chain, hit, ours.length ? ours : @"-",
         WCGChatInputGlassIsOn(tool) ? 1 : 0, (grow && swN) ? WCGShortCls(grow) : @"none", (unsigned long)swN, hitT]);
 }
+// ================= 0.1-4m-e：底栏手势自愈 + 诊断 =================
+// 我们的手势（记号认）：⊕ 长按 / 左滑（kWCGPlusR21MarkKey）、⊕ 下滑换行、表情长按、输入框左右滑。⊕ 菜单的点按另算（pmTap）。
+static BOOL WCGBottomIsOurGR(UIGestureRecognizer *g) {
+    if (!g) return NO;
+    return objc_getAssociatedObject(g, &kWCGPlusR21MarkKey) || objc_getAssociatedObject(g, &kWCGInputSwipeGRKey) || WCGEmojiIsOurLP(g) || WCGEmojiIsOurNL(g);
+}
+static NSString *WCGBottomGRKind(UIGestureRecognizer *g) {
+    if ([g isKindOfClass:[WCGBottomLPGR class]] && ((WCGBottomLPGR *)g).wcgKind) return ((WCGBottomLPGR *)g).wcgKind;
+    if ([g isKindOfClass:[WCGBottomSwipeGR class]] && ((WCGBottomSwipeGR *)g).wcgKind) return ((WCGBottomSwipeGR *)g).wcgKind;
+    if (objc_getAssociatedObject(g, &kWCGPlusR21MarkKey)) return [g isKindOfClass:[UILongPressGestureRecognizer class]] ? @"plusLP(old)" : @"plusSW(old)";
+    if (objc_getAssociatedObject(g, &kWCGInputSwipeGRKey)) return @"field(old)";
+    if (WCGEmojiIsOurLP(g)) return @"emojiLP(old)";
+    if (WCGEmojiIsOurNL(g)) return @"plusNL(old)";
+    if (WCGPlusMenuIsOurTap(g)) return @"pmTap";
+    return nil;
+}
+static NSString *WCGBottomGRDesc(UIGestureRecognizer *g) {
+    NSString *dl = g.delegate ? NSStringFromClass(object_getClass(g.delegate)) : @"-";
+    if (dl.length > 24) dl = [dl substringToIndex:24];
+    return [NSString stringWithFormat:@"%@:en%d:%@:c%d:d%d:%@", WCGShortCls(g), g.enabled ? 1 : 0, WCGGRStateName(g.state), g.cancelsTouchesInView ? 1 : 0, g.delaysTouchesBegan ? 1 : 0, dl];
+}
+static char kWCGBottomHealAtKey, kWCGBottomTouchAtKey, kWCGBottomDumpKey, kWCGBottomDisagreeKey;
+// 玻璃代码叫 plus 的那颗（或这次碰到的玻璃 plus）不是我们记着的 ⊕ → 记成提示（WCGPlusHintGet 再判能不能用）
+static void WCGBottomPlusHintUpdate(UIView *tool, UIView *touched) {
+    UIView *gp = touched ?: WCGBottomGlassNamed(tool, @"plus");
+    if (!gp || ![WCGGlassName(gp) isEqualToString:@"plus"] || !WCGBottomInTool(gp, tool)) return;
+    UIView *cur = WCGPlusRefGet(tool, &kWCGPlusR21RefKey);
+    if (gp == cur) return;
+    WCGPlusRefSet(tool, &kWCGBottomPlusHintKey, gp);
+    if (!objc_getAssociatedObject(tool, &kWCGBottomDisagreeKey)) {
+        objc_setAssociatedObject(tool, &kWCGBottomDisagreeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGPlusR21RefKey);
+        WCGDiagLog([NSString stringWithFormat:@"bottom gr plus disagree glass=%@(%p) ours=%@(%p) via=%@ touched=%d tool=%p", WCGShortCls(gp), (__bridge void *)gp, cur ? WCGShortCls(cur) : @"none", (__bridge void *)cur, box.via ?: @"-", touched ? 1 : 0, (__bridge void *)tool]);
+    }
+}
+void WCGBottomHeal(UIView *tool, NSString *from) {
+    if (!tool || !tool.window) return;
+    objc_setAssociatedObject(tool, &kWCGBottomHealAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray *fixed = [NSMutableArray array];
+    UIView *plus0 = WCGPlusRefGet(tool, &kWCGPlusR21RefKey);
+    @try { WCGBottomPlusHintUpdate(tool, nil); } @catch (__unused NSException *e) {}
+    @try { if (WCGPlusEnsure(tool, from)) [fixed addObject:@"plus"]; } @catch (__unused NSException *e) {}
+    @try { if (WCGInstallInputSwipe(tool)) [fixed addObject:@"field"]; } @catch (__unused NSException *e) {}
+    @try { if (WCGEmojiSearchEnsure(tool, YES)) [fixed addObject:@"emoji"]; } @catch (__unused NSException *e) {}   // 0.0-9
+    @try { if (WCGPlusSwipeNLEnsure(tool, YES)) [fixed addObject:@"nl"]; } @catch (__unused NSException *e) {}   // 0.1-2t：加号下滑换行
+    objc_setAssociatedObject(tool, &kWCGPlusR21TimeKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!fixed.count) return;
+    static int n = 0;
+    if (n >= 60) return;
+    n++;
+    UIView *plus = WCGPlusRefGet(tool, &kWCGPlusR21RefKey);
+    WCGWeakBox *box = objc_getAssociatedObject(tool, &kWCGPlusR21RefKey);
+    WCGDiagLog([NSString stringWithFormat:@"bottom gr heal from=%@ fixed=%@ plus=%@(%p) via=%@ movedPlus=%d adopted=%d tool=%p", from ?: @"?", [fixed componentsJoinedByString:@","], plus ? WCGShortCls(plus) : @"none", (__bridge void *)plus, box.via ?: @"-",
+        (plus0 && plus != plus0) ? 1 : 0, WCGGlassAdoptedSup(plus) ? 1 : 0, (__bridge void *)tool]);
+}
+// 节流版（聊天页玻璃布局时调：输入栏自己的 layoutSubviews / didMoveToWindow 没被调到也能装上）
+void WCGBottomHealTick(UIView *tool, NSString *from) {
+    if (!tool || !tool.window) return;
+    NSNumber *last = objc_getAssociatedObject(tool, &kWCGBottomHealAtKey);
+    if (last && CACurrentMediaTime() - last.doubleValue < 1.0) return;
+    WCGBottomHeal(tool, from);
+}
+// 语音按钮：玻璃叫 voice 的那颗；没有 = 和 ⊕ 同一行最左边的小控件
+static UIView *WCGBottomVoiceGuess(UIView *tool, UIView *plus) {
+    UIView *v = WCGBottomGlassNamed(tool, @"voice");
+    if (v || !plus) return v;
+    CGRect pr = [plus convertRect:plus.bounds toView:tool];
+    UIView *best = nil; CGFloat bx = CGFLOAT_MAX;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:@[tool, @0]];
+    NSUInteger i = 0;
+    while (i < q.count && i < 800) {
+        NSArray *e = q[i++];
+        UIView *x = e[0]; int d = [e[1] intValue];
+        if (x != tool) {
+            if (x.hidden || x.alpha < 0.01 || WCGPlusSkipSubtree(x)) continue;
+            BOOL oursTag = x.tag >= kWCGTagSkipLo && x.tag <= kWCGTagSkipHiR26;
+            if (!oursTag && x != plus && [x isKindOfClass:[UIControl class]] && x.userInteractionEnabled) {
+                CGRect r = [x convertRect:x.bounds toView:tool];
+                if (r.size.width >= 20 && r.size.width <= 70 && r.size.height >= 20 && r.size.height <= 60 && fabs(CGRectGetMidY(r) - CGRectGetMidY(pr)) < 12 && CGRectGetMinX(r) < bx) { bx = CGRectGetMinX(r); best = x; }
+                continue;
+            }
+        }
+        if (d < 10) for (UIView *sv in x.subviews) [q addObject:@[sv, @(d + 1)]];
+    }
+    return best;
+}
+static void WCGBottomDumpOne(UIView *tool, NSString *from, NSString *name, UIView *v, NSString *via, NSString *extra) {
+    if (!v) { WCGDiagLog([NSString stringWithFormat:@"bottom gr dump from=%@ btn=%@ view=none tool=%p", from, name, (__bridge void *)tool]); return; }
+    NSMutableString *ours = [NSMutableString string], *grs = [NSMutableString string];
+    for (UIGestureRecognizer *g in v.gestureRecognizers) {
+        NSString *k = WCGBottomGRKind(g);
+        if (k) [ours appendFormat:@"%@%@=%@", ours.length ? @"," : @"", k, WCGBottomGRDesc(g)];
+        else if (grs.length < 700) [grs appendFormat:@"%@%@", grs.length ? @"," : @"", WCGBottomGRDesc(g)];
+    }
+    NSMutableString *anc = [NSMutableString string];
+    int n = 0, quiet = 0;
+    for (UIView *x = v.superview; x && n < 14 && anc.length < 1400; x = x.superview, n++) {
+        if (!x.gestureRecognizers.count) { quiet++; if (x == tool) { [anc appendFormat:@"%@>%@(tool)", anc.length ? @" " : @"", WCGShortCls(x)]; break; } continue; }
+        NSMutableString *gl = [NSMutableString string];
+        for (UIGestureRecognizer *g in x.gestureRecognizers) if (gl.length < 500) [gl appendFormat:@"%@%@", gl.length ? @"," : @"", WCGBottomGRDesc(g)];
+        [anc appendFormat:@"%@>%@%@{%@}", anc.length ? @" " : @"", WCGShortCls(x), x == tool ? @"(tool)" : @"", gl];
+        if (x == tool) break;
+    }
+    NSString *hit = @"-";
+    @try {
+        UIWindow *w = v.window;
+        if (w) {
+            UIView *hv = [w hitTest:[v convertPoint:CGPointMake(CGRectGetMidX(v.bounds), CGRectGetMidY(v.bounds)) toView:w] withEvent:nil];
+            hit = [NSString stringWithFormat:@"%@(%@)", WCGShortCls(hv), hv == v ? @"self" : ([hv isDescendantOfView:v] ? @"in" : @"OTHER")];
+        }
+    } @catch (__unused NSException *e) {}
+    BOOL vis = v.window && !v.hidden && v.alpha >= 0.01 && v.userInteractionEnabled;
+    for (UIView *x = v.superview; x && vis; x = x.superview) { if (x.hidden || x.alpha < 0.01 || !x.userInteractionEnabled) vis = NO; if (x == tool) break; }
+    WCGDiagLog([NSString stringWithFormat:@"bottom gr dump from=%@ btn=%@ view=%@(%p) via=%@ win=%d vis=%d inTool=%d adopted=%d%@ ours=%@ grs=%@ anc=%@ quiet=%d hit=%@ tool=%p", from, name, WCGShortCls(v), (__bridge void *)v, via ?: @"-",
+        v.window ? 1 : 0, vis ? 1 : 0, WCGBottomInTool(v, tool) ? 1 : 0, WCGGlassAdoptedSup(v) ? 1 : 0, extra ?: @"", ours.length ? ours : @"none", grs.length ? grs : @"-", anc.length ? anc : @"-", quiet, hit, (__bridge void *)tool]);
+}
+// 每个聊天页一次（不受 WCGDiagChanged / 环形缓冲的 dedupe）：语音 / 表情 / ⊕ / 输入框各一行
+static void WCGBottomDumpOnce(UIView *tool, NSString *from) {
+    if (!tool || !tool.window) return;
+    id owner = nil;
+    @try { if ([tool respondsToSelector:@selector(baseMsgContentViewController)]) owner = [(MMInputToolView *)tool baseMsgContentViewController]; } @catch (__unused NSException *e) { owner = nil; }
+    if (![owner isKindOfClass:[UIViewController class]]) owner = WCGOwnerVCOf(tool);
+    if (!owner) owner = tool;
+    if (objc_getAssociatedObject(owner, &kWCGBottomDumpKey)) return;
+    objc_setAssociatedObject(owner, &kWCGBottomDumpKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *plus = WCGPlusRefGet(tool, &kWCGPlusR21RefKey);
+    WCGWeakBox *pbox = objc_getAssociatedObject(tool, &kWCGPlusR21RefKey);
+    NSString *fv = nil;
+    UIView *fnow = WCGPlusFind(tool, &fv);
+    UIView *gp = WCGBottomGlassNamed(tool, @"plus");
+    NSString *px = [NSString stringWithFormat:@" find=%@(%p)/%@ glassPlus=%@(%p) agree=%d hint=%d", fnow ? WCGShortCls(fnow) : @"none", (__bridge void *)fnow, fv ?: @"-", gp ? WCGShortCls(gp) : @"none", (__bridge void *)gp,
+        (!gp || gp == plus) ? 1 : 0, WCGPlusRefGet(tool, &kWCGBottomPlusHintKey) ? 1 : 0];
+    UIView *emoji = WCGEmojiRefOf(tool);
+    UIView *grow = WCGPlusRefGet(tool, &kWCGInputSwipeGrowKey) ?: WCGInputSwipeGrowOf(tool);
+    NSString *f = [NSString stringWithFormat:@"%@ vc=%@", from ?: @"?", NSStringFromClass([owner class])];
+    WCGBottomDumpOne(tool, f, @"voice", WCGBottomVoiceGuess(tool, plus ?: fnow), nil, nil);
+    WCGBottomDumpOne(tool, f, @"emoji", emoji, WCGEmojiLongPressSearchEnabled() ? @"ref" : @"off", nil);
+    WCGBottomDumpOne(tool, f, @"plus", plus ?: fnow, pbox.via, px);
+    WCGBottomDumpOne(tool, f, @"field", grow, nil, nil);
+}
+static BOOL WCGBottomHasKind(UIView *v, BOOL (^test)(UIGestureRecognizer *)) {
+    for (UIGestureRecognizer *g in v.gestureRecognizers) if (test(g) && g.enabled) return YES;
+    return NO;
+}
+// 输入栏触摸路径（hitTest：手势在这之后才收集，这时装上这次触摸就能用；边缘返回 shouldReceiveTouch：下一次起）：
+//   每个输入栏实例第一次碰 = 完整自愈 + 诊断；之后碰到的是 ⊕ / 表情 / 输入框而我们的手势不在 = 再自愈（0.3 秒最多一次）
+void WCGBottomTouchHeal(UIView *tool, UIView *hit, NSString *from) {
+    if (!tool || !tool.window || !hit) return;
+    static NSHashTable *seen = nil;
+    if (!seen) seen = [NSHashTable weakObjectsHashTable];
+    BOOL first = ![seen containsObject:tool];
+    NSString *why = first ? @"first" : nil;
+    UIView *touchedPlus = nil;
+    for (UIView *x = hit; x && x != tool; x = x.superview) {
+        if ([x isKindOfClass:[UIVisualEffectView class]]) continue;
+        if ([WCGGlassName(x) isEqualToString:@"plus"]) { touchedPlus = x; break; }
+        if ([x isKindOfClass:[UIControl class]]) break;
+    }
+    if (!first) {
+        UIView *plus = WCGPlusRefGet(tool, &kWCGPlusR21RefKey);
+        BOOL inPlus = plus && (hit == plus || [hit isDescendantOfView:plus]);
+        if (touchedPlus && touchedPlus != plus) why = @"glassplus";
+        else if (inPlus && !WCGPlusHealthy(plus)) why = @"plus";
+        else if (inPlus && WCGEmojiSwipeNewlineEnabled() && !WCGBottomHasKind(plus, ^BOOL(UIGestureRecognizer *g) { return WCGEmojiIsOurNL(g); })) why = @"nl";
+        else {
+            UIView *emoji = WCGEmojiRefOf(tool);
+            UIView *grow = WCGPlusRefGet(tool, &kWCGInputSwipeGrowKey);
+            if (WCGEmojiLongPressSearchEnabled() && emoji && (hit == emoji || [hit isDescendantOfView:emoji]) && !WCGBottomHasKind(emoji, ^BOOL(UIGestureRecognizer *g) { return WCGEmojiIsOurLP(g); })) why = @"emoji";
+            else if (grow && (hit == grow || [hit isDescendantOfView:grow]) && !WCGInputSwipeHealthy(grow, tool)) why = @"field";
+        }
+        if (!why) return;
+        CFTimeInterval now = CACurrentMediaTime();
+        NSNumber *last = objc_getAssociatedObject(tool, &kWCGBottomTouchAtKey);
+        if (last && now - last.doubleValue < 0.3) return;
+    }
+    objc_setAssociatedObject(tool, &kWCGBottomTouchAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (first) [seen addObject:tool];
+    if (touchedPlus) { @try { WCGBottomPlusHintUpdate(tool, touchedPlus); } @catch (__unused NSException *e) {} }
+    WCGBottomHeal(tool, [NSString stringWithFormat:@"touch-%@:%@", why, from ?: @"?"]);
+    if (first) {   // 诊断放下一拍（dump 里要 hitTest，不在微信这次 hitTest 里面套着做）
+        __weak UIView *wt = tool;
+        NSString *df = [@"touch:" stringByAppendingString:from ?: @"?"];
+        dispatch_async(dispatch_get_main_queue(), ^{ UIView *t = wt; if (t) { @try { WCGBottomDumpOnce(t, df); } @catch (__unused NSException *e) {} } });
+    }
+}
 // r27：聊天页出现：自愈 + 审计（每次出现每个输入栏一条）
 static void WCGChatAppearHealAudit(UIViewController *vc) {
     UIView *tool = WCGChatToolOf(vc);
     if (!tool) { static int nNo = 0; if (nNo < 5) { nNo++; WCGDiagLog([NSString stringWithFormat:@"input audit tool=none vc=%@", NSStringFromClass([vc class])]); } return; }
-    WCGInputBarHeal(tool, @"appear");
+    WCGInputBarHeal(tool, @"appear+0.7");
+    @try { WCGBottomDumpOnce(tool, @"appear+0.7"); } @catch (__unused NSException *e) {}   // 0.1-4m-e
     // 0.0-8：详细诊断关着时每个聊天页只记第一条 input audit
     static NSHashTable *sAudited = nil;
     if (!sAudited) sAudited = [NSHashTable weakObjectsHashTable];
@@ -793,6 +1136,12 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
 }
 
 %hook MMInputToolView
+// 0.1-4m-e 第 1 项：触摸路径（手势在 hitTest 之后才收集）：每个输入栏实例第一次碰 = 完整自愈；之后碰到的按钮 / 输入框缺我们的手势 = 自愈
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *r = %orig;
+    if (r && event && event.type == UIEventTypeTouches) { @try { WCGBottomTouchHeal(self, r, @"toolhit"); } @catch (__unused NSException *e) {} }
+    return r;
+}
 // 0.1-4 第 1 项：「加号向上弹出菜单」开着时，单击加号（sender = 加号）不展开微信底部功能面板，改弹我们的菜单（src/PlusMenu.xm）。
 //   关着 / sender 不是加号（微信自己内部调）/ 我们自己要调原方法（读面板、兜底）时照旧。
 - (void)onAttachmentModeChangeButtonClicked:(id)sender {
@@ -897,6 +1246,12 @@ static void WCGChatAppearHealAudit(UIViewController *vc) {
     });   // 0.1-2t：分段整条玻璃的补一遍已删（每段 cell 自己一块玻璃）
     // r27：输入栏自愈 + 审计（「+」长按 / 左滑、输入框滑动的手势是否在看得见的视图上）
     @try { UIView *t0 = WCGChatToolOf(self); if (t0) WCGInputBarHeal(t0, @"appear0"); } @catch (__unused NSException *e) {}
+    // 0.1-4m-e 第 1 项：+0.35 秒再强制核对一次（输入栏晚一拍布局、玻璃挪按钮之后）；+0.7 秒那次在 WCGChatAppearHealAudit（含每聊天页一次 `bottom gr dump`）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakChat) sc = weakChat;
+        if (!sc || !sc.view.window) return;
+        @try { UIView *t1 = WCGChatToolOf(sc); if (t1) WCGInputBarHeal(t1, @"appear+0.35"); } @catch (__unused NSException *e) {}
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakChat) sc = weakChat;
         if (sc && sc.view.window) { @try { WCGChatAppearHealAudit(sc); } @catch (__unused NSException *e) {} }

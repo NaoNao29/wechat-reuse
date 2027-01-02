@@ -667,6 +667,9 @@ static NSString *gWCGInContHitCls = nil;
 static BOOL WCGInIsBgImage(UIView *v) { return [v isKindOfClass:[UIImageView class]] && !v.gestureRecognizers.count && !v.subviews.count; }
 static UIView *WCGInContHitTest(UIView *self, SEL _cmd, CGPoint p, UIEvent *e) {
     UIView *r = gWCGInContHitOrig ? ((UIView *(*)(id, SEL, CGPoint, UIEvent *))gWCGInContHitOrig)(self, _cmd, p, e) : nil;
+    if (r && e && e.type == UIEventTypeTouches) {   // 0.1-4m-e 第 1 项：底栏手势触摸路径（只核对 / 重装手势，不改命中结果）
+        @try { WCGWeakBox *tb0 = objc_getAssociatedObject(self, &kWCGInContToolKey); UIView *t0 = tb0.view ?: WCGInputToolOfView(self); if (t0) WCGBottomTouchHeal(t0, r, @"conthit"); } @catch (__unused NSException *x) {}
+    }
     if (!r || !WCGInIsBgImage(r) || !WCGChatGlassEnabled()) return r;
     WCGWeakBox *tb = objc_getAssociatedObject(self, &kWCGInContToolKey);
     UIView *tool = tb.view;
